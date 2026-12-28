@@ -1,6 +1,6 @@
 import { byId } from "#ui/lib/common/dom";
 import { JSON_NULL, asArray, asRecord, optStr } from "#ui/lib/common/json";
-import { appendCard, cardIndex, nextIndex } from "#ui/lib/config/cards";
+import { appendCard, cardIndex, nextIndex, sortedCards } from "#ui/lib/config/cards";
 import { fillDebridOptions } from "#ui/lib/config/debrids";
 import { assign, checkedOf, named } from "#ui/lib/config/form";
 
@@ -60,7 +60,7 @@ const prepareArr = (doc: Document, card: HTMLElement, source: string): void => {
   assign(card.querySelector<HTMLInputElement>("[data-field='source']") ?? undefined, source);
 };
 
-const addArr = (doc: Document, data: Record<string, unknown> = {}): void => {
+const addArr = (doc: Document, data: Record<string, unknown> = {}, prepend = false): void => {
   const container = arrContainer(doc);
   const index = nextIndex(container);
   const card = appendCard(doc, container, {
@@ -68,6 +68,7 @@ const addArr = (doc: Document, data: Record<string, unknown> = {}): void => {
     template: "config-arr",
     title: `Arr Service #${index + 1}`,
     names: { name: (field) => `arr[${index}].${field}`, id: (field) => `arr[${index}].${field}` },
+    prepend,
   });
   prepareArr(doc, card, optStr(data, "source") ?? "");
   fillArr(card, index, data);
@@ -101,7 +102,7 @@ const arrFrom = (card: Element): Record<string, unknown> | undefined => {
 };
 
 const collectArrs = (doc: Document): Record<string, unknown>[] =>
-  [...arrContainer(doc).querySelectorAll(".arr-config")]
+  sortedCards(arrContainer(doc), ".arr-config")
     .map((card) => arrFrom(card))
     .filter((arr): arr is Record<string, unknown> => arr !== undefined && arr["name"] !== "" && arr["host"] !== "");
 

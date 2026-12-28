@@ -1,6 +1,6 @@
 import { byId } from "#ui/lib/common/dom";
 import { asArray, asRecord } from "#ui/lib/common/json";
-import { appendCard, cardIndex, nextIndex } from "#ui/lib/config/cards";
+import { appendCard, cardIndex, nextIndex, sortedCards } from "#ui/lib/config/cards";
 import { assign, checkedOf, intOr, named, orDefault, requireNamed } from "#ui/lib/config/form";
 
 const REQUIRED_FIELDS = [
@@ -39,8 +39,16 @@ const DEFAULT_SAMPLE_PERCENT = 10;
 
 const providerContainer = (doc: Document): HTMLElement => byId("usenetProviders", HTMLElement, doc);
 
-const addUsenetProvider = (doc: Document, data: Record<string, unknown> = {}): void => {
+const nextPriority = (container: Element): number => {
+  const priorities = [...container.querySelectorAll<HTMLInputElement>('[name$=".priority"]')].map((input) =>
+    intOr(input.value, 0),
+  );
+  return priorities.length > 0 ? Math.max(...priorities) + 1 : 1;
+};
+
+const addUsenetProvider = (doc: Document, data: Record<string, unknown> = {}, prepend = false): void => {
   const container = providerContainer(doc);
+  const initial = prepend ? { priority: nextPriority(container), ...data } : data;
   const index = nextIndex(container);
   const card = appendCard(doc, container, {
     index,
@@ -50,8 +58,9 @@ const addUsenetProvider = (doc: Document, data: Record<string, unknown> = {}): v
       name: (field) => `usenet.providers[${index}].${field}`,
       id: (field) => `usenet_provider_${index}_${field}`,
     },
+    prepend,
   });
-  for (const [key, value] of Object.entries(data)) {
+  for (const [key, value] of Object.entries(initial)) {
     assign(named(card, `usenet.providers[${index}].${key}`), value);
   }
 };
@@ -96,7 +105,7 @@ const providerFrom = (card: Element): Record<string, unknown> | undefined => {
 };
 
 const collectProviders = (doc: Document): Record<string, unknown>[] =>
-  [...providerContainer(doc).querySelectorAll(".usenet-provider")]
+  sortedCards(providerContainer(doc), ".usenet-provider")
     .map((card) => providerFrom(card))
     .filter(
       (provider): provider is Record<string, unknown> =>

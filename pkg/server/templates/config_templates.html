@@ -34,7 +34,8 @@
                                class="input w-full"
                                data-field="name"
                                data-action="debrid-name"
-                               placeholder="realdebrid">
+                               placeholder="realdebrid"
+                               autocomplete="off">
                         <span class="text-sm opacity-70">A unique name for this debrid account</span>
                     </div>
                     <div>
@@ -45,6 +46,7 @@
                             <input type="password"
                                    class="input input-has-toggle"
                                    data-field="api_key"
+                                   autocomplete="new-password"
                                    required>
                             <button type="button" class="password-toggle-btn">
                                 <i class="bi bi-eye" data-icon-for="api_key"></i>
@@ -62,6 +64,7 @@
                             <div class="password-toggle-container">
                                 <textarea class="textarea has-toggle font-mono h-full min-h-[200px]"
                                           data-field="download_api_keys"
+                                          autocomplete="off"
                                           placeholder="Multiple API keys for download (one per line). If empty, main API key will be used."></textarea>
                                 <button type="button" class="password-toggle-btn textarea-toggle">
                                     <i class="bi bi-eye" data-icon-for="download_api_keys"></i>
@@ -277,6 +280,7 @@
                             <input type="password"
                                    class="input input-has-toggle"
                                    data-field="token"
+                                   autocomplete="new-password"
                                    required>
                             <button type="button" class="password-toggle-btn">
                                 <i class="bi bi-eye" data-icon-for="token"></i>

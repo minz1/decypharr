@@ -1,6 +1,6 @@
 import { byId } from "#ui/lib/common/dom";
 import { asArray, asRecord } from "#ui/lib/common/json";
-import { appendCard, cardIndex, nextIndex } from "#ui/lib/config/cards";
+import { appendCard, cardIndex, nextIndex, sortedCards } from "#ui/lib/config/cards";
 import { assign, checkedOf, intOr, isCheckbox, named, toText } from "#ui/lib/config/form";
 
 const REQUIRED_FIELDS = [
@@ -45,7 +45,7 @@ const fillDebrid = (card: Element, index: number, data: Record<string, unknown>)
 };
 
 const debridNames = (doc: Document): string[] =>
-  [...doc.querySelectorAll(".debrid-config")]
+  sortedCards(doc, ".debrid-config")
     .map((card) => named(doc, `debrid[${cardIndex(card)}].name`)?.value.trim() ?? "")
     .filter((name) => name !== "");
 
@@ -75,7 +75,7 @@ const updateArrDebridDropdowns = (doc: Document): void => {
   }
 };
 
-const addDebrid = (doc: Document, data: Record<string, unknown> = {}): void => {
+const addDebrid = (doc: Document, data: Record<string, unknown> = {}, prepend = false): void => {
   const container = debridContainer(doc);
   const index = nextIndex(container);
   const card = appendCard(doc, container, {
@@ -83,6 +83,7 @@ const addDebrid = (doc: Document, data: Record<string, unknown> = {}): void => {
     template: "config-debrid",
     title: `Debrid #${index + 1}`,
     names: { name: (field) => `debrid[${index}].${field}`, id: (field) => `debrid[${index}].${field}` },
+    prepend,
   });
   fillDebrid(card, index, data);
   updateArrDebridDropdowns(doc);
@@ -130,7 +131,7 @@ const debridFrom = (card: Element): Record<string, unknown> | undefined => {
 };
 
 const collectDebrids = (doc: Document): Record<string, unknown>[] =>
-  [...debridContainer(doc).querySelectorAll(".debrid-config")]
+  sortedCards(debridContainer(doc), ".debrid-config")
     .map((card) => debridFrom(card))
     .filter(
       (debrid): debrid is Record<string, unknown> =>

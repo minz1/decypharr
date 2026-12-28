@@ -61,7 +61,7 @@ const sentProvider = {
   backbone: "",
   ssl: false,
   max_connections: 100,
-  priority: 0,
+  priority: 1,
   backup: false,
   tls_server_name: "",
 };
@@ -88,7 +88,7 @@ describe("debrid cards", () => {
       labelFor: element('.debrid-config[data-index="1"] label', HTMLLabelElement).htmlFor,
       options: values('[name="arr[0].selected_debrid"] option'),
     }).toStrictEqual({
-      titles: ["Debrid #1", "Debrid #2"],
+      titles: ["Debrid #2", "Debrid #1"],
       labelFor: "debrid[1].name",
       options: ["", "realdebrid", "torbox-main"],
     });
@@ -119,7 +119,7 @@ describe("arr and usenet cards", () => {
       sentArrs: body["arrs"],
       sentProviders: member(body["usenet"], "providers"),
     }).toStrictEqual({
-      arrs: ["Arr Service #2", "Arr Service #3"],
+      arrs: ["Arr Service #3", "Arr Service #2"],
       provider: ["Server Host"],
       sentArrs: [sentArr],
       sentProviders: [sentProvider],

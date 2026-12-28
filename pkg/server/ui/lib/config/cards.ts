@@ -10,6 +10,7 @@ interface CardSpec {
   template: string;
   title: string;
   names: CardNames;
+  prepend?: boolean;
 }
 
 const counters = new WeakMap<Element, number>();
@@ -34,6 +35,22 @@ const nameCard = (card: ParentNode, names: CardNames): void => {
   }
 };
 
+const setTitle = (card: Element, text: string): void => {
+  const title = card.querySelector("[data-card-title]");
+  if (title !== null) {
+    title.textContent = text;
+  }
+};
+
+const placeCard = (container: Element, card: HTMLElement, prepend: boolean): void => {
+  if (!prepend) {
+    container.append(card);
+    return;
+  }
+  container.prepend(card);
+  card.querySelector<HTMLElement>("input, select")?.focus();
+};
+
 const appendCard = (doc: Document, container: Element, spec: CardSpec): HTMLElement => {
   const card = cloneTemplate(spec.template, doc).firstElementChild;
   if (!(card instanceof HTMLElement)) {
@@ -41,14 +58,17 @@ const appendCard = (doc: Document, container: Element, spec: CardSpec): HTMLElem
   }
   card.dataset["index"] = String(spec.index);
   nameCard(card, spec.names);
-  const title = card.querySelector("[data-card-title]");
-  if (title !== null) {
-    title.textContent = spec.title;
-  }
-  container.append(card);
+  setTitle(card, spec.title);
+  placeCard(container, card, spec.prepend === true);
   return card;
 };
 
 const cardIndex = (card: Element): string => (card instanceof HTMLElement ? (card.dataset["index"] ?? "") : "");
 
-export { appendCard, cardIndex, nextIndex };
+const cardOrder = (card: Element, key: string): number =>
+  card instanceof HTMLElement ? Number(card.dataset[key] ?? 0) : 0;
+
+const sortedCards = (root: ParentNode, selector: string, key = "index"): Element[] =>
+  [...root.querySelectorAll(selector)].toSorted((left, right) => cardOrder(left, key) - cardOrder(right, key));
+
+export { appendCard, cardIndex, nextIndex, sortedCards };
