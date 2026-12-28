@@ -3,7 +3,6 @@ package archtest_test
 import (
 	"encoding/json"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 )
@@ -11,20 +10,13 @@ import (
 // builtAssetGuard keeps the built UI out of git. The placeholder stays tracked and empty because go:embed needs a
 // file there on a fresh checkout; a staged change or deletion of it is the mistake this catches.
 func builtAssetGuard(t tree) []string {
-	const (
-		dir         = "pkg/server/assets/build/"
-		placeholder = dir + ".placeholder"
-		emptyBlob   = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
-	)
-	if t.tracked == nil {
-		return nil
-	}
+	const placeholder = assetDir + ".placeholder"
 	var out []string
-	if t.tracked[placeholder] != emptyBlob {
+	if t.tracked[placeholder] != digest(nil) {
 		out = append(out, placeholder+": must stay tracked and empty; unstage the change")
 	}
 	for _, name := range slices.Sorted(maps.Keys(t.tracked)) {
-		if strings.HasPrefix(name, dir) && name != placeholder {
+		if strings.HasPrefix(name, assetDir) && name != placeholder {
 			out = append(out, name+": the built UI stays out of git")
 		}
 	}
@@ -32,25 +24,30 @@ func builtAssetGuard(t tree) []string {
 }
 
 func releaseFileGuard(t tree) []string {
-	if t.tracked == nil {
-		return nil
-	}
 	var hits []hit
+	var out []string
+	pinned := syntheticNZBs()
 	for _, name := range slices.Sorted(maps.Keys(t.tracked)) {
-		if strings.EqualFold(path.Ext(name), ".nzb") {
-			hits = append(hits, hit{name, name + ": tracked NZB; indexer NZBs never go into the public repo"})
+		if !isNZB(name) {
+			continue
+		}
+		hits = append(hits, hit{name, name + ": tracked NZB; indexer NZBs never go into the public repo"})
+		if want, listed := pinned[name]; listed && t.tracked[name] != want {
+			out = append(out, name+": differs from its pinned synthetic content")
 		}
 	}
-	return beyond(hits, syntheticNZBs())
+	return append(out, beyond(hits, releaseFiles())...)
 }
 
 func goRequires(mod string) []string {
 	var out []string
 	block := false
 	for line := range strings.Lines(mod) {
-		fields := strings.Fields(line)
+		code, comment, _ := strings.Cut(line, "//")
+		fields := strings.Fields(code)
+		note := strings.TrimSpace(comment)
 		switch {
-		case len(fields) == 0 || strings.HasSuffix(strings.TrimSpace(line), "// indirect"):
+		case len(fields) == 0 || note == "indirect" || strings.HasPrefix(note, "indirect;"):
 		case fields[0] == ")":
 			block = false
 		case block:

@@ -37,7 +37,7 @@ func allowlists() map[string]map[string]int {
 		"sleeps":         productionSleeps(),
 		"test sleeps":    testSleeps(),
 		"generated code": generatedFiles(),
-		"release files":  syntheticNZBs(),
+		"release files":  releaseFiles(),
 		"dependencies":   dependencies(),
 	}
 }
@@ -86,11 +86,21 @@ func generatedFiles() map[string]int {
 	}
 }
 
-func syntheticNZBs() map[string]int {
-	return map[string]int{
-		"pkg/usenet/manifest/testdata/merged-subjects.nzb": 1,
-		"pkg/usenet/manifest/testdata/pretty-printed.nzb":  1,
+func syntheticNZBs() map[string]string {
+	return map[string]string{
+		"pkg/usenet/manifest/testdata/merged-subjects.nzb": "c0a11491ad05541f7f0ba92ba89542d2" +
+			"3ca9c2aebd5527b4999a32878c0c20c3",
+		"pkg/usenet/manifest/testdata/pretty-printed.nzb": "8b407f6590c86d420c65d1683793ea8b" +
+			"81a916f9d655c2bf82f706509c9424f0",
 	}
+}
+
+func releaseFiles() map[string]int {
+	out := map[string]int{}
+	for name := range syntheticNZBs() {
+		out[name] = 1
+	}
+	return out
 }
 
 func dependencies() map[string]int {

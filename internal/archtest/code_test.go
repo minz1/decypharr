@@ -1,9 +1,13 @@
 package archtest_test
 
 import (
+	"errors"
 	"go/ast"
+	"go/types"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -12,20 +16,31 @@ import (
 // concurrent-scan race. A store opened directly would scan unguarded.
 func appendstoreGuard(t tree) []string {
 	outside := t.sources(func(name string) bool { return !strings.HasPrefix(name, "internal/kvstore/") })
-	return messages(inspect(outside, func(_ source, node ast.Node) string {
-		sel, ok := node.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Open" {
-			return ""
-		}
-		if pkg, isIdent := sel.X.(*ast.Ident); isIdent && pkg.Name == "appendstore" {
+	return messages(inspect(outside, func(s source, node ast.Node) string {
+		if selected(s, node, appendstorePath, "Open") != "" {
 			return "appendstore.Open; open stores with kvstore.Open"
 		}
 		return ""
 	}))
 }
 
+func dotImportGuard(t tree) []string {
+	guarded := []string{"context", "log", "net/http", "time", appendstorePath, modulePath + "/internal/nntp/answertest"}
+	var out []string
+	for _, s := range t.sources(isGo) {
+		for _, spec := range s.file.Imports {
+			if spec.Name != nil && spec.Name.Name == "." && slices.Contains(guarded, imported(spec)) {
+				out = append(out, s.at(spec)+": dot import of "+imported(spec)+"; the guards need it qualified")
+			}
+		}
+	}
+	return out
+}
+
 func lintSkipGuard(t tree) []string {
-	skip := regexp.MustCompile(`^//\s*(nolint|lint:ignore|lint:file-ignore|revive:disable|exhaustive:ignore)\b|#nosec`)
+	skip := regexp.MustCompile(
+		`^//[/ \t]*nolint\b|^//\s*(lint:ignore|lint:file-ignore|revive:disable|exhaustive:ignore)\b|#nosec`,
+	)
 	var out []string
 	for _, s := range t.sources(isGo) {
 		for _, comment := range s.comments() {
@@ -54,23 +69,63 @@ func sleepCall(s source, node ast.Node) string {
 }
 
 func sleepGuard(t tree) []string {
-	return beyond(inspect(t.sources(isProduction), sleepCall), productionSleeps())
+	return beyond(inspect(t.sources(isProduction), sleepCall), t.sleeps)
 }
 
 // bubbles are the function bodies that run on synctest's fake clock: a literal passed to synctest.Test, or a
-// package function passed to it by name. A helper that a bubble merely calls is not proven to be one.
-type bubbles struct {
-	literals map[*ast.FuncLit]bool
-	named    map[string]bool
+// package function that is passed to it by name and used nowhere outside a bubble. A helper that a bubble merely
+// calls is not proven to be one.
+type bubbles map[ast.Node]bool
+
+type testPackage struct {
+	sources []source
+	info    *types.Info
 }
 
-func scope(s source, name string) string {
-	return path.Dir(s.name) + " " + s.file.Name.Name + "." + name
-}
+type noImports struct{}
 
-func synctestBubbles(tests []source) bubbles {
-	b := bubbles{map[*ast.FuncLit]bool{}, map[string]bool{}}
+func (noImports) Import(string) (*types.Package, error) { return nil, errors.ErrUnsupported }
+
+func testPackages(tests []source) []testPackage {
+	grouped := map[string][]source{}
 	for _, s := range tests {
+		key := path.Dir(s.name) + " " + s.file.Name.Name
+		grouped[key] = append(grouped[key], s)
+	}
+	var out []testPackage
+	for _, key := range slices.Sorted(maps.Keys(grouped)) {
+		p := testPackage{
+			grouped[key],
+			&types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}},
+		}
+		files := make([]*ast.File, 0, len(p.sources))
+		for _, s := range p.sources {
+			files = append(files, s.file)
+		}
+		config := types.Config{Importer: noImports{}, Error: func(error) {}}
+		_, _ = config.Check(key, p.sources[0].fset, files, p.info)
+		out = append(out, p)
+	}
+	return out
+}
+
+func (p testPackage) funcs() map[types.Object]*ast.FuncDecl {
+	out := map[types.Object]*ast.FuncDecl{}
+	for _, s := range p.sources {
+		for _, decl := range s.file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil {
+				out[p.info.Defs[fn.Name]] = fn
+			}
+		}
+	}
+	return out
+}
+
+func (p testPackage) bubbles() bubbles {
+	funcs := p.funcs()
+	out := bubbles{}
+	entries := map[*ast.Ident]bool{}
+	for _, s := range p.sources {
 		ast.Inspect(s.file, func(node ast.Node) bool {
 			call, ok := node.(*ast.CallExpr)
 			if !ok || len(call.Args) != 2 || selected(s, call.Fun, "testing/synctest", "Test") == "" {
@@ -78,33 +133,56 @@ func synctestBubbles(tests []source) bubbles {
 			}
 			switch body := call.Args[1].(type) {
 			case *ast.FuncLit:
-				b.literals[body] = true
+				out[body] = true
 			case *ast.Ident:
-				b.named[scope(s, body.Name)] = true
+				if fn := funcs[p.info.Uses[body]]; fn != nil {
+					out[fn] = true
+					entries[body] = true
+				}
 			}
 			return true
 		})
 	}
-	return b
+	for p.dropEscaped(out, funcs, entries) {
+	}
+	return out
 }
 
-func (b bubbles) holds(s source, node ast.Node) bool {
-	switch n := node.(type) {
-	case *ast.FuncLit:
-		return b.literals[n]
-	case *ast.FuncDecl:
-		return n.Recv == nil && b.named[scope(s, n.Name.Name)]
+func (p testPackage) dropEscaped(in bubbles, funcs map[types.Object]*ast.FuncDecl, entries map[*ast.Ident]bool) bool {
+	dropped := false
+	for _, s := range p.sources {
+		ast.Inspect(s.file, func(node ast.Node) bool {
+			if in[node] {
+				return false
+			}
+			ident, ok := node.(*ast.Ident)
+			if !ok || entries[ident] {
+				return true
+			}
+			if fn := funcs[p.info.Uses[ident]]; fn != nil && in[fn] {
+				delete(in, fn)
+				dropped = true
+			}
+			return true
+		})
 	}
-	return false
+	return dropped
 }
 
 func testSleepGuard(t tree) []string {
-	tests := t.sources(isTest)
-	fake := synctestBubbles(tests)
 	var hits []hit
-	for _, s := range tests {
+	for _, p := range testPackages(t.sources(isTest)) {
+		hits = append(hits, p.sleeps()...)
+	}
+	return beyond(hits, testSleeps())
+}
+
+func (p testPackage) sleeps() []hit {
+	fake := p.bubbles()
+	var hits []hit
+	for _, s := range p.sources {
 		ast.Inspect(s.file, func(node ast.Node) bool {
-			if fake.holds(s, node) {
+			if fake[node] {
 				return false
 			}
 			if selected(s, node, "time", "Sleep") != "" {
@@ -113,7 +191,7 @@ func testSleepGuard(t tree) []string {
 			return true
 		})
 	}
-	return beyond(hits, testSleeps())
+	return hits
 }
 
 func imported(spec *ast.ImportSpec) string {
@@ -137,13 +215,31 @@ func stdLogGuard(t tree) []string {
 }
 
 func httpDefaultGuard(t tree) []string {
+	cloneOnly := map[ast.Node]bool{}
 	return messages(inspect(t.sources(isProduction), func(s source, node ast.Node) string {
-		call := selected(s, node, "net/http", "DefaultClient", "Get", "Post", "PostForm", "Head")
-		if call != "" {
+		markCloneOnly(node, cloneOnly)
+		if call := selected(s, node, "net/http", "DefaultClient", "Get", "Post", "PostForm", "Head"); call != "" {
 			return call + " uses the default client, which has no timeout; use an owned http.Client"
+		}
+		if !cloneOnly[node] && selected(s, node, "net/http", "DefaultTransport") != "" {
+			return "http.DefaultTransport is shared by the whole process; clone it or own a transport"
 		}
 		return ""
 	}))
+}
+
+func markCloneOnly(node ast.Node, out map[ast.Node]bool) {
+	switch n := node.(type) {
+	case *ast.TypeAssertExpr:
+		if only, ok := n.Type.(*ast.InterfaceType); ok && len(only.Methods.List) == 1 &&
+			len(only.Methods.List[0].Names) == 1 && only.Methods.List[0].Names[0].Name == "Clone" {
+			out[n.X] = true
+		}
+	case *ast.SelectorExpr:
+		if assert, ok := n.X.(*ast.TypeAssertExpr); ok && n.Sel.Name == "Clone" {
+			out[assert.X] = true
+		}
+	}
 }
 
 // answerGuard mirrors the depguard rules: only internal/nntp/answer.go and the answertest package construct NNTP

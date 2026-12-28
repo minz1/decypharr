@@ -152,7 +152,7 @@ const downloadTimeout = 5 * time.Minute
 // tlsConfig, the configured CA file; nil means the system roots.
 func NewHTTPClient(tlsConfig *tls.Config, timeout time.Duration) *http.Client {
 	var transport *http.Transport
-	if defaults, ok := http.DefaultTransport.(*http.Transport); ok {
+	if defaults, ok := http.DefaultTransport.(interface{ Clone() *http.Transport }); ok {
 		transport = defaults.Clone()
 	} else {
 		transport = &http.Transport{Proxy: http.ProxyFromEnvironment}

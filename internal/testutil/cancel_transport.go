@@ -19,10 +19,11 @@ type cancelTransport struct {
 	match  func(*http.Request) bool
 	cancel context.CancelFunc
 	once   sync.Once
+	base   http.Transport
 }
 
 func (t *cancelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := http.DefaultTransport.RoundTrip(req)
+	resp, err := t.base.RoundTrip(req)
 	if err != nil || !t.match(req) {
 		return resp, err
 	}

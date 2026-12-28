@@ -1,6 +1,8 @@
 package archtest_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -18,16 +20,21 @@ import (
 )
 
 const (
-	moduleRoot = "../.."
-	modulePath = "github.com/sirrobot01/decypharr"
+	moduleRoot      = "../.."
+	modulePath      = "github.com/sirrobot01/decypharr"
+	appendstorePath = "github.com/sirrobot01/appendstore"
+	assetDir        = "pkg/server/assets/build/"
 )
 
-// tree is what the guards read. tracked maps a path in the git index to its blob and is nil outside a git checkout.
+// tree is what the guards read. tracked lists the repository's files: the git index in a checkout, else every file
+// of the source directory, as in a nix sandbox or an unpacked archive. A file whose content a guard judges carries
+// its SHA-256; the rest carry "". sleeps is the production sleep allowlist, which a plant may extend.
 type tree struct {
 	fset      *token.FileSet
 	files     map[string]*ast.File
 	manifests map[string]string
 	tracked   map[string]string
+	sleeps    map[string]int
 }
 
 func emptyTree() tree {
@@ -36,26 +43,40 @@ func emptyTree() tree {
 		files:     map[string]*ast.File{},
 		manifests: map[string]string{},
 		tracked:   map[string]string{},
+		sleeps:    productionSleeps(),
 	}
 }
 
 func loadTree(tb testing.TB) tree {
 	tb.Helper()
-	t := emptyTree()
-	err := filepath.WalkDir(moduleRoot, func(name string, entry fs.DirEntry, walkErr error) error {
+	return loadDir(tb, moduleRoot)
+}
+
+func walkFiles(root string, skip func(rel, name string) bool, visit func(rel, name string) error) error {
+	return filepath.WalkDir(root, func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
-		rel, err := filepath.Rel(moduleRoot, name)
+		rel, err := filepath.Rel(root, name)
 		if err != nil {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
 		switch {
-		case entry.IsDir() && skipDir(rel, entry.Name()):
+		case entry.IsDir() && skip(rel, entry.Name()):
 			return filepath.SkipDir
 		case entry.IsDir():
 			return nil
+		}
+		return visit(rel, name)
+	})
+}
+
+func loadDir(tb testing.TB, root string) tree {
+	tb.Helper()
+	t := emptyTree()
+	err := walkFiles(root, skipDir, func(rel, name string) error {
+		switch {
 		case rel == "go.mod" || rel == "package.json":
 			data, readErr := os.ReadFile(name)
 			t.manifests[rel] = string(data)
@@ -72,7 +93,7 @@ func loadTree(tb testing.TB) tree {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	t.tracked = trackedFiles(tb)
+	t.tracked = trackedFiles(tb, root)
 	return t
 }
 
@@ -82,23 +103,72 @@ func skipDir(rel, name string) bool {
 	return rel != "." && (strings.HasPrefix(name, ".") || name == "node_modules" || rel == "vendor")
 }
 
-func trackedFiles(tb testing.TB) map[string]string {
+func isNZB(name string) bool { return strings.EqualFold(path.Ext(name), ".nzb") }
+
+func judged(name string) bool { return isNZB(name) || strings.HasPrefix(name, assetDir) }
+
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func trackedFiles(tb testing.TB, root string) map[string]string {
 	tb.Helper()
-	if _, err := os.Stat(filepath.Join(moduleRoot, ".git")); errors.Is(err, fs.ErrNotExist) {
-		return nil
+	switch _, err := os.Stat(filepath.Join(root, ".git")); {
+	case errors.Is(err, fs.ErrNotExist):
+		return archivedFiles(tb, root)
+	case err != nil:
+		tb.Fatal(err)
 	}
-	out, err := exec.CommandContext(tb.Context(), "git", "-C", moduleRoot, "ls-files", "-s", "-z").Output()
+	return indexedFiles(tb, root)
+}
+
+func archivedFiles(tb testing.TB, root string) map[string]string {
+	tb.Helper()
+	outside := func(rel, name string) bool { return name == ".git" || name == "node_modules" || rel == "vendor" }
+	files := map[string]string{}
+	err := walkFiles(root, outside, func(rel, name string) error {
+		files[rel] = ""
+		if !judged(rel) {
+			return nil
+		}
+		data, err := os.ReadFile(name)
+		files[rel] = digest(data)
+		return err
+	})
 	if err != nil {
-		tb.Fatalf("git ls-files: %v", err)
+		tb.Fatal(err)
 	}
-	tracked := map[string]string{}
-	for entry := range strings.SplitSeq(string(out), "\x00") {
+	return files
+}
+
+func git(tb testing.TB, dir string, args ...string) []byte {
+	tb.Helper()
+	cmd := exec.CommandContext(tb.Context(), "git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GIT_") }),
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.Output()
+	if err != nil {
+		tb.Fatalf("git %v: %v", args, err)
+	}
+	return out
+}
+
+func indexedFiles(tb testing.TB, root string) map[string]string {
+	tb.Helper()
+	files := map[string]string{}
+	for entry := range strings.SplitSeq(string(git(tb, root, "ls-files", "-s", "-z")), "\x00") {
 		meta, name, ok := strings.Cut(entry, "\t")
-		if fields := strings.Fields(meta); ok && len(fields) > 1 {
-			tracked[name] = fields[1]
+		fields := strings.Fields(meta)
+		if !ok || len(fields) < 2 {
+			continue
+		}
+		files[name] = ""
+		if judged(name) {
+			files[name] = digest(git(tb, root, "cat-file", "blob", fields[1]))
 		}
 	}
-	return tracked
+	return files
 }
 
 func (t tree) parse(name string, src any) error {
@@ -113,6 +183,7 @@ func (t tree) clone() tree {
 		files:     maps.Clone(t.files),
 		manifests: maps.Clone(t.manifests),
 		tracked:   maps.Clone(t.tracked),
+		sleeps:    maps.Clone(t.sleeps),
 	}
 }
 
@@ -146,7 +217,7 @@ func (s source) importNames(importPath string) []string {
 	var names []string
 	for _, spec := range s.file.Imports {
 		switch {
-		case spec.Path.Value != strconv.Quote(importPath):
+		case imported(spec) != importPath:
 		case spec.Name != nil:
 			names = append(names, spec.Name.Name)
 		default:

@@ -93,6 +93,19 @@
             subPackages = [ "pkg/server" ];
             postInstall = "";
           });
+          archtest = self.packages.${system}.default.overrideAttrs (old: {
+            pname = "decypharr-archtest";
+            nativeBuildInputs = old.nativeBuildInputs ++ [ pkgs.git ];
+            preBuild = "";
+            doCheck = false;
+            buildPhase = ''
+              runHook preBuild
+              go test -count=1 ./internal/archtest
+              runHook postBuild
+            '';
+            installPhase = "touch $out";
+            postInstall = "";
+          });
           templates = pkgs.runCommand "decypharr-templates" {
             nativeBuildInputs = [ pkgs.djlint ];
             src = lib.fileset.toSource {

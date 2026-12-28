@@ -21,6 +21,7 @@ func guards() map[string]guard {
 		"test sleeps":         testSleepGuard,
 		"std log":             stdLogGuard,
 		"default http client": httpDefaultGuard,
+		"dot imports":         dotImportGuard,
 		"nntp answers":        answerGuard,
 		"test names":          testNameGuard,
 		"generated code":      codegenGuard,
@@ -30,17 +31,12 @@ func guards() map[string]guard {
 	}
 }
 
-func readsIndex(name string) bool { return name == "built assets" || name == "release files" }
-
 func TestArchitecture(t *testing.T) {
 	t.Parallel()
 	clean := loadTree(t)
 	for name, check := range guards() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if clean.tracked == nil && readsIndex(name) {
-				t.Skip("not a git checkout")
-			}
 			for _, finding := range check(clean) {
 				t.Error(finding)
 			}
@@ -54,9 +50,6 @@ func TestGuardsFindPlantedViolations(t *testing.T) {
 	for name, p := range plants() {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			if clean.tracked == nil && readsIndex(p.guard) {
-				t.Skip("not a git checkout")
-			}
 			check := guards()[p.guard]
 			before := check(clean)
 			found := slices.DeleteFunc(check(p.apply(t, clean)), func(finding string) bool {

@@ -1,14 +1,15 @@
 package archtest_test
 
 import (
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
 )
 
 // plant is a violation laid over the repo tree. files are added or replaced; manifest has old replaced by new, or
-// new appended when old is empty; tracked joins the git index. want names the findings the plant adds, all of them,
-// so a fixture that must stay exempt is proven by their number.
+// new appended when old is empty; tracked joins the file inventory; sleeps joins the production sleep allowlist. want
+// names the findings the plant adds, all of them, so a fixture that must stay exempt is proven by their number.
 type plant struct {
 	guard    string
 	files    map[string]string
@@ -16,6 +17,7 @@ type plant struct {
 	old      string
 	new      string
 	tracked  map[string]string
+	sleeps   map[string]int
 	want     []string
 }
 
@@ -35,6 +37,7 @@ func (p plant) apply(tb testing.TB, clean tree) tree {
 		planted.manifests[p.manifest] = strings.Replace(planted.manifests[p.manifest], p.old, p.new, 1)
 	}
 	maps.Copy(planted.tracked, p.tracked)
+	maps.Copy(planted.sleeps, p.sleeps)
 	return planted
 }
 
@@ -43,6 +46,7 @@ func plants() map[string]plant {
 	maps.Copy(out, concurrencyPlants())
 	maps.Copy(out, codePlants())
 	maps.Copy(out, sleepPlants())
+	maps.Copy(out, bubblePlants())
 	maps.Copy(out, repoPlants())
 	return out
 }
@@ -159,7 +163,8 @@ func concurrencyPlants() map[string]plant {
 
 func codePlants() map[string]plant {
 	const (
-		store  = "package x\n\nvar open = appendstore.Open\n"
+		store  = "package x\n\nimport \"github.com/sirrobot01/appendstore\"\n\nvar open = appendstore.Open\n"
+		alias  = "package x\n\nimport kv `github.com/sirrobot01/appendstore`\n\nvar open = kv.Open\n"
 		proof  = "package x\n\nimport _ \"github.com/sirrobot01/decypharr/internal/nntp/internal/answer\"\n"
 		fakes  = "package x\n\nimport _ \"github.com/sirrobot01/decypharr/internal/nntp/answertest\"\n"
 		logger = "package x\n\nimport _ \"log\"\n"
@@ -174,18 +179,61 @@ var c = 3 // #nosec G101
 
 // nolintlint is the linter that checks directives.
 var d = 4
+
+///nolint:unused
+var e = 5
+
+// // nolint
+var f = 6
 `
 	)
 	return map[string]plant{
 		"store opened directly": {
 			guard: "appendstore",
 			files: map[string]string{"pkg/x/x.go": store, "internal/kvstore/x.go": store},
-			want:  []string{"pkg/x/x.go:3:"},
+			want:  []string{"pkg/x/x.go:5:"},
+		},
+		"store opened through an alias": {
+			guard: "appendstore",
+			files: map[string]string{"pkg/x/x.go": alias, "internal/kvstore/x.go": alias},
+			want:  []string{"pkg/x/x.go:5:"},
+		},
+		"sleep through a raw string import": {
+			guard: "sleeps",
+			files: map[string]string{
+				"pkg/x/x.go": "package x\n\nimport clock `time`\n\nvar s = clock.Sleep\n",
+			},
+			want: []string{"pkg/x/x.go:5:"},
+		},
+		"dot imports of guarded packages": {
+			guard: "dot imports",
+			files: map[string]string{
+				"pkg/x/x.go": `package x
+
+import (
+	. "context"
+	. "github.com/sirrobot01/appendstore"
+	. "github.com/sirrobot01/decypharr/internal/nntp/answertest"
+	. "log"
+	. "net/http"
+	. "strings"
+)
+`,
+				"pkg/x/x_test.go": "package x_test\n\nimport . \"time\"\n",
+			},
+			want: []string{
+				"pkg/x/x.go:4: dot import of context", "pkg/x/x.go:5: dot import of github.com/sirrobot01/appendstore",
+				"pkg/x/x.go:6: dot import of", "pkg/x/x.go:7: dot import of log",
+				"pkg/x/x.go:8: dot import of net/http", "pkg/x/x_test.go:3: dot import of time",
+			},
 		},
 		"lint skips, also in a test": {
 			guard: "lint skips",
 			files: map[string]string{"pkg/x/x.go": skips, "pkg/x/x_test.go": "package x_test\n\n// nolint\n"},
-			want:  []string{"pkg/x/x.go:3:", "pkg/x/x.go:5:", "pkg/x/x.go:8:", "pkg/x/x_test.go:3:"},
+			want: []string{
+				"pkg/x/x.go:3:", "pkg/x/x.go:5:", "pkg/x/x.go:8:", "pkg/x/x.go:13:", "pkg/x/x.go:16:",
+				"pkg/x/x_test.go:3:",
+			},
 		},
 		"unverified TLS": {
 			guard: "tls verification",
@@ -220,6 +268,29 @@ var f = web.MethodHead
 				"pkg/x/x.go:5: http.DefaultClient", "pkg/x/x.go:7: http.Get", "pkg/x/x.go:7: http.Post ",
 				"pkg/x/x.go:7: http.PostForm", "pkg/x/x.go:7: http.Head",
 			},
+		},
+		"shared default transport": {
+			guard: "default http client",
+			files: map[string]string{
+				"pkg/x/x.go": `package x
+
+import web "net/http"
+
+var a = web.DefaultTransport
+
+var b = web.DefaultTransport.(*web.Transport)
+
+var c = &web.Client{Transport: web.DefaultTransport}
+
+var d, _ = web.DefaultTransport.RoundTrip(nil)
+
+var e = web.DefaultTransport.(*web.Transport).Clone()
+
+var f, ok = web.DefaultTransport.(interface{ Clone() *web.Transport })
+`,
+				"pkg/x/x_test.go": "package x_test\n\nimport \"net/http\"\n\nvar a = http.DefaultTransport\n",
+			},
+			want: []string{"pkg/x/x.go:5:", "pkg/x/x.go:7:", "pkg/x/x.go:9:", "pkg/x/x.go:11:"},
 		},
 		"answers constructed elsewhere": {
 			guard: "nntp answers",
@@ -259,7 +330,7 @@ var f = web.MethodHead
 }
 
 func sleepPlants() map[string]plant {
-	const twice = "package retry\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\nfunc g() { time.Sleep(1) }\n"
+	const twice = "package x\n\nimport \"time\"\n\nfunc f() { time.Sleep(1) }\nfunc g() { time.Sleep(1) }\n"
 	return map[string]plant{
 		"new production sleep, aliased": {
 			guard: "sleeps",
@@ -267,14 +338,16 @@ func sleepPlants() map[string]plant {
 			want:  []string{"pkg/x/x.go:5:"},
 		},
 		"second sleep in an allowed file": {
-			guard: "sleeps",
-			files: map[string]string{"internal/retry/retry.go": twice},
-			want:  []string{"internal/retry/retry.go:5:", "internal/retry/retry.go:6:"},
+			guard:  "sleeps",
+			files:  map[string]string{"pkg/x/slept.go": twice},
+			sleeps: map[string]int{"pkg/x/slept.go": 1},
+			want:   []string{"pkg/x/slept.go:5:", "pkg/x/slept.go:6:"},
 		},
 		"allowed sleep removed": {
-			guard: "sleeps",
-			files: map[string]string{"internal/retry/retry.go": "package retry\n"},
-			want:  []string{"internal/retry/retry.go: stale allowlist entry"},
+			guard:  "sleeps",
+			files:  map[string]string{"pkg/x/slept.go": "package x\n"},
+			sleeps: map[string]int{"pkg/x/slept.go": 1},
+			want:   []string{"pkg/x/slept.go: stale allowlist entry"},
 		},
 		"test sleep outside a bubble": {
 			guard: "test sleeps",
@@ -305,6 +378,61 @@ func helper() { time.Sleep(time.Second) }
 	}
 }
 
+func bubblePlants() map[string]plant {
+	const (
+		head   = "package x_test\n\nimport (\n\t\"testing\"\n\t\"testing/synctest\"\n\t\"time\"\n)\n\n"
+		sleeps = "func %s(t *testing.T) { time.Sleep(time.Second) }\n"
+	)
+	return map[string]plant{
+		"bubbled helper also called directly": {
+			guard: "test sleeps",
+			files: map[string]string{"pkg/x/x_test.go": head + `func TestX(t *testing.T) {
+	synctest.Test(t, mixed)
+	mixed(t)
+}
+
+func mixed(t *testing.T) { time.Sleep(time.Second) }
+`},
+			want: []string{"pkg/x/x_test.go:14:"},
+		},
+		"bubbled helper passed on from another file": {
+			guard: "test sleeps",
+			files: map[string]string{
+				"pkg/x/a_test.go": head + "func TestA(t *testing.T) { synctest.Test(t, shared) }\n\n" +
+					fmt.Sprintf(sleeps, "shared"),
+				"pkg/x/b_test.go": "package x_test\n\nimport \"testing\"\n\n" +
+					"func TestB(t *testing.T) { t.Run(\"plain\", shared) }\n",
+			},
+			want: []string{"pkg/x/a_test.go:11:"},
+		},
+		"helper reached only through one that leaves the bubble": {
+			guard: "test sleeps",
+			files: map[string]string{"pkg/x/x_test.go": head + `func TestX(t *testing.T) {
+	synctest.Test(t, outer)
+	synctest.Test(t, inner)
+	outer(t)
+}
+
+func outer(t *testing.T) { inner(t) }
+
+func inner(t *testing.T) { time.Sleep(time.Second) }
+`},
+			want: []string{"pkg/x/x_test.go:17:"},
+		},
+		"local variable shadows the helper": {
+			guard: "test sleeps",
+			files: map[string]string{"pkg/x/x_test.go": head + `func TestX(t *testing.T) {
+	shadowed := func(*testing.T) {}
+	synctest.Test(t, shadowed)
+}
+
+func shadowed(t *testing.T) { time.Sleep(time.Second) }
+`},
+			want: []string{"pkg/x/x_test.go:14:"},
+		},
+	}
+}
+
 func repoPlants() map[string]plant {
 	return map[string]plant{
 		"built UI committed": {
@@ -322,11 +450,17 @@ func repoPlants() map[string]plant {
 			tracked: map[string]string{"testdata/release.NZB": "0123"},
 			want:    []string{"testdata/release.NZB: tracked NZB"},
 		},
+		"synthetic NZB replaced": {
+			guard:   "release files",
+			tracked: map[string]string{"pkg/usenet/manifest/testdata/pretty-printed.nzb": "0123"},
+			want:    []string{"pretty-printed.nzb: differs from its pinned synthetic content"},
+		},
 		"new Go dependency": {
 			guard:    "dependencies",
 			manifest: "go.mod",
-			new:      "\nrequire example.com/new v1.0.0\n\nrequire example.com/indirect v1.0.0 // indirect\n",
-			want:     []string{"new direct dependency example.com/new"},
+			new: "\nrequire example.com/new v1.0.0 // pinned\n\nrequire example.com/indirect v1.0.0 // indirect\n" +
+				"\nrequire (\n\t// a note\n\texample.com/why v1.0.0 // indirect; rationale\n)\n",
+			want: []string{"new direct dependency example.com/new"},
 		},
 		"new npm dependency": {
 			guard:    "dependencies",
