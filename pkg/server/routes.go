@@ -38,6 +38,7 @@ func (s *Server) WebRoutes() http.Handler {
 	r.Group(func(r chi.Router) {
 		r.Use(s.authMiddleware)
 		// Web pages
+		r.Post("/logout", s.LogoutHandler)
 		r.With(pageGzip).Get("/", s.IndexHandler)
 		r.With(pageGzip).Get("/browse", s.BrowseHandler)
 		r.With(pageGzip).Get("/download", s.DownloadHandler)

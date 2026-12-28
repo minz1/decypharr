@@ -3,10 +3,10 @@ package webdav
 import (
 	"bytes"
 	"errors"
+	"net/http"
 	"path"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sirrobot01/decypharr/pkg/manager"
 )
@@ -138,7 +138,7 @@ func convertToXML(cleanPath string, currentInfo *manager.FileInfo, children []ma
 			escName: xmlEscape(currentInfo.Name()),
 			isDir:   currentInfo.IsDir(),
 			size:    currentInfo.Size(),
-			modTime: currentInfo.ModTime().Format(time.RFC3339),
+			modTime: currentInfo.ModTime().UTC().Format(http.TimeFormat),
 		})
 	}
 
@@ -155,7 +155,7 @@ func convertToXML(cleanPath string, currentInfo *manager.FileInfo, children []ma
 			escName: xmlEscape(nm),
 			isDir:   info.IsDir(),
 			size:    info.Size(),
-			modTime: info.ModTime().Format(time.RFC3339),
+			modTime: info.ModTime().UTC().Format(http.TimeFormat),
 		})
 	}
 

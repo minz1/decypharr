@@ -330,7 +330,7 @@ func (s *SABnzbd) handleAddURL(w http.ResponseWriter, r *http.Request) {
 		if len(errors) > 0 {
 			errMsg = strings.Join(errors, "; ")
 		}
-		s.writeError(w, errMsg, http.StatusInternalServerError)
+		s.writeEnqueueFailure(w, errMsg)
 		return
 	}
 
@@ -394,7 +394,7 @@ func (s *SABnzbd) handleAddFile(w http.ResponseWriter, r *http.Request) {
 		if len(errors) > 0 {
 			errMsg = strings.Join(errors, "; ")
 		}
-		s.writeError(w, errMsg, http.StatusInternalServerError)
+		s.writeEnqueueFailure(w, errMsg)
 		return
 	}
 
@@ -536,6 +536,10 @@ func (s *SABnzbd) getHistory(ctx context.Context, nzoIDs []string) History {
 	}
 	history.Slots = slots
 	return history
+}
+
+func (s *SABnzbd) writeEnqueueFailure(w http.ResponseWriter, message string) {
+	s.writeError(w, message, http.StatusOK)
 }
 
 func (s *SABnzbd) writeError(w http.ResponseWriter, message string, status int) {
