@@ -238,8 +238,11 @@ func (query ListQuery) lists(v GrabView) bool {
 // then by key.
 func (q *Queue) ListFilter(query ListQuery, sortBy string, reverse bool) []GrabView {
 	hashes := make(map[string]struct{}, len(query.Hashes))
-	for _, h := range query.Hashes {
-		hashes[strings.ToLower(h)] = struct{}{}
+	allHashes := len(query.Hashes) == 1 && strings.EqualFold(strings.TrimSpace(query.Hashes[0]), "all")
+	if !allHashes {
+		for _, h := range query.Hashes {
+			hashes[strings.ToLower(h)] = struct{}{}
+		}
 	}
 	views := slices.DeleteFunc(q.grabs.snapshot(), func(v GrabView) bool {
 		_, wanted := hashes[strings.ToLower(v.Entry.InfoHash)]

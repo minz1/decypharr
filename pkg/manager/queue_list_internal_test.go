@@ -182,3 +182,22 @@ func TestListFilterSeesInMemoryProgress(t *testing.T) {
 		}
 	})
 }
+
+func TestListFilterHashesAllSentinel(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newActorHarness(t, store)
+		for _, key := range []string{"a", "b"} {
+			seed(t, store, testEntry(key), grab.State{Phase: grab.PhaseQueued})
+		}
+		recoverAll(h)
+		q := newQueue(store, nil, h.grabs, zerolog.Nop())
+		for _, hashes := range [][]string{{"all"}, {"ALL"}} {
+			views := q.ListFilter(ListQuery{Hashes: hashes}, "", false)
+			if len(views) != 2 {
+				t.Fatalf("hashes=%v listed %d, want 2", hashes, len(views))
+			}
+		}
+	})
+}

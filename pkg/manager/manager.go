@@ -424,12 +424,7 @@ func (m *Manager) init(opts []Option) error {
 	})
 	m.arr.SetQueueGuardHooks(m.queueGuardHooks())
 
-	// Initialize the unified active-download queue after all processors exist.
-	records, packOf := m.readQueue()
-	m.initEntries(packOf)
-	m.holderActor()
-	m.recoverEntries(records, packOf)
-	m.rearmBadRechecks()
+	m.initQueue()
 
 	// Storage closes last: this task ends when the group's own context does,
 	// which is after every child group has stopped.
@@ -437,6 +432,15 @@ func (m *Manager) init(opts []Option) error {
 		return fmt.Errorf("own the manager's storage: %w", err)
 	}
 	return nil
+}
+
+func (m *Manager) initQueue() {
+	records, packOf := m.readQueue()
+	m.initEntries(packOf)
+	m.holderActor()
+	m.recoverEntries(records, packOf)
+	m.removeOrphanStagedNZBs(records)
+	m.rearmBadRechecks()
 }
 
 func (m *Manager) initArrServices() {

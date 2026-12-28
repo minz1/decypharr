@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
@@ -99,5 +102,36 @@ func (m *Manager) recoverEntries(records []*storage.Entry, packOf map[string]str
 	}
 	if refused > 0 {
 		m.logger.Warn().Int("refused", refused).Int("of", len(inFlight)).Msg("Some grabs were not recovered")
+	}
+}
+
+const orphanStagedNZBAge = time.Hour
+
+func (m *Manager) removeOrphanStagedNZBs(records []*storage.Entry) {
+	if m.usenet == nil {
+		return
+	}
+	paths, err := m.usenet.StagedNZBs()
+	if err != nil || len(paths) == 0 {
+		return
+	}
+	used := make(map[string]bool, len(records))
+	for _, e := range records {
+		if e.IsNZB() && e.Magnet != "" {
+			used[filepath.Base(e.Magnet)] = true
+		}
+	}
+	removed := 0
+	for _, p := range paths {
+		info, statErr := os.Stat(p)
+		if statErr != nil || used[filepath.Base(p)] || time.Since(info.ModTime()) < orphanStagedNZBAge {
+			continue
+		}
+		if rmErr := os.Remove(p); rmErr == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		m.logger.Info().Int("removed", removed).Msg("Removed staged NZB files with no queue entry")
 	}
 }

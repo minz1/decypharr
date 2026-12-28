@@ -153,6 +153,8 @@ func ErrorCodeToLinkError(code string) *Error {
 		return NewRefetchableError(ErrInvalidDownloadCode, code)
 	case "401", "unauthorized":
 		return NewPermanentError(ErrUnauthorized, code)
+	case "403", "410":
+		return NewRefetchableError(ErrLinkExpired, code)
 	case "404":
 		return NewPermanentError(ErrHTTP404, code)
 	case "429":
@@ -160,7 +162,7 @@ func ErrorCodeToLinkError(code string) *Error {
 	case "503", "read_pxy_timeout":
 		return NewRetryableError(ErrHTTP503, code)
 	default:
-		return NewPermanentError(fmt.Errorf("unknown error code: %s", code), code)
+		return NewRetryableError(fmt.Errorf("unknown error code: %s", code), code)
 	}
 }
 
