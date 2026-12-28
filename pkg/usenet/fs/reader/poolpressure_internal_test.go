@@ -95,7 +95,7 @@ func TestPlaybackUnderPoolPressure(t *testing.T) {
 			readers := make([]*StreamingReader, tc.streams)
 			for s := range tc.streams {
 				sr, err := NewStreamingReader(context.Background(), client, all[s],
-					WithPools(pools), WithFetchScheduler(scheduler), WithMaxConnections(8),
+					WithPools(pools), WithFetchScheduler(scheduler),
 					WithPrefetchAhead(22), WithRetention(RetentionWindow))
 				if err != nil {
 					t.Fatal(err)

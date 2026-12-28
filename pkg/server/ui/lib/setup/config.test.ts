@@ -50,7 +50,6 @@ describe("reading saved servers and mounts", () => {
         username: "u",
         password: "p",
         maxConnections: "",
-        readerConnections: "",
         ssl: true,
       },
       undefined,

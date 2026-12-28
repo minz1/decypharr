@@ -89,7 +89,6 @@ const usenetNext = (wizard: Wizard): void => {
     username: input("usenet-username").value,
     password: input("usenet-password").value,
     maxConnections: input("usenet-max-connections").value,
-    readerConnections: input("usenet-max-connections-per-reader").value,
     ssl: input("usenet-ssl").checked,
   });
   advance(wizard, "usenet", outcome);

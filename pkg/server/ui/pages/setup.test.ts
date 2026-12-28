@@ -157,8 +157,7 @@ describe("the wizard's guards", () => {
       images: document.querySelectorAll("#step-6 img").length,
     }).toStrictEqual({
       steps: ["step-6"],
-      usenet:
-        "Server: <img src=x onerror=alert(1)>:563 Username: user Max Connections: 30 Connections Per Stream: 15 Use SSL: No",
+      usenet: "Server: <img src=x onerror=alert(1)>:563 Username: user Max Connections: 30 Use SSL: No",
       images: 0,
     });
   });

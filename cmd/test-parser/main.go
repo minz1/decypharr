@@ -101,9 +101,6 @@ func parseAndProcess(w io.Writer, log zerolog.Logger, nzbFile string, content []
 
 	maxConcurrent := cfg.Usenet.ProcessingMaxConnections
 	if maxConcurrent <= 0 {
-		maxConcurrent = cfg.Usenet.MaxConnections
-	}
-	if maxConcurrent <= 0 {
 		maxConcurrent = defaultMaxConcurrent
 	}
 	p := parser.NewParser(client, maxConcurrent, log).WithFileFilter(cfg.ValidateFileAllowed)

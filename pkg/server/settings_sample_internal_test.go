@@ -29,6 +29,7 @@ func settingsExclusions() map[string]string {
 		"debrids[].rc_pass":         "deprecated",
 		"debrids[].rc_refresh_dirs": "deprecated",
 		"debrids[].directories":     "deprecated",
+		"usenet.max_connections":    "deprecated",
 		"use_auth":                  "managed elsewhere",
 		"strm.secret":               "managed elsewhere",
 		"category_download_actions": "set in config.json only",

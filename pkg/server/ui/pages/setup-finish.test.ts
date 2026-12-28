@@ -45,7 +45,7 @@ describe("finishing the setup", () => {
           '{"auth":{"username":"admin","password":"secret","skip_auth":false},' +
           '"debrid":{"provider":"torbox","api_key":"key"},' +
           '"usenet":{"host":"news.example.com","port":563,"username":"user","password":"pass",' +
-          '"max_connections":30,"reader_connections":15,"ssl":true,"skip_usenet":false},' +
+          '"max_connections":30,"ssl":true,"skip_usenet":false},' +
           '"download":{"download_folder":"/downloads"},' +
           '"mount":{"mount_type":"dfs","mount_path":"/mnt/decypharr","cache_dir":"/cache"}}',
       },

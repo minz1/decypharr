@@ -1010,6 +1010,7 @@ func clearHotFields(c *Config) {
 	// availability sampling percentages are read live on each repair/import
 	// check (see Usenet.CheckFile / checkNZBAvailability), so they apply without
 	// a restart. Everything else in Usenet stays restart-required.
+	c.Usenet.MaxConnections = 0
 	c.Usenet.AvailabilitySamplePercent = 0
 	c.Usenet.ImportAvailabilitySamplePercent = 0
 }

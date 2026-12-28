@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"sync"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/task"
 )
@@ -24,15 +26,8 @@ type scheduledFetch struct {
 	owner *task.Group
 	run   func()
 	drop  func()
+	seg   int
 }
-
-// Queue depths: a floor plus room per worker.
-const (
-	minDemandQueue         = 64
-	demandQueuePerWorker   = 16
-	minPrefetchQueue       = 256
-	prefetchQueuePerWorker = 32
-)
 
 // errSchedulerRequired is returned by NewStreamingReader without a shared
 // scheduler: readers do not own workers.
@@ -42,16 +37,25 @@ var errSchedulerRequired = errors.New("streaming reader needs the service's fetc
 // scheduler's group logs it with the stack.
 var errFetchClosurePanicked = errors.New("scheduled fetch closure panicked")
 
-// FetchScheduler bounds NNTP work across every reader sharing a client.
-// Foreground reads use the demand queue; speculative work uses prefetch. Its
+type prefetchQueue struct {
+	tasks      []scheduledFetch
+	lead       func(seg int) time.Duration
+	lastServed uint64
+	removed    bool
+}
+
+// FetchScheduler bounds NNTP work across every reader sharing a client. Its
 // workers are tasks of the group it was made on; the group's owner stops it.
 type FetchScheduler struct {
-	g        *task.Group
-	mu       sync.RWMutex // submitters hold RLock; stopping takes Lock
-	closed   bool
-	demand   chan scheduledFetch
-	prefetch chan scheduledFetch
-	workers  int
+	g          *task.Group
+	mu         sync.Mutex
+	demandWake sync.Cond
+	anyWake    sync.Cond
+	demand     []scheduledFetch
+	queues     []*prefetchQueue
+	served     uint64
+	closed     bool
+	workers    int
 }
 
 // NewFetchScheduler starts workers tasks on g, matching the real provider
@@ -60,18 +64,14 @@ func NewFetchScheduler(g *task.Group, workers int) (*FetchScheduler, error) {
 	if workers < 1 {
 		return nil, fmt.Errorf("fetch scheduler needs at least one worker, got %d", workers)
 	}
-	s := &FetchScheduler{
-		g:        g,
-		demand:   make(chan scheduledFetch, max(minDemandQueue, workers*demandQueuePerWorker)),
-		prefetch: make(chan scheduledFetch, max(minPrefetchQueue, workers*prefetchQueuePerWorker)),
-		workers:  workers,
-	}
-	reserved := 0
-	if workers > 1 {
-		reserved = 1
+	s := &FetchScheduler{g: g, workers: workers}
+	s.demandWake.L = &s.mu
+	s.anyWake.L = &s.mu
+	if err := g.Go("closer", s.closeWhenStopped); err != nil {
+		return nil, fmt.Errorf("start fetch scheduler closer: %w", err)
 	}
 	for i := range workers {
-		allowPrefetch := i >= reserved
+		allowPrefetch := workers == 1 || i > 0
 		if err := g.Go("worker", func(ctx context.Context) error {
 			return s.worker(ctx, allowPrefetch)
 		}); err != nil {
@@ -81,34 +81,74 @@ func NewFetchScheduler(g *task.Group, workers int) (*FetchScheduler, error) {
 	return s, nil
 }
 
-// worker runs closures until ctx ends, then refuses new work and drops what
-// is still queued.
-func (s *FetchScheduler) worker(ctx context.Context, allowPrefetch bool) error {
-	defer s.stop()
-	// A worker reserved for demand never receives from the nil channel.
-	prefetch := s.prefetch
-	if !allowPrefetch {
-		prefetch = nil
+func (s *FetchScheduler) closeWhenStopped(ctx context.Context) error {
+	<-ctx.Done()
+	s.mu.Lock()
+	s.closed = true
+	pending := s.demand
+	s.demand = nil
+	for _, q := range s.queues {
+		pending = append(pending, q.tasks...)
+		q.tasks = nil
 	}
-	for ctx.Err() == nil {
-		if allowPrefetch {
-			// Prefer demand already waiting before accepting speculative work.
-			select {
-			case f := <-s.demand:
-				s.execute(ctx, f)
-				continue
-			default:
-			}
-		}
-		select {
-		case <-ctx.Done():
-		case f := <-s.demand:
-			s.execute(ctx, f)
-		case f := <-prefetch:
-			s.execute(ctx, f)
-		}
-	}
+	s.demandWake.Broadcast()
+	s.anyWake.Broadcast()
+	s.mu.Unlock()
+	settleAll(pending)
 	return nil
+}
+
+func (s *FetchScheduler) worker(ctx context.Context, allowPrefetch bool) error {
+	for {
+		f, ok := s.next(allowPrefetch)
+		if !ok {
+			return nil
+		}
+		s.execute(ctx, f)
+	}
+}
+
+func (s *FetchScheduler) next(allowPrefetch bool) (scheduledFetch, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for !s.closed {
+		if len(s.demand) > 0 {
+			return popFront(&s.demand), true
+		}
+		if !allowPrefetch {
+			s.demandWake.Wait()
+			continue
+		}
+		if q := s.mostUrgentLocked(); q != nil {
+			s.served++
+			q.lastServed = s.served
+			return popFront(&q.tasks), true
+		}
+		s.anyWake.Wait()
+	}
+	return scheduledFetch{}, false
+}
+
+func popFront(tasks *[]scheduledFetch) scheduledFetch {
+	f := (*tasks)[0]
+	(*tasks)[0] = scheduledFetch{}
+	*tasks = (*tasks)[1:]
+	return f
+}
+
+func (s *FetchScheduler) mostUrgentLocked() *prefetchQueue {
+	var best *prefetchQueue
+	var bestLead time.Duration
+	for _, q := range s.queues {
+		if len(q.tasks) == 0 {
+			continue
+		}
+		lead := q.lead(q.tasks[0].seg)
+		if best == nil || lead < bestLead || (lead == bestLead && q.lastServed < best.lastServed) {
+			best, bestLead = q, lead
+		}
+	}
+	return best
 }
 
 // execute runs f under a lease on its owner, or drops it when the scheduler
@@ -143,62 +183,55 @@ func (f scheduledFetch) settle() {
 	}
 }
 
-// stop refuses further submissions and drops everything still queued.
-func (s *FetchScheduler) stop() {
-	s.mu.Lock()
-	s.closed = true
-	s.mu.Unlock()
-	for {
-		select {
-		case f := <-s.demand:
-			f.settle()
-		case f := <-s.prefetch:
-			f.settle()
-		default:
-			return
-		}
+func settleAll(tasks []scheduledFetch) {
+	for _, f := range tasks {
+		f.settle()
 	}
 }
 
-// submit queues run on behalf of owner. It reports false, without calling
-// drop, when the closure was not accepted. An accepted closure is settled
-// exactly once: run, or drop if it never runs.
-func (s *FetchScheduler) submit(
-	ctx context.Context,
-	owner *task.Group,
-	priority fetchPriority,
-	run, drop func(),
-) bool {
-	if s == nil || run == nil || owner == nil {
-		return false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+func (s *FetchScheduler) submitDemand(f scheduledFetch) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.closed {
 		return false
 	}
-	f := scheduledFetch{owner: owner, run: run, drop: drop}
-	if priority != priorityDemand {
-		// Speculative work never waits for room.
-		queue := s.prefetch
-		if priority == priorityProbe {
-			queue = s.demand
-		}
-		select {
-		case queue <- f:
-			return true
-		default:
-			return false
-		}
-	}
-	select {
-	case s.demand <- f:
-		return true
-	case <-ctx.Done():
-		return false
-	case <-owner.Context().Done():
-		return false
-	case <-s.g.Context().Done():
+	s.demand = append(s.demand, f)
+	s.demandWake.Signal()
+	s.anyWake.Signal()
+	return true
+}
+
+func (s *FetchScheduler) submitPrefetch(q *prefetchQueue, f scheduledFetch) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || q.removed {
 		return false
 	}
+	q.tasks = append(q.tasks, f)
+	s.anyWake.Signal()
+	return true
+}
+
+func (s *FetchScheduler) newQueue(lead func(seg int) time.Duration) *prefetchQueue {
+	q := &prefetchQueue{lead: lead}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.queues = append(s.queues, q)
+	return q
+}
+
+func (s *FetchScheduler) clearQueue(q *prefetchQueue) {
+	s.mu.Lock()
+	pending := q.tasks
+	q.tasks = nil
+	s.mu.Unlock()
+	settleAll(pending)
+}
+
+func (s *FetchScheduler) removeQueue(q *prefetchQueue) {
+	s.mu.Lock()
+	q.removed = true
+	s.queues = slices.DeleteFunc(s.queues, func(queued *prefetchQueue) bool { return queued == q })
+	s.mu.Unlock()
+	s.clearQueue(q)
 }

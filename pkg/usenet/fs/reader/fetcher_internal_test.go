@@ -43,7 +43,6 @@ func newTestFetcherOn(t *testing.T, segCount int, scheduler *FetchScheduler) (*S
 	}
 	cfg := DefaultConfig()
 	cfg.DiskPath = t.TempDir()
-	cfg.MaxConnections = 1
 	cfg.Scheduler = scheduler
 
 	stats := &Stats{}
@@ -213,9 +212,7 @@ func newPipelineStack(
 
 	cfg := DefaultConfig()
 	cfg.DiskPath = t.TempDir()
-	cfg.MaxConnections = 2
 	cfg.BodyPipelineDepth = depth
-	cfg.DownloadTimeout = 5 * time.Second
 	stats := &Stats{}
 	cache, err := newTestSegmentCache(t, segments, cfg, stats, zerolog.Nop())
 	if err != nil {
@@ -310,7 +307,7 @@ func TestSeekAbandonedWindow(t *testing.T) {
 
 // TestFetcherStopDoesNotWaitForQueued proves stopping a fetcher's group does
 // not wait behind another owner's closure holding the shared worker: the
-// fetcher's queued closure is dropped, unrun, once the worker reaches it.
+// fetcher's queued closure is dropped, unrun, by the time the group is done.
 func TestFetcherStopDoesNotWaitForQueued(t *testing.T) {
 	t.Parallel()
 	root := newTestRoot(t)
@@ -320,11 +317,11 @@ func TestFetcherStopDoesNotWaitForQueued(t *testing.T) {
 	release := make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseOnce)
-	if !scheduler.submit(t.Context(), other, priorityDemand, func() {
+	if !scheduler.submitDemand(scheduledFetch{owner: other, run: func() {
 		close(busy)
 		<-release
 		close(busyDone)
-	}, nil) {
+	}}) {
 		t.Fatal("submit the busy closure")
 	}
 	<-busy
@@ -332,7 +329,7 @@ func TestFetcherStopDoesNotWaitForQueued(t *testing.T) {
 	sf, fetcherGroup := newTestFetcherOn(t, 4, scheduler)
 	var ran atomic.Bool
 	dropped := make(chan struct{})
-	if !sf.submit(t.Context(), priorityPrefetch, func() { ran.Store(true) }, func() { close(dropped) }) {
+	if !sf.submit(priorityPrefetch, 0, func() { ran.Store(true) }, func() { close(dropped) }) {
 		t.Fatal("queue a prefetch")
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
@@ -341,13 +338,17 @@ func TestFetcherStopDoesNotWaitForQueued(t *testing.T) {
 		t.Fatalf("fetcher Stop: %v", err)
 	}
 	select {
+	case <-dropped:
+	default:
+		t.Error("the queued closure outlived its fetcher")
+	}
+	select {
 	case <-busyDone:
 		t.Fatal("the busy closure ended before the fetcher stopped")
 	default:
 	}
 
 	releaseOnce()
-	<-dropped
 	if ran.Load() {
 		t.Error("the queued closure ran after its fetcher stopped")
 	}
@@ -379,7 +380,7 @@ func TestWorkerSurvivesPanickingClosure(t *testing.T) {
 		t.Fatalf("panicked segment state = %s, want %s", state, StateEmpty)
 	}
 	ran := make(chan struct{})
-	if !sf.submit(t.Context(), priorityDemand, func() { close(ran) }, nil) {
+	if !sf.submit(priorityDemand, 0, func() { close(ran) }, nil) {
 		t.Fatal("submit the follow-up closure")
 	}
 	<-ran

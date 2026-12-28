@@ -17,7 +17,6 @@ interface UsenetStep {
   username?: string;
   password?: string;
   max_connections?: number;
-  reader_connections?: number;
   ssl?: boolean;
   skip_usenet?: boolean;
 }

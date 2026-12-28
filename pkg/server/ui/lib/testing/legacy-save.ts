@@ -225,7 +225,6 @@ const legacyNoEditSave = {
   share_cache: { enabled: false, dir: "", max_size: "", max_age: "", chunk_size: "", read_ahead: "" },
   usenet: {
     providers: [],
-    max_connections: 15,
     processing_max_connections: 15,
     read_ahead: "16MB",
     body_pipeline_depth: 2,

@@ -26,7 +26,6 @@ func newTestReader(t *testing.T, segCount int) *StreamingReader {
 	}
 	cfg := DefaultConfig()
 	cfg.DiskPath = t.TempDir()
-	cfg.MaxConnections = 1
 	cfg.PrefetchAhead = 4
 	cfg.Scheduler = newParkedScheduler(t)
 

@@ -36,8 +36,8 @@ func newPipelineIntegrityReader(
 	pools, _ := newTestPools(t, 256<<20)
 	scheduler, _, _ := newTestScheduler(t, newTestRoot(t), 2)
 	sr, err := NewStreamingReader(t.Context(), client, segments, WithPools(pools), WithFetchScheduler(scheduler),
-		WithRetention(RetentionDelivery), WithMaxConnections(2), WithPrefetchAhead(0),
-		WithBodyPipelineDepth(2), func(c *Config) { c.DownloadTimeout = 5 * time.Second })
+		WithRetention(RetentionDelivery), WithPrefetchAhead(0),
+		WithBodyPipelineDepth(2))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,8 +324,8 @@ func checkPipelineRecovery(t *testing.T, action string) {
 	defer cancel()
 	finished := make(chan error, 1)
 	if !sr.fetcher.submit(
-		ctx,
 		priorityPrefetch,
+		0,
 		func() { finished <- sr.fetcher.fetchPrefetchBatch(ctx, []int{0, 1}) },
 		nil,
 	) {

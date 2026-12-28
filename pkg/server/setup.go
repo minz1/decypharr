@@ -69,14 +69,13 @@ type SetupCompleteRequest struct {
 		Skip     bool   `json:"skip_debrid,omitempty"`
 	} `json:"debrid"`
 	Usenet struct {
-		Host              string `json:"host,omitempty"`
-		Port              int    `json:"port,omitempty"`
-		Username          string `json:"username,omitempty"`
-		Password          string `json:"password,omitempty"`
-		MaxConnections    int    `json:"max_connections,omitempty"`
-		ReaderConnections int    `json:"reader_connections,omitempty"`
-		SSL               bool   `json:"ssl,omitempty"`
-		Skip              bool   `json:"skip_usenet,omitempty"`
+		Host           string `json:"host,omitempty"`
+		Port           int    `json:"port,omitempty"`
+		Username       string `json:"username,omitempty"`
+		Password       string `json:"password,omitempty"`
+		MaxConnections int    `json:"max_connections,omitempty"`
+		SSL            bool   `json:"ssl,omitempty"`
+		Skip           bool   `json:"skip_usenet,omitempty"`
 	} `json:"usenet"`
 	Download struct {
 		DownloadFolder string `json:"download_folder"`
@@ -151,7 +150,6 @@ func (s *Server) setupCompleteHandler(w http.ResponseWriter, r *http.Request) {
 // Defaults the wizard fills in when the user leaves them unset.
 const (
 	defaultProviderConnections = 30
-	defaultReaderConnections   = 15
 	defaultMaxActiveDownloads  = 5
 	maxPort                    = 65535
 )
@@ -234,10 +232,6 @@ func applySetupUsenet(cfg *config.Config, req *SetupCompleteRequest, hasUsenet b
 	if providerMax <= 0 {
 		providerMax = defaultProviderConnections
 	}
-	readerConnections := req.Usenet.ReaderConnections
-	if readerConnections <= 0 {
-		readerConnections = defaultReaderConnections
-	}
 	cfg.Usenet.Providers = []config.UsenetProvider{{
 		Host:           req.Usenet.Host,
 		Port:           req.Usenet.Port,
@@ -247,8 +241,6 @@ func applySetupUsenet(cfg *config.Config, req *SetupCompleteRequest, hasUsenet b
 		SSL:            req.Usenet.SSL,
 		Priority:       1,
 	}}
-	cfg.Usenet.MaxConnections = readerConnections
-	cfg.Usenet.ProcessingMaxConnections = readerConnections
 	return nil
 }
 

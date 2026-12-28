@@ -218,7 +218,8 @@ func (c passthroughCursor) ReadAtContext(ctx context.Context, p []byte, off int6
 func (c passthroughCursor) Prefetch(ctx context.Context, off, length int64) {
 	c.r.Prefetch(ctx, off, length)
 }
-func (c passthroughCursor) Close() {}
+func (c passthroughCursor) FollowReadAhead(*reader.ReadAhead) {}
+func (c passthroughCursor) Close()                            {}
 
 type contextSectionReader struct {
 	ctx   context.Context
@@ -275,7 +276,6 @@ type Usenet struct {
 	metadataDir              string
 	markers                  *os.Root    // metadataDir, for NZB marker files
 	nzbStorage               *NZBStorage // File-based NZB metadata storage
-	maxConnections           int         // Provider-wide streaming scheduler width
 	processingMaxConnections int         // Connections allocated per file for parsing and NZB downloads
 	prefetchSize             int64       // Streaming prefetch size in bytes
 	failedFiles              *xsync.Map[string, error]
@@ -318,7 +318,7 @@ func configuredRetention(cfg config.Usenet) Retention {
 // g's children (nntp, scheduler, pools, work) and on g itself (finalize), so
 // stopping g stops the service, in that order reversed: work first, then the
 // readers and buffers, the scheduler, the nntp client, and finally finalize.
-func New(g *task.Group, store *config.Store, logs *logger.Factory) (*Usenet, error) {
+func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...nntp.ClientOption) (*Usenet, error) {
 	if g == nil {
 		return nil, errors.New("usenet: nil service group")
 	}
@@ -351,13 +351,16 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory) (*Usenet, err
 		return nil, clearErr
 	}
 
-	maxConns, processingMaxConns := connectionLimits(usenetConfig)
+	processingMaxConns := usenetConfig.ProcessingMaxConnections
+	if processingMaxConns <= 0 {
+		processingMaxConns = config.DefaultProcessingMaxConnections
+	}
 	prefetchSize, err := config.ParseSize(usenetConfig.ReadAhead)
 	if err != nil {
 		prefetchSize = defaultReadAhead
 	}
 
-	parts, err := buildParts(g, cfg, maxConns, logs)
+	parts, err := buildParts(g, cfg, logs, opts)
 	if err != nil {
 		_ = markers.Close()
 		return nil, err
@@ -382,7 +385,6 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory) (*Usenet, err
 		fetchScheduler:           parts.scheduler,
 		logger:                   _logger,
 		metadataDir:              metadataDir,
-		maxConnections:           maxConns,
 		processingMaxConnections: processingMaxConns,
 		prefetchSize:             prefetchSize,
 		fs:                       xsync.NewMap[string, *fsEntry](),
@@ -486,16 +488,21 @@ func (p *parts) stop() {
 // buildParts creates the nntp, scheduler, pools and work children of g, in
 // that order: stop runs the other way. On error the children made so far are
 // stopped.
-func buildParts(g *task.Group, cfg *config.Config, maxConns int, logs *logger.Factory) (*parts, error) {
+func buildParts(
+	g *task.Group,
+	cfg *config.Config,
+	logs *logger.Factory,
+	opts []nntp.ClientOption,
+) (*parts, error) {
 	p := &parts{}
-	client, err := nntp.NewClient(p.child(g, "nntp"), cfg, logs.New("nntp-client"))
+	client, err := nntp.NewClient(p.child(g, "nntp"), cfg, logs.New("nntp-client"), opts...)
 	if err != nil {
 		p.stop()
 		return nil, err
 	}
 	p.client = client
 
-	scheduler, err := reader.NewFetchScheduler(p.child(g, "scheduler"), maxConns)
+	scheduler, err := reader.NewFetchScheduler(p.child(g, "scheduler"), streamWorkers(cfg.Usenet.Providers))
 	if err != nil {
 		p.stop()
 		return nil, fmt.Errorf("create fetch scheduler: %w", err)
@@ -513,18 +520,22 @@ func buildParts(g *task.Group, cfg *config.Config, maxConns int, logs *logger.Fa
 	return p, nil
 }
 
-// connectionLimits returns the streaming scheduler width and the per-file
-// processing width for cfg, defaulting each when unset.
-func connectionLimits(cfg config.Usenet) (int, int) {
-	maxConns := cfg.MaxConnections
-	if maxConns <= 0 {
-		maxConns = 10
+const reservedConnectionShare = 4
+
+func streamWorkers(providers []config.UsenetProvider) int {
+	var primary, backup int
+	for _, p := range providers {
+		if p.Backup {
+			backup += p.MaxConnections
+		} else {
+			primary += p.MaxConnections
+		}
 	}
-	processingMaxConns := cfg.ProcessingMaxConnections
-	if processingMaxConns <= 0 {
-		processingMaxConns = maxConns
+	total := primary
+	if total == 0 {
+		total = backup
 	}
-	return maxConns, processingMaxConns
+	return max(total-total/reservedConnectionShare, 1)
 }
 
 // clearStaleStreamCache removes rewind files ("cache-*") left in dir by an
@@ -562,11 +573,16 @@ func (u *Usenet) createEntry(file *storage.NZBFile, prefetchSize int64, retentio
 		return nil, fmt.Errorf("create entry for %s: %w", file.Name, err)
 	}
 	defer leave()
-	return u.buildEntry(file, prefetchSize, retention)
+	return u.buildEntry(file, prefetchSize, retention, fs.WithFailOnMissing())
 }
 
 // buildEntry is createEntry's body; the caller holds the work lease.
-func (u *Usenet) buildEntry(file *storage.NZBFile, prefetchSize int64, retention Retention) (*fsEntry, error) {
+func (u *Usenet) buildEntry(
+	file *storage.NZBFile,
+	prefetchSize int64,
+	retention Retention,
+	extra ...fs.Option,
+) (*fsEntry, error) {
 	volumes := GetFileVolumes(file)
 	if len(volumes) == 0 {
 		return nil, fmt.Errorf("no volumes available for file %s", file.Name)
@@ -575,15 +591,16 @@ func (u *Usenet) buildEntry(file *storage.NZBFile, prefetchSize int64, retention
 	usenetFS, err := fs.NewFS(
 		u.bufferPools.Context(),
 		u.nntp,
-		u.maxConnections,
 		prefetchSize,
 		volumes,
 		u.logger,
-		fs.WithRetention(retention),
-		fs.WithFetchScheduler(u.fetchScheduler),
-		fs.WithPools(u.bufferPools),
-		fs.WithBodyPipelineDepth(u.streamSettings.BodyPipelineDepth),
-		fs.WithDiskPath(u.streamSettings.DiskPath),
+		append([]fs.Option{
+			fs.WithRetention(retention),
+			fs.WithFetchScheduler(u.fetchScheduler),
+			fs.WithPools(u.bufferPools),
+			fs.WithBodyPipelineDepth(u.streamSettings.BodyPipelineDepth),
+			fs.WithDiskPath(u.streamSettings.DiskPath),
+		}, extra...)...,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create usenet FS: %w", err)
@@ -1103,11 +1120,15 @@ func (u *Usenet) OpenFileWithRetention(
 		entry.releaseUsed()
 		return nil, fmt.Errorf("failed to get reader: %w", err)
 	}
+	cursor := readerAt.OpenCursor()
+	if ahead := reader.ReadAheadFrom(ctx); ahead != nil {
+		cursor.FollowReadAhead(ahead)
+	}
 	return &FileHandle{
 		u:          u,
 		failureKey: fsKey(nzoID, filename),
 		entry:      entry,
-		cursor:     readerAt.OpenCursor(),
+		cursor:     cursor,
 		size:       size,
 	}, nil
 }

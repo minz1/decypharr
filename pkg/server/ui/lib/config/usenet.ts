@@ -15,7 +15,6 @@ const REQUIRED_FIELDS = [
 ] as const;
 
 const STREAM_FIELDS = [
-  "max_connections",
   "processing_max_connections",
   "read_ahead",
   "body_pipeline_depth",
@@ -32,7 +31,7 @@ const STREAM_FIELDS = [
 
 const DEFAULT_PORT = 119;
 const DEFAULT_PROVIDER_CONNECTIONS = 100;
-const DEFAULT_CONNECTIONS = 15;
+const DEFAULT_PROCESSING_CONNECTIONS = 15;
 const DEFAULT_PIPELINE_DEPTH = 2;
 const MAX_PIPELINE_DEPTH = 4;
 const DEFAULT_SAMPLE_PERCENT = 10;
@@ -120,11 +119,9 @@ const pipelineDepth = (doc: Document): number => {
 
 const collectUsenet = (doc: Document): Record<string, unknown> => {
   const text = (key: string): string | undefined => named(doc, `usenet.${key}`)?.value;
-  const connections = text("max_connections");
   return {
     providers: collectProviders(doc),
-    max_connections: intOr(connections, DEFAULT_CONNECTIONS),
-    processing_max_connections: intOr(text("processing_max_connections"), intOr(connections, DEFAULT_CONNECTIONS)),
+    processing_max_connections: intOr(text("processing_max_connections"), DEFAULT_PROCESSING_CONNECTIONS),
     read_ahead: orDefault(requireNamed(doc, "usenet.read_ahead").value, "16MB"),
     body_pipeline_depth: pipelineDepth(doc),
     processing_timeout: orDefault(text("processing_timeout"), "5m"),

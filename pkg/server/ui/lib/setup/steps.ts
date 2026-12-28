@@ -21,7 +21,6 @@ interface UsenetInput {
   username: string;
   password: string;
   maxConnections: string;
-  readerConnections: string;
   ssl: boolean;
 }
 
@@ -37,9 +36,7 @@ const STEP_ORDER: readonly StepName[] = ["auth", "debrid", "usenet", "download",
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PORT = 65_535;
 const MAX_CONNECTIONS = 100;
-const MAX_READER_CONNECTIONS = 50;
 const DEFAULT_MAX_CONNECTIONS = 30;
-const DEFAULT_READER_CONNECTIONS = 15;
 const DECIMAL = 10;
 
 const emptySetupState = (): SetupState => ({ auth: {}, debrid: {}, usenet: {}, download: {}, mount: {} });
@@ -90,10 +87,6 @@ const usenetError = (fields: UsenetInput): string | undefined =>
       fields.maxConnections !== "" && outOfRange(fields.maxConnections, MAX_CONNECTIONS),
       "Max connections must be between 1 and 100",
     ],
-    [
-      fields.readerConnections !== "" && outOfRange(fields.readerConnections, MAX_READER_CONNECTIONS),
-      "Connections per stream must be between 1 and 50",
-    ],
   ]);
 
 const trimUsenet = (input: UsenetInput): UsenetInput => ({
@@ -102,7 +95,6 @@ const trimUsenet = (input: UsenetInput): UsenetInput => ({
   username: input.username.trim(),
   password: input.password.trim(),
   maxConnections: input.maxConnections.trim(),
-  readerConnections: input.readerConnections.trim(),
   ssl: input.ssl,
 });
 
@@ -122,7 +114,6 @@ const readUsenetStep = (input: UsenetInput): StepOutcome<UsenetStep> => {
       username: fields.username,
       password: fields.password,
       max_connections: countOr(fields.maxConnections, DEFAULT_MAX_CONNECTIONS),
-      reader_connections: countOr(fields.readerConnections, DEFAULT_READER_CONNECTIONS),
       ssl: fields.ssl,
       skip_usenet: false,
     },
