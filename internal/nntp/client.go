@@ -19,6 +19,7 @@ import (
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/rs/zerolog"
 
+	"github.com/sirrobot01/decypharr/internal/bandwidth"
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	nntpyenc "github.com/sirrobot01/decypharr/internal/nntp/yenc"
@@ -114,6 +115,8 @@ type Client struct {
 	bufs    *bodyBufPool
 	entries sync.Pool
 	janitor *bodyJanitor
+
+	bandwidth *bandwidth.Limiter
 
 	// tlsBase is the verified TLS configuration SSL providers specialize
 	// with their server name (config.ProviderTLSConfig).
@@ -261,11 +264,17 @@ func buildPools(providers []config.UsenetProvider, clock monoClock) (map[string]
 	return pools, ordered
 }
 
+type ClientOption func(*Client)
+
+func WithBandwidth(l *bandwidth.Limiter) ClientOption {
+	return func(c *Client) { c.bandwidth = l }
+}
+
 // NewClient creates a new connection manager whose goroutines run as tasks of
 // g. The caller owns g: stopping it stops the client, and there is no Close.
 // The repair pool's group is created first, so its chunks stop before the
 // client's own tasks are cancelled.
-func NewClient(g *task.Group, cfg *config.Config, log zerolog.Logger) (*Client, error) {
+func NewClient(g *task.Group, cfg *config.Config, log zerolog.Logger, opts ...ClientOption) (*Client, error) {
 	// Clone: sorting and normalizing below must not mutate the shared config,
 	// which other goroutines read concurrently.
 	providers := slices.Clone(cfg.Usenet.Providers)
@@ -314,6 +323,9 @@ func NewClient(g *task.Group, cfg *config.Config, log zerolog.Logger) (*Client, 
 		pingInterval:     defaultPingInterval,
 		pingTimeout:      defaultPingTimeout,
 		keepalivePing:    defaultKeepalivePingTimeout,
+	}
+	for _, opt := range opts {
+		opt(cm)
 	}
 	if value := cfg.Usenet.ConnIdleTimeout; value != "" {
 		if d, err := utils.ParseDuration(value); err != nil || d <= 0 {
@@ -1167,6 +1179,8 @@ func (c *Client) createConnection(ctx context.Context, provider config.UsenetPro
 		clock:    c.clock,
 		bufs:     c.bufs,
 		janitor:  c.janitor,
+
+		bandwidth: c.bandwidth,
 	}
 	// bodyReader follows conn.reader, so this stays valid across the
 	// STARTTLS reader swap.
