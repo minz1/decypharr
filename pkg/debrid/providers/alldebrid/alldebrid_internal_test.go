@@ -184,7 +184,8 @@ func TestCheckStatusRestartsStatusSeven(t *testing.T) {
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
-	ad := testAllDebrid(server.URL + "/v4.1")
+	ad := testAllDebrid(server.URL + "/v4")
+	ad.StatusHost = server.URL + "/v4.1"
 	torrent := &debridTypes.Torrent{ID: "42", DownloadUncached: true}
 	got, err := ad.CheckStatus(t.Context(), torrent)
 	if err != nil {
@@ -338,7 +339,8 @@ func TestRestartNoPeerReturnsAtCancel(t *testing.T) {
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 
-	ad := testAllDebrid(server.URL + "/v4.1")
+	ad := testAllDebrid(server.URL + "/v4")
+	ad.StatusHost = server.URL + "/v4.1"
 	ad.noPeerRetryBackoff = []time.Duration{time.Hour}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -348,7 +350,11 @@ func TestRestartNoPeerReturnsAtCancel(t *testing.T) {
 		request.WithTransport(testutil.CancelAfterResponse(restart, cancel)))
 
 	// The backoff is an hour, so returning at all means the sleep ended on the cancel.
-	_, err := ad.restartNoPeerTorrent(ctx, &debridTypes.Torrent{ID: "42", DownloadUncached: true})
+	_, err := ad.restartNoPeerTorrent(
+		ctx,
+		&debridTypes.Torrent{ID: "42", DownloadUncached: true},
+		allDebridNoPeerStatusCode,
+	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("restartNoPeerTorrent err = %v, want context.Canceled", err)
 	}

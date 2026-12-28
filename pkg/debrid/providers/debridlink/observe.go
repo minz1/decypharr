@@ -15,7 +15,7 @@ func observe(entry *_torrentInfo) types.Observation {
 		Seeders:  entry.PeersConnected,
 	}
 	switch {
-	case entry.Status == seedboxDone:
+	case entry.Status == seedboxDone || entry.DownloadPercent >= 100:
 		o.Phase = types.PhaseDownloaded
 	case entry.ErrorID != 0:
 		o.Phase = types.PhaseUnknown

@@ -1,9 +1,12 @@
 package link_test
 
 import (
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/pkg/manager/link"
 )
 
@@ -31,5 +34,17 @@ func TestErrorCodeToLinkErrorRetriesServerAndUnknownCodes(t *testing.T) {
 		if err := link.ErrorCodeToLinkError(code); !err.ShouldRetry() {
 			t.Errorf("code %s: category = %v, want retryable", code, err.Category)
 		}
+	}
+}
+
+func TestThrottledErrorsKeepTheirWait(t *testing.T) {
+	t.Parallel()
+	err := fmt.Errorf("get link: %w", &request.ThrottledError{RetryAfter: 5 * time.Minute})
+	got := link.ClassifyTransportError(err)
+	if !got.ShouldBackoff() || got.RetryAfter != 5*time.Minute {
+		t.Fatalf("classified as %v with wait %s", got.Category, got.RetryAfter)
+	}
+	if code := link.ErrorCodeToLinkError("429"); !code.ShouldBackoff() {
+		t.Fatalf("429 category = %v, want throttled", code.Category)
 	}
 }

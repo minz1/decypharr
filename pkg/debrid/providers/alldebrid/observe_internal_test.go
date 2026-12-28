@@ -131,7 +131,8 @@ func TestCheckStatusVerdictPerRawCode(t *testing.T) {
 				}
 				fmt.Fprintf(
 					w,
-					`{"status":"success","data":{"magnets":[{"id":42,"filename":"Release.mkv","statusCode":%d}]}}`,
+					`{"status":"success","data":{"magnets":[{"id":42,"filename":"Release.mkv","statusCode":%d,`+
+						`"files":[{"n":"Release.mkv","s":100,"l":"https://links.example/1"}]}]}}`,
 					tc.code,
 				)
 			}))

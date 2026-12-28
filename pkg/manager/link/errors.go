@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/sirrobot01/decypharr/internal/request"
 )
 
 // ErrorCategory defines the type of link error and its retry behavior.
@@ -158,7 +160,7 @@ func ErrorCodeToLinkError(code string) *Error {
 	case "404":
 		return NewPermanentError(ErrHTTP404, code)
 	case "429":
-		return NewRetryableError(ErrHTTP429, code)
+		return NewLinkError(ErrHTTP429, CategoryThrottled, code)
 	case "503", "read_pxy_timeout":
 		return NewRetryableError(ErrHTTP503, code)
 	default:
@@ -217,6 +219,11 @@ func ClassifyTransportError(err error) *Error {
 	}
 	if existing := GetLinkError(err); existing != nil {
 		return existing
+	}
+	if throttled, ok := errors.AsType[*request.ThrottledError](err); ok {
+		e := NewLinkError(err, CategoryThrottled, "429")
+		e.RetryAfter = throttled.RetryAfter
+		return e
 	}
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

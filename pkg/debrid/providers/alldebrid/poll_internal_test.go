@@ -27,7 +27,8 @@ func servePollCode(t *testing.T, code int) *pollCounts {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(
 			w,
-			`{"status":"success","data":{"magnets":[{"id":42,"filename":"Release.mkv","statusCode":%d}]}}`,
+			`{"status":"success","data":{"magnets":[{"id":42,"filename":"Release.mkv","statusCode":%d,`+
+				`"files":[{"n":"Release.mkv","s":100,"l":"https://links.example/1"}]}]}}`,
 			code,
 		)
 	})
@@ -114,5 +115,42 @@ func TestPollKeepsTheMissingMagnetError(t *testing.T) {
 	_, _, err := testAllDebrid(server.URL).Poll(t.Context(), &debridTypes.Torrent{ID: "42"}, true)
 	if !errors.Is(err, customerror.ErrTorrentNotFound) {
 		t.Fatalf("error = %v, want ErrTorrentNotFound", err)
+	}
+}
+
+func TestAReadyMagnetWithoutLinksIsStillPending(t *testing.T) {
+	t.Parallel()
+	for name, files := range map[string]string{
+		"no files":       `[]`,
+		"nested no link": `[{"n":"Show","e":[{"n":"S01E01.mkv","s":100,"l":""}]}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, `{"status":"success","data":{"magnets":[{"id":42,"statusCode":4,"files":%s}]}}`, files)
+			}))
+			t.Cleanup(server.Close)
+			ad := testAllDebrid(server.URL)
+			torrent := &debridTypes.Torrent{ID: "42"}
+			_, err := ad.CheckStatus(t.Context(), torrent)
+			if !errors.Is(err, customerror.ErrProviderStatusTimeout) ||
+				errors.Is(err, customerror.ErrTorrentNotCached) {
+				t.Fatalf("CheckStatus() error = %v, want a pending status", err)
+			}
+			_, obs, err := ad.Poll(t.Context(), torrent, true)
+			if err != nil || obs.Phase != debridTypes.PhaseFinalizing || !obs.LinksPending ||
+				torrent.Status != debridTypes.TorrentStatusDownloading {
+				t.Fatalf("Poll() = %+v, %v, status %s", obs, err, torrent.Status)
+			}
+		})
+	}
+}
+
+func TestADeadSwarmIsRestartedLikeAQuietOne(t *testing.T) {
+	t.Parallel()
+	counts := servePollCode(t, 15)
+	_, obs, err := testAllDebrid(counts.url).Poll(t.Context(), &debridTypes.Torrent{ID: "42"}, true)
+	if err != nil || obs.Phase != debridTypes.PhaseStalled || !obs.Nudged || counts.restarts.Load() != 1 {
+		t.Fatalf("Poll() = %+v, %v after %d restarts", obs, err, counts.restarts.Load())
 	}
 }

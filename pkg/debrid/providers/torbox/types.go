@@ -23,6 +23,7 @@ type AvailableResponse APIResponse[map[string]struct {
 type addedTorrent struct {
 	TorrentID int    `json:"torrent_id"`
 	ID        int    `json:"id"` // array responses use "id" instead of "torrent_id"
+	QueuedID  int    `json:"queued_id"`
 	Hash      string `json:"hash"`
 }
 

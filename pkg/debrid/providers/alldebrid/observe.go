@@ -15,12 +15,20 @@ func observe(statusCode int) types.Observation {
 		o.Phase = types.PhaseDownloading
 	case statusCode == allDebridReadyStatusCode:
 		o.Phase = types.PhaseDownloaded
-	case statusCode == allDebridNoPeerStatusCode:
+	case isQuietSwarm(statusCode):
 		o.Phase = types.PhaseStalled
 	case statusCode >= allDebridFirstFailedStatusCode:
 		o.Phase = types.PhaseFailed
 	default:
 		o.Phase = types.PhaseUnknown
+	}
+	return o
+}
+
+func observeMagnet(data magnetInfo) types.Observation {
+	o := observe(data.StatusCode)
+	if o.Phase == types.PhaseDownloaded && !magnetLinksReady(data.Files) {
+		o.Phase, o.LinksPending = types.PhaseFinalizing, true
 	}
 	return o
 }
