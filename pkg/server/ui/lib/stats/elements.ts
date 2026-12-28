@@ -20,6 +20,8 @@ interface MountElements {
 interface StreamsElements {
   count: HTMLElement;
   tabCount: HTMLElement;
+  speed: HTMLElement;
+  cap: HTMLElement;
   content: HTMLElement;
 }
 

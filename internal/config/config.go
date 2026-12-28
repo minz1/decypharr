@@ -362,6 +362,7 @@ type Config struct {
 	AllowSamples       bool     `json:"allow_samples,omitempty"`
 	MinFileSize        string   `json:"min_file_size,omitempty"`
 	MaxFileSize        string   `json:"max_file_size,omitempty"`
+	MaxDownloadSpeed   string   `json:"max_download_speed,omitempty"`
 	RemoveStalledAfter string   `json:"remove_stalled_after,omitzero"`
 	EnableWebdavAuth   bool     `json:"enable_webdav_auth,omitempty"`
 	UseAuth            bool     `json:"use_auth,omitempty"`
@@ -534,6 +535,9 @@ func (c *Config) CheckLoadable() error {
 	if err := validateCategoryDownloadActions(c.CategoryDownloadActions); err != nil {
 		return err
 	}
+	if _, err := parseDownloadSpeed(c.MaxDownloadSpeed); err != nil {
+		return err
+	}
 	return c.Prune.validate(c.Strm.Enabled)
 }
 
@@ -593,6 +597,28 @@ func (c *Config) GetMaxFileSize() int64 {
 		return 0
 	}
 	return s
+}
+
+func (c *Config) GetMaxDownloadSpeed() int64 {
+	speed, err := parseDownloadSpeed(c.MaxDownloadSpeed)
+	if err != nil {
+		return 0
+	}
+	return speed
+}
+
+func parseDownloadSpeed(value string) (int64, error) {
+	if strings.TrimSpace(value) == "" {
+		return 0, nil
+	}
+	speed, err := ParseSize(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid max download speed %q: %w", value, err)
+	}
+	if speed < 0 {
+		return 0, fmt.Errorf("invalid max download speed %q: it is negative or too large", value)
+	}
+	return speed, nil
 }
 
 func (c *Config) SecretKey() string {
@@ -984,6 +1010,7 @@ func clearHotFields(c *Config) {
 	c.AllowSamples = false
 	c.MinFileSize = ""
 	c.MaxFileSize = ""
+	c.MaxDownloadSpeed = ""
 	c.NZBUserAgent = ""
 	c.SkipPreCache = false
 	c.FolderNaming = ""

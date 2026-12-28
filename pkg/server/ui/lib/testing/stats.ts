@@ -68,6 +68,8 @@ const stats = (overrides: Record<string, unknown> = {}): Record<string, unknown>
   },
   active_streams: {
     count: 1,
+    speed: 2_097_152,
+    max_speed: 10_485_760,
     streams: [
       {
         entry_name: XSS,

@@ -99,8 +99,10 @@ type MountStats struct {
 }
 
 type ActiveStreamStats struct {
-	Count   int                     `json:"count"`
-	Streams []*manager.ActiveStream `json:"streams"`
+	Count    int                     `json:"count"`
+	Speed    int64                   `json:"speed"`
+	MaxSpeed int64                   `json:"max_speed"`
+	Streams  []*manager.ActiveStream `json:"streams"`
 }
 
 type StorageStats struct {
