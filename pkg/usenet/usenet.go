@@ -278,7 +278,7 @@ type Usenet struct {
 	nzbStorage               *NZBStorage // File-based NZB metadata storage
 	processingMaxConnections int         // Connections allocated per file for parsing and NZB downloads
 	prefetchSize             int64       // Streaming prefetch size in bytes
-	failedFiles              *xsync.Map[string, error]
+	failedFiles              *xsync.Map[string, failedFile]
 	// streamBuffers stores *[]byte so Put does not box the slice header.
 	streamBuffers sync.Pool
 
@@ -388,7 +388,7 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...nntp.
 		processingMaxConnections: processingMaxConns,
 		prefetchSize:             prefetchSize,
 		fs:                       xsync.NewMap[string, *fsEntry](),
-		failedFiles:              xsync.NewMap[string, error](),
+		failedFiles:              xsync.NewMap[string, failedFile](),
 	}
 
 	if startErr := u.startTasks(); startErr != nil {
@@ -1069,6 +1069,36 @@ func (u *Usenet) getFile(nzoID, filename string) (*storage.NZBFile, error) {
 	return file, nil
 }
 
+const (
+	failedFileRetry    = 30 * time.Minute
+	failedFileMaxRetry = 24 * time.Hour
+)
+
+type failedFile struct {
+	err   error
+	wait  time.Duration
+	until time.Time
+}
+
+func (f failedFile) expired(now time.Time) bool {
+	return !now.Before(f.until.Add(failedFileMaxRetry))
+}
+
+func (u *Usenet) markFailed(key string, err error) {
+	now := time.Now()
+	u.failedFiles.Compute(key, func(old failedFile, loaded bool) (failedFile, xsync.ComputeOp) {
+		wait := failedFileRetry
+		switch {
+		case !loaded || old.expired(now):
+		case now.Before(old.until):
+			return old, xsync.CancelOp
+		default:
+			wait = min(old.wait+old.wait, failedFileMaxRetry)
+		}
+		return failedFile{err: err, wait: wait, until: now.Add(wait)}, xsync.UpdateOp
+	})
+}
+
 func (u *Usenet) preStreamChecks(file *storage.NZBFile) error {
 	// Check if we have Segments
 	if len(file.Segments) == 0 {
@@ -1076,7 +1106,17 @@ func (u *Usenet) preStreamChecks(file *storage.NZBFile) error {
 	}
 
 	// Check if file was marked as failed previously
-	if cause, ok := u.failedFiles.Load(fsKey(file.NzbID, file.Name)); ok {
+	key := fsKey(file.NzbID, file.Name)
+	if failed, ok := u.failedFiles.Load(key); ok {
+		now := time.Now()
+		if failed.expired(now) {
+			u.failedFiles.Delete(key)
+			return nil
+		}
+		if !now.Before(failed.until) {
+			return nil
+		}
+		cause := failed.err
 		if nntp.IsArticleNotFoundError(cause) || customerror.IsArticleNotFoundError(cause) {
 			return customerror.NewArticleNotFoundError(cause)
 		}
@@ -1148,7 +1188,7 @@ func (h *FileHandle) ReadAtContext(ctx context.Context, p []byte, off int64) (in
 		return n, ctx.Err()
 	}
 	if err != nil && nntp.IsArticleNotFoundError(err) {
-		h.u.failedFiles.Store(h.failureKey, err)
+		h.u.markFailed(h.failureKey, err)
 		return n, customerror.NewArticleNotFoundError(err)
 	}
 	return n, err
@@ -1257,7 +1297,7 @@ func (u *Usenet) Stream(ctx context.Context, nzoID, filename string, start, end 
 
 	// Mark file as failed if article not found (permanent error)
 	if err != nil && nntp.IsArticleNotFoundError(err) {
-		u.failedFiles.Store(fsKey(nzoID, filename), err)
+		u.markFailed(fsKey(nzoID, filename), err)
 		// Wrap error to mark as permanent
 		return customerror.NewArticleNotFoundError(err)
 	}

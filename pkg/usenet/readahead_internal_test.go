@@ -129,7 +129,7 @@ func newReadAheadUsenet(t *testing.T, srv *nntpd.Server, file storage.NZBFile) *
 		nzbStorage:     metaStore,
 		logger:         zerolog.Nop(),
 		prefetchSize:   1 << 20,
-		failedFiles:    xsync.NewMap[string, error](),
+		failedFiles:    xsync.NewMap[string, failedFile](),
 		fs:             xsync.NewMap[string, *fsEntry](),
 	}
 }
