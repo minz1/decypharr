@@ -72,6 +72,21 @@ func TestFailEffectsNoLongerFailsTheGrab(t *testing.T) {
 	}
 }
 
+func TestAnAccountErrorOnAPollKeepsThePlacement(t *testing.T) {
+	t.Parallel()
+	provider := &failingStatusProvider{err: errors.New("realdebrid API error: Status: 401")}
+	m, entry := newDroppedTestManager(t, nil)
+	m.store = testConfigStore(t, nil)
+	m.clients.Store("provider", provider)
+	entry.Protocol, entry.ActiveProvider, entry.State = config.ProtocolTorrent, "provider", storage.EntryStateDownloading
+	entry.Providers = map[string]*storage.ProviderEntry{"provider": {Provider: "provider", ID: "id"}}
+	msg := poll(t.Context(), m, entry)
+	closePlacements(t, m)
+	if msg.ev != nil || provider.deleted.Load() != 0 {
+		t.Fatalf("result = %+v deletes = %d, want the placement kept", msg.ev, provider.deleted.Load())
+	}
+}
+
 // Dead swarms surface as status-check errors; only those the provider pins on the torrent may blocklist the release.
 func TestStatusCheckFailsGrabOnlyForDeadTorrents(t *testing.T) {
 	t.Parallel()
@@ -84,7 +99,6 @@ func TestStatusCheckFailsGrabOnlyForDeadTorrents(t *testing.T) {
 		},
 		"provider no longer has it": {&failingStatusProvider{err: customerror.ErrTorrentNotFound}, true},
 		"provider status is error":  {&failingStatusProvider{status: types.TorrentStatusError}, true},
-		"auth failure":              {&failingStatusProvider{err: errors.New("realdebrid API error: Status: 401")}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

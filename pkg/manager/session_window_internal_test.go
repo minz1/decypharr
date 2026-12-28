@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
@@ -120,5 +121,41 @@ func TestOnlyTorBoxReadsInWindows(t *testing.T) {
 	}
 	if (&Manager{}).billsRequestedRange("tb") {
 		t.Error("a manager without clients windows nothing")
+	}
+}
+
+type dataWithEOF struct{ rangeLog *rangeLog }
+
+func (d dataWithEOF) RoundTrip(req *http.Request) (*http.Response, error) {
+	recorder := httptest.NewRecorder()
+	d.rangeLog.handler(recorder, req)
+	response := recorder.Result()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	response.Body = io.NopCloser(iotest.DataErrReader(bytes.NewReader(body)))
+	return response, nil
+}
+
+func TestAWindowBoundaryOpensNothingUntilMoreIsRead(t *testing.T) {
+	t.Parallel()
+	cdn := &rangeLog{data: testPattern(3000)}
+	var url atomic.Value
+	url.Store("http://cdn.test/file")
+	tr := testTransport(&http.Client{Transport: dataWithEOF{cdn}}, &url, nil, nil)
+	tr.size, tr.window = 3000, 1000
+	s := newTestSession(t, tr, 3000)
+
+	got := make([]byte, 1000)
+	if _, err := io.ReadFull(s, got); err != nil {
+		t.Fatal(err)
+	}
+	if ranges := cdn.requested(); !slices.Equal(ranges, []string{"bytes=0-999"}) {
+		t.Fatalf("ranges after the first window = %v, want only the first", ranges)
+	}
+	rest, err := io.ReadAll(s)
+	if err != nil || !bytes.Equal(slices.Concat(got, rest), cdn.data) {
+		t.Fatalf("ReadAll = %d bytes, %v", len(rest), err)
 	}
 }

@@ -1,6 +1,7 @@
 package request
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -60,11 +61,14 @@ func RetryAfter(resp *http.Response) time.Duration {
 	if resp == nil {
 		return 0
 	}
-	value := resp.Header.Get("Retry-After")
+	return ParseRetryAfter(resp.Header.Get("Retry-After"))
+}
+
+func ParseRetryAfter(value string) time.Duration {
 	if value == "" {
 		return 0
 	}
-	if secs, err := strconv.ParseInt(value, 10, 64); err == nil {
+	if secs, err := strconv.ParseInt(value, 10, 64); err == nil || errors.Is(err, strconv.ErrRange) {
 		switch {
 		case secs <= 0:
 			return 0

@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"errors"
-	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -14,6 +13,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
+	"github.com/sirrobot01/decypharr/pkg/debrid/providers/realdebrid"
 	debridTypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/manager/grab"
 	"github.com/sirrobot01/decypharr/pkg/storage"
@@ -212,10 +212,8 @@ func TestAHardFailureWhileHeldDecidesAsInProcessHEAD(t *testing.T) {
 	store := newTestStore(t)
 	synctest.Test(t, func(t *testing.T) {
 		h := deadlineHarness(t, store, 0)
-		status := errors.New("realdebrid API error: Status: 401")
-		hard := customerror.NewProviderStatusError(status, http.StatusUnauthorized)
 		m, client := h.linksProvider(t, transientAnswer(),
-			pollAnswer{t: &debridTypes.Torrent{ID: "t1"}, err: hard})
+			pollAnswer{t: &debridTypes.Torrent{ID: "t1"}, err: realdebrid.ErrNoAllowedFiles})
 		h.recoverLinksWait(7 * time.Hour)
 		synctest.Wait()
 		h.mustBe("a", grab.PhaseAwaitingLinks)

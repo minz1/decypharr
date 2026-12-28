@@ -27,7 +27,6 @@ type DebridLink struct {
 	DownloadUncached bool
 	client           *request.Client
 	repairClient     *request.Client
-	throttle         *request.Throttle
 
 	autoExpiresLinksAfter time.Duration
 	logger                zerolog.Logger
@@ -100,7 +99,6 @@ func New(
 		autoExpiresLinksAfter: autoExpiresLinksAfter,
 		client:                request.New(log, options.TLSConfig, opts...),
 		repairClient:          request.New(log, options.TLSConfig, repairOpts...),
-		throttle:              throttle,
 		logger:                log,
 		config:                dc,
 	}
@@ -143,7 +141,7 @@ func (dl *DebridLink) doGet(
 	if err != nil {
 		return 0, err
 	}
-	return dl.read(resp, result)
+	return dl.read(dl.client, resp, result)
 }
 
 func (dl *DebridLink) IsAvailable(ctx context.Context, _ []string) (map[string]bool, error) {
@@ -253,7 +251,7 @@ func (dl *DebridLink) SubmitMagnet(ctx context.Context, t *types.Torrent) (*type
 		return nil, err
 	}
 	var res SubmitTorrentInfo
-	status, err := dl.read(resp, &res)
+	status, err := dl.read(dl.client, resp, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +317,20 @@ func (dl *DebridLink) fetchDownloadLink(
 }
 
 func (dl *DebridLink) GetDownloadLink(ctx context.Context, id string, file *types.File) (types.DownloadLink, error) {
-	return dl.accountsManager.GetDownloadLink(ctx, id, file, dl.fetchDownloadLink)
+	if owner, err := dl.accountsManager.GetAccount(dl.APIKey); err == nil {
+		return owner.GetDownloadLink(ctx, id, file, dl.fetchDownloadLink)
+	}
+	if err := ctx.Err(); err != nil {
+		return types.DownloadLink{}, err
+	}
+	link, err := dl.fetchDownloadLink(ctx, &account.Account{Token: dl.APIKey}, id, file)
+	if err != nil {
+		return types.DownloadLink{}, err
+	}
+	if err = link.Valid(); err != nil {
+		return types.DownloadLink{}, err
+	}
+	return link, nil
 }
 
 func (dl *DebridLink) GetDownloadUncached() bool {
@@ -393,7 +404,7 @@ func (dl *DebridLink) _fetchDownloadLinks(
 		return links, 0, err
 	}
 	var res DownloadLinksResponse
-	status, err := dl.read(resp, &res)
+	status, err := dl.read(account.Client(), resp, &res)
 	if err != nil {
 		return links, 0, err
 	}
@@ -515,7 +526,7 @@ func (dl *DebridLink) fetchProfile(ctx context.Context, client *request.Client) 
 		return nil, err
 	}
 	var res UserInfo
-	status, err := dl.read(resp, &res)
+	status, err := dl.read(client, resp, &res)
 	if err != nil {
 		return nil, err
 	}

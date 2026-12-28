@@ -15,6 +15,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	"github.com/sirrobot01/decypharr/pkg/debrid/common"
+	"github.com/sirrobot01/decypharr/pkg/debrid/providers/realdebrid"
 	debridTypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/hearsay"
 	"github.com/sirrobot01/decypharr/pkg/storage"
@@ -372,13 +373,13 @@ func (m *Manager) submitToProvider(
 			Msg("Provider still processing the torrent; queued to keep checking")
 		return keptSubmission(torrent, db.Config().Name, hash, overrideDownloadUncached), nil
 	}
-	if !verdict && err != nil && torrent != nil && torrent.ID != "" && transientStatusError(err) &&
-		!isTooManyActiveDownloads(err) {
+	if !verdict && err != nil && torrent != nil && torrent.ID != "" && !isTooManyActiveDownloads(err) &&
+		(transientStatusError(err) || !torrentVerdict(torrent, err)) {
 		m.hearsay.DiscardAdd(decision)
 		_logger.Info().
 			Str("id", torrent.ID).
 			Err(err).
-			Msg("Provider status check failed for now; queued to keep checking")
+			Msg("Provider status check gave no verdict on the torrent; queued to keep checking")
 		return keptSubmission(torrent, db.Config().Name, hash, overrideDownloadUncached), nil
 	}
 	reported := errors.Is(err, customerror.ErrTorrentNotCached)
@@ -410,6 +411,10 @@ func releaseIsDead(torrent *debridTypes.Torrent, err error) bool {
 	return errors.Is(err, customerror.ErrTorrentNotFound) || errors.Is(err, customerror.ErrTorrentNotCached) ||
 		errors.Is(err, customerror.ErrMagnetNotConverted) ||
 		(torrent != nil && torrent.Status == debridTypes.TorrentStatusError)
+}
+
+func torrentVerdict(torrent *debridTypes.Torrent, err error) bool {
+	return submitVerdict(err) || releaseIsDead(torrent, err) || errors.Is(err, realdebrid.ErrNoAllowedFiles)
 }
 
 func hearsayNotCached(provider, hash string) error {

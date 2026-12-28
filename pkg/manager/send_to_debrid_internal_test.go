@@ -338,7 +338,7 @@ func TestAProviderOutageOnTheSubmitCheckKeepsThePlacement(t *testing.T) {
 	}{
 		"503 after retries": {customerror.NewProviderStatusError(errors.New("GET /torrents/info giving up: HTTP 503"), http.StatusServiceUnavailable), true},
 		"429 after retries": {customerror.NewProviderStatusError(errors.New("GET /torrents/info giving up: HTTP 429"), http.StatusTooManyRequests), true},
-		"401 unauthorized":  {customerror.NewProviderStatusError(errors.New("realdebrid API error: Status: 401"), http.StatusUnauthorized), false},
+		"401 unauthorized":  {customerror.NewProviderStatusError(errors.New("realdebrid API error: Status: 401"), http.StatusUnauthorized), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

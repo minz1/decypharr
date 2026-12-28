@@ -18,6 +18,7 @@ import (
 	"github.com/rs/zerolog"
 	"go.uber.org/ratelimit"
 
+	"github.com/sirrobot01/decypharr/internal/bandwidth"
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/request"
@@ -27,6 +28,8 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/debrid/common/rar"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
 )
+
+var ErrNoAllowedFiles = errors.New("no valid files found")
 
 const (
 	profileCacheDuration = 1 * time.Hour
@@ -340,6 +343,7 @@ func (r *RealDebrid) handleRarArchive(
 		<-r.rarSemaphore
 	}()
 
+	ctx = bandwidth.NewContext(ctx, r.options.Bandwidth)
 	files := make(map[string]types.File)
 
 	if !r.config.UnpackRar {
@@ -736,7 +740,7 @@ func (r *RealDebrid) selectFiles(ctx context.Context, t *types.Torrent, data tor
 	t.Status = types.TorrentStatusDownloading
 	t.Files = r.getTorrentFiles(t, data)
 	if len(t.Files) == 0 {
-		return fmt.Errorf("no valid files found")
+		return ErrNoAllowedFiles
 	}
 	fileIDs := make([]string, 0, len(t.Files))
 	for _, f := range t.Files {

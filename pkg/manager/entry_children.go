@@ -202,7 +202,7 @@ func (m *Manager) pollChild(ctx context.Context, call entryChildCall, links bool
 	if err != nil {
 		wait = providerWaitOf(err)
 	}
-	if wait != waitNone || (err != nil && transientStatusError(err)) {
+	if wait != waitNone || (err != nil && (transientStatusError(err) || !torrentVerdict(t, err))) {
 		m.logPendingStatus(entry, placement, wait, err)
 		msg := pendingPoll(wait)
 		if links && err == nil && obs.LinksPending {
