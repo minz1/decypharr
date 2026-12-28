@@ -435,11 +435,11 @@ func (m *Manager) init(opts []Option) error {
 }
 
 func (m *Manager) initQueue() {
-	records, packOf := m.readQueue()
+	records, packOf, scanErr := m.readQueue()
 	m.initEntries(packOf)
 	m.holderActor()
 	m.recoverEntries(records, packOf)
-	m.removeOrphanStagedNZBs(records)
+	m.removeOrphanStagedNZBs(records, scanErr)
 	m.rearmBadRechecks()
 }
 

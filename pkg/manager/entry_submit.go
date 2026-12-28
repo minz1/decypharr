@@ -59,7 +59,7 @@ func mayHoldRecord(err error) bool {
 
 // readQueue reads every queue record for recovery and the season-pack index of them. A record that does not
 // read is logged and left out; the rest are recovered.
-func (m *Manager) readQueue() ([]*storage.Entry, map[string]string) {
+func (m *Manager) readQueue() ([]*storage.Entry, map[string]string, error) {
 	records, err := m.storage.FilterQueuedGrab(nil)
 	if err != nil {
 		m.logger.Error().Err(err).Int("read", len(records)).
@@ -69,7 +69,7 @@ func (m *Manager) readQueue() ([]*storage.Entry, map[string]string) {
 	for _, e := range records {
 		hashes = append(hashes, e.InfoHash)
 	}
-	return records, grab.SeasonIndex(hashes)
+	return records, grab.SeasonIndex(hashes), err
 }
 
 // recoverEntries shows every queue record to readers and sends Recover to each grab still in flight, oldest
@@ -107,8 +107,12 @@ func (m *Manager) recoverEntries(records []*storage.Entry, packOf map[string]str
 
 const orphanStagedNZBAge = time.Hour
 
-func (m *Manager) removeOrphanStagedNZBs(records []*storage.Entry) {
+func (m *Manager) removeOrphanStagedNZBs(records []*storage.Entry, scanErr error) {
 	if m.usenet == nil {
+		return
+	}
+	if scanErr != nil {
+		m.logger.Warn().Msg("Keeping every staged NZB: the queue was not fully read, so none is known to be orphaned")
 		return
 	}
 	paths, err := m.usenet.StagedNZBs()

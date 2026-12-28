@@ -21,7 +21,7 @@ import (
 func recoverAll(h *actorHarness) {
 	h.t.Helper()
 	m := h.manager()
-	records, packOf := m.readQueue()
+	records, packOf, _ := m.readQueue()
 	m.recoverEntries(records, packOf)
 }
 
@@ -236,7 +236,7 @@ func TestBootWithMoreRecordsThanTheMailboxRecoversAll(t *testing.T) {
 		for i := range total {
 			seedPhase(t, store, fmt.Sprintf("hash-%03d", i), grab.PhaseProvider)
 		}
-		records, packOf := m.readQueue()
+		records, packOf, _ := m.readQueue()
 		m.recoverEntries(records, packOf)
 		synctest.Wait()
 

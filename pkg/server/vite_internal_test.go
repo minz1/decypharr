@@ -243,7 +243,7 @@ func TestLayoutsLinkViteCSS(t *testing.T) {
 	s := newTestServer(t, managertest.Store(t, nil))
 	for _, layout := range []string{"layout", "setup_layout"} {
 		w := httptest.NewRecorder()
-		s.renderPage(w, layout, "index", "Queues", nil)
+		s.renderPage(w, httptest.NewRequest(http.MethodGet, "/", nil), layout, "index", "Queues", nil)
 		page := w.Body.String()
 		if !strings.Contains(page, `<link rel="stylesheet" href="/assets/vite/assets/styles-TEST.css">`) {
 			t.Errorf("%s does not link the Vite stylesheet:\n%s", layout, page)
@@ -259,7 +259,8 @@ func TestLoginFormPosts(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t, managertest.Store(t, nil))
 	w := httptest.NewRecorder()
-	s.renderPage(w, "layout", "login", "Login", map[string]any{"TokenOnly": false})
+	r := httptest.NewRequest(http.MethodGet, "/login", nil)
+	s.renderPage(w, r, "layout", "login", "Login", map[string]any{"TokenOnly": false})
 	if !strings.Contains(w.Body.String(), `<form id="loginForm" method="post"`) {
 		t.Fatal("the login form does not declare method=post")
 	}

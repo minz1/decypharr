@@ -19,7 +19,13 @@ const (
 	categoryKey contextKey = "category"
 	hashesKey   contextKey = "hashes"
 	arrKey      contextKey = "arr"
+	arrScopeKey contextKey = "arr_scope"
 )
+
+func getArrScope(ctx context.Context) []string {
+	scope, _ := ctx.Value(arrScopeKey).([]string)
+	return scope
+}
 
 func getCategory(ctx context.Context) string {
 	if category, ok := ctx.Value(categoryKey).(string); ok {
@@ -122,8 +128,23 @@ func (q *QBit) authContext(next http.Handler) http.Handler {
 			return
 		}
 		ctx := context.WithValue(r.Context(), arrKey, a)
+		ctx = context.WithValue(ctx, arrScopeKey, q.arrScope(username, password))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func (q *QBit) arrScope(username, password string) []string {
+	cfg := q.config.Get()
+	if password == "" || cfg.UseAuth && (cfg.VerifyAuth(username, password) || cfg.VerifyToken(password)) {
+		return nil
+	}
+	var categories []string
+	for _, instance := range q.manager.Arr().All() {
+		if instance.Name != "" && instance.Token == password && (username == "" || instance.Host == username) {
+			categories = append(categories, instance.Name)
+		}
+	}
+	return categories
 }
 
 func (q *QBit) getUsernameAndPassword(r *http.Request) (string, string, error) {

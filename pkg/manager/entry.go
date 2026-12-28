@@ -301,7 +301,7 @@ func (m *Manager) getTorrentChildren(name string) (*FileInfo, []FileInfo) {
 	// Convert files to FileInfo
 	infos := make([]FileInfo, 0, len(entry.Files))
 	size := int64(0)
-	for _, file := range entry.Files {
+	for _, file := range entry.GetActiveFiles() {
 		infos = append(infos, FileInfo{
 			name:      file.Name,
 			size:      file.Size,
@@ -314,16 +314,18 @@ func (m *Manager) getTorrentChildren(name string) (*FileInfo, []FileInfo) {
 		})
 		size += file.Size
 	}
-	if len(infos) == 0 {
+	if len(entry.Files) == 0 {
 		return nil, nil
 	}
 
 	currentDir := &FileInfo{
-		name:    entry.Name,
-		size:    size,
-		modTime: infos[0].modTime,
-		isDir:   true,
-		kind:    EntryKindEntry,
+		name:  entry.Name,
+		size:  size,
+		isDir: true,
+		kind:  EntryKindEntry,
+	}
+	if len(infos) > 0 {
+		currentDir.modTime = infos[0].modTime
 	}
 	return currentDir, infos
 }

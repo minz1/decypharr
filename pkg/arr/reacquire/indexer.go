@@ -267,7 +267,7 @@ func (i *Indexer) handle(ctx context.Context, request indexRequest) {
 	if err == nil {
 		var stats matchStats
 		stats, err = i.reconcile(ctx, instance, request, managed)
-		if err == nil && stats.matched() > 0 {
+		if err == nil && stats.matched()+stats.foreignOwner > 0 {
 			i.mu.Lock()
 			i.stopWaitLocked(request.key())
 			i.mu.Unlock()
@@ -505,6 +505,11 @@ func (i *Indexer) reconcile(
 		owner, ok := i.writer.BindingOwner(binding.EntryID, binding.EntryFileID)
 		if ok && owner != instance.Name {
 			stats.foreignOwner++
+			if binding.Confidence == ConfidenceExactPath {
+				stats.matchedFolder--
+			} else {
+				stats.matchedSize--
+			}
 			return true
 		}
 		return false

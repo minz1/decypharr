@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gorilla/sessions"
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
@@ -34,7 +35,10 @@ type fixturePage struct {
 func renderFixtures(t *testing.T, urlBase string) (map[string]string, map[string]http.Header, []byte) {
 	t.Helper()
 	store := managertest.Store(t, func(cfg *config.Config) { cfg.URLBase = urlBase })
-	s := &Server{config: store, urlBase: urlBase, logger: zerolog.New(failWriter{t}).Level(zerolog.WarnLevel)}
+	s := &Server{
+		config: store, urlBase: urlBase, logger: zerolog.New(failWriter{t}).Level(zerolog.WarnLevel),
+		cookie: sessions.NewCookieStore([]byte("fixtures")),
+	}
 	s.loadUI(testStatic(t))
 	pages := map[string]string{}
 	headers := map[string]http.Header{}

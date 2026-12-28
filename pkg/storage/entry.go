@@ -299,32 +299,40 @@ func (s *Storage) MigrateMetadata() (int, error) {
 
 func (s *Storage) BackfillAddedOn() (int, error) {
 	var keys []string
-	_ = s.entries.ForEachMetadata(func(key string, meta *appendstore.Metadata) error {
+	listErr := s.entries.ForEachMetadata(func(key string, meta *appendstore.Metadata) error {
 		if !strings.HasPrefix(key, "__") && metadataInt64(meta, attributeAddedOn) <= 0 {
 			keys = append(keys, key)
 		}
 		return nil
 	})
 
+	var errs []error
+	if listErr != nil {
+		errs = append(errs, fmt.Errorf("list entries without an added-on time: %w", listErr))
+	}
 	changed := 0
 	for _, key := range keys {
 		updated, err := s.backfillEntryAddedOn(key)
 		if err != nil {
-			return changed, err
+			errs = append(errs, err)
 		}
 		if updated {
 			changed++
 		}
 	}
-	return changed, nil
+	errs = append(errs, s.backfillItemsAddedOn())
+	return changed, errors.Join(errs...)
 }
 
 func (s *Storage) backfillEntryAddedOn(key string) (bool, error) {
-	entry, getErr := s.Get(key)
-	if getErr != nil {
-		entry = nil
+	entry, err := s.Get(key)
+	if errors.Is(err, appendstore.ErrKeyNotFound) {
+		return false, nil
 	}
-	if entry == nil || !entry.AddedOn.IsZero() {
+	if err != nil {
+		return false, fmt.Errorf("read entry %q: %w", key, err)
+	}
+	if !entry.AddedOn.IsZero() {
 		return false, nil
 	}
 	addedOn := entry.CreatedAt
@@ -347,33 +355,100 @@ func (s *Storage) backfillEntryAddedOn(key string) (bool, error) {
 	if putErr := s.entries.Put(key, data, s.entryPutOptions(entry)); putErr != nil {
 		return false, fmt.Errorf("save entry %q: %w", key, putErr)
 	}
-	if itemErr := s.backfillItemAddedOn(entry, addedOn); itemErr != nil {
-		return false, itemErr
-	}
 	return true, nil
 }
 
-func (s *Storage) backfillItemAddedOn(entry *Entry, addedOn time.Time) error {
-	item, getErr := s.GetEntryItem(GetTorrentFolder(s.folderNaming(), entry))
-	if getErr != nil {
-		item = nil
-	}
-	if item == nil {
+func (s *Storage) backfillItemsAddedOn() error {
+	var undated []*EntryItem
+	var errs []error
+	scanErr := s.entryItems.ForEach(func(key string, value []byte) error {
+		var pb EntryItemProto
+		if err := proto.Unmarshal(value, &pb); err != nil {
+			errs = append(errs, fmt.Errorf("decode name index %q: %w", key, err))
+			return nil
+		}
+		item := ProtoToEntryItem(&pb)
+		for _, f := range item.Files {
+			if f.AddedOn.IsZero() {
+				undated = append(undated, item)
+				break
+			}
+		}
 		return nil
+	})
+	if scanErr != nil {
+		errs = append(errs, fmt.Errorf("scan name index: %w", scanErr))
 	}
-	for _, f := range item.Files {
-		if f.AddedOn.IsZero() {
-			f.AddedOn = addedOn
+	for _, item := range undated {
+		errs = append(errs, s.backfillItemAddedOn(item))
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Storage) backfillItemAddedOn(item *EntryItem) error {
+	var errs []error
+	dated := false
+	for name, file := range item.Files {
+		if !file.AddedOn.IsZero() || file.InfoHash == "" {
+			continue
+		}
+		addedOn, err := s.ownerAddedOn(item.Name, name, file.InfoHash)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if !addedOn.IsZero() {
+			file.AddedOn, dated = addedOn, true
 		}
 	}
-	itemData, marshalErr := proto.Marshal(EntryItemToProto(item))
-	if marshalErr != nil {
-		return fmt.Errorf("encode name index %q: %w", item.Name, marshalErr)
+	if !dated {
+		return errors.Join(errs...)
 	}
-	if putErr := s.entryItems.Put(item.Name, itemData, nil); putErr != nil {
-		return fmt.Errorf("save name index %q: %w", item.Name, putErr)
+	data, err := proto.Marshal(EntryItemToProto(item))
+	if err != nil {
+		return errors.Join(append(errs, fmt.Errorf("encode name index %q: %w", item.Name, err))...)
 	}
-	return nil
+	if putErr := s.entryItems.Put(item.Name, data, nil); putErr != nil {
+		errs = append(errs, fmt.Errorf("save name index %q: %w", item.Name, putErr))
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Storage) ownerAddedOn(folder, fileName, infohash string) (time.Time, error) {
+	owned := func(key string) (time.Time, error) {
+		entry, err := s.Get(key)
+		if errors.Is(err, appendstore.ErrKeyNotFound) {
+			return time.Time{}, nil
+		}
+		if err != nil {
+			return time.Time{}, fmt.Errorf("read entry %q sharing name index %q: %w", key, folder, err)
+		}
+		file, ok := entry.Files[fileName]
+		if !ok || !strings.EqualFold(file.InfoHash, infohash) {
+			return time.Time{}, nil
+		}
+		if file.AddedOn.IsZero() {
+			return entry.AddedOn, nil
+		}
+		return file.AddedOn, nil
+	}
+	if addedOn, err := owned(infohash); err != nil || !addedOn.IsZero() {
+		return addedOn, err
+	}
+	var mates []string
+	if err := s.entries.ForEachMetadata(func(key string, meta *appendstore.Metadata) error {
+		if meta.Attribute(attributeName) == folder {
+			mates = append(mates, key)
+		}
+		return nil
+	}); err != nil {
+		return time.Time{}, fmt.Errorf("list entries sharing name index %q: %w", folder, err)
+	}
+	for _, key := range mates {
+		if addedOn, err := owned(key); err != nil || !addedOn.IsZero() {
+			return addedOn, err
+		}
+	}
+	return time.Time{}, nil
 }
 
 // Delete removes an entry.

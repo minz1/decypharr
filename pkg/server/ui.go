@@ -1,11 +1,14 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/config"
 )
@@ -26,7 +29,7 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	tokenOnly := auth != nil && auth.TokenOnly
 
 	if r.Method == http.MethodGet {
-		s.renderPage(w, "layout", "login", "Login", map[string]any{"TokenOnly": tokenOnly})
+		s.renderPage(w, r, "layout", "login", "Login", map[string]any{"TokenOnly": tokenOnly})
 		return
 	}
 
@@ -69,7 +72,23 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	s.redirectTo(w, r, "/")
 }
 
+func sameOrigin(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		return false
+	}
+	source := cmp.Or(r.Header.Get("Origin"), r.Header.Get("Referer"))
+	if source == "" {
+		return true
+	}
+	parsed, err := url.Parse(source)
+	return err == nil && strings.EqualFold(parsed.Host, r.Host)
+}
+
 func (s *Server) LogoutHandler(w http.ResponseWriter, r *http.Request) {
+	if !sameOrigin(r) {
+		http.Error(w, "Cross-origin sign out refused", http.StatusForbidden)
+		return
+	}
 	session, _ := s.cookie.Get(r, "auth-session")
 	clear(session.Values)
 	session.Options.MaxAge = -1
@@ -96,7 +115,7 @@ func (s *Server) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodGet {
-		s.renderPage(w, "layout", "register", "registerVolume", nil)
+		s.renderPage(w, r, "layout", "register", "registerVolume", nil)
 		return
 	}
 
@@ -141,7 +160,12 @@ const contentSecurityPolicy = "default-src 'self'; " +
 
 // renderPage executes templateName with the fields every page reads plus
 // extra. Templates that do not show the setup banner ignore SetupError.
-func (s *Server) renderPage(w http.ResponseWriter, templateName, page, title string, extra map[string]any) {
+func (s *Server) renderPage(
+	w http.ResponseWriter,
+	r *http.Request,
+	templateName, page, title string,
+	extra map[string]any,
+) {
 	w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
 	if s.vite == nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -159,6 +183,7 @@ func (s *Server) renderPage(w http.ResponseWriter, templateName, page, title str
 		"Page":         page,
 		"Title":        title,
 		"UseAuth":      cfg.UseAuth,
+		"SignedIn":     cfg.UseAuth && s.hasSession(r),
 		"SetupError":   cfg.SetupError(),
 	}
 	maps.Copy(data, extra)
@@ -169,18 +194,18 @@ func (s *Server) renderPage(w http.ResponseWriter, templateName, page, title str
 }
 
 // IndexHandler renders the queue dashboard.
-func (s *Server) IndexHandler(w http.ResponseWriter, _ *http.Request) {
-	s.renderPage(w, "layout", "index", "Queues", nil)
+func (s *Server) IndexHandler(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "layout", "index", "Queues", nil)
 }
 
 // DownloadHandler renders the add-content page.
-func (s *Server) DownloadHandler(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := s.config.Get()
 	debrids := make([]string, 0, len(cfg.Debrids))
 	for _, d := range cfg.Debrids {
 		debrids = append(debrids, d.Name)
 	}
-	s.renderPage(w, "layout", "download", "Download", map[string]any{
+	s.renderPage(w, r, "layout", "download", "Download", map[string]any{
 		"Debrids":             debrids,
 		"HasMultiDebrid":      len(debrids) > 1,
 		"DownloadFolder":      cfg.DownloadFolder,
@@ -189,26 +214,26 @@ func (s *Server) DownloadHandler(w http.ResponseWriter, _ *http.Request) {
 }
 
 // RepairHandler renders the repair page.
-func (s *Server) RepairHandler(w http.ResponseWriter, _ *http.Request) {
-	s.renderPage(w, "layout", "repair", "Repair", nil)
+func (s *Server) RepairHandler(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "layout", "repair", "Repair", nil)
 }
 
 // ReacquireHandler renders the Arr reacquisition page.
-func (s *Server) ReacquireHandler(w http.ResponseWriter, _ *http.Request) {
-	s.renderPage(w, "layout", "reacquire", "Reacquire", nil)
+func (s *Server) ReacquireHandler(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "layout", "reacquire", "Reacquire", nil)
 }
 
 // ConfigHandler renders the settings page.
-func (s *Server) ConfigHandler(w http.ResponseWriter, _ *http.Request) {
-	s.renderPage(w, "layout", "config", "Config", nil)
+func (s *Server) ConfigHandler(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "layout", "config", "Config", nil)
 }
 
 // StatsHandler renders the statistics page.
-func (s *Server) StatsHandler(w http.ResponseWriter, _ *http.Request) {
-	s.renderPage(w, "layout", "stats", "Statistics", nil)
+func (s *Server) StatsHandler(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "layout", "stats", "Statistics", nil)
 }
 
 // BrowseHandler renders the file browser.
-func (s *Server) BrowseHandler(w http.ResponseWriter, _ *http.Request) {
-	s.renderPage(w, "layout", "browse", "Browse Torrents", nil)
+func (s *Server) BrowseHandler(w http.ResponseWriter, r *http.Request) {
+	s.renderPage(w, r, "layout", "browse", "Browse Torrents", nil)
 }

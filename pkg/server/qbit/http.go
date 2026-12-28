@@ -1,6 +1,7 @@
 package qbit
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"path/filepath"
@@ -210,6 +211,12 @@ func (q *QBit) handleTorrentsDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "No hashes provided", http.StatusBadRequest)
 		return
 	}
+	if namesAll(hashes) {
+		hashes = nil
+		for _, t := range q.namedTorrents(ctx) {
+			hashes = append(hashes, t.Entry.InfoHash)
+		}
+	}
 	for _, hash := range hashes {
 		if err := q.manager.DeleteQueued(
 			ctx,
@@ -297,10 +304,8 @@ func (q *QBit) handleSetCategory(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "No hashes provided", http.StatusBadRequest)
 		return
 	}
-	torrents := q.manager.Queue().
-		ListFilter(manager.ListQuery{Protocol: config.ProtocolTorrent, Hashes: hashes}, "", false)
 	var errs []error
-	for _, t := range torrents {
+	for _, t := range q.namedTorrents(ctx) {
 		if t.Entry.Category != category {
 			errs = append(errs, q.manager.SetCategory(ctx, t.Entry.InfoHash, category))
 		}
@@ -320,14 +325,11 @@ func (q *QBit) handleAddTorrentTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	hashes := getHashes(ctx)
 	tags := strings.Split(r.FormValue("tags"), ",")
 	for i, tag := range tags {
 		tags[i] = strings.TrimSpace(tag)
 	}
-	torrents := q.manager.Queue().
-		ListFilter(manager.ListQuery{Protocol: config.ProtocolTorrent, Hashes: hashes}, "", false)
-	for _, t := range torrents {
+	for _, t := range q.namedTorrents(ctx) {
 		q.setTorrentTags(ctx, &t.Entry, tags)
 	}
 	utils.JSONResponse(w, nil, http.StatusOK)
@@ -340,17 +342,31 @@ func (q *QBit) handleRemoveTorrentTags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	hashes := getHashes(ctx)
 	tags := strings.Split(r.FormValue("tags"), ",")
 	for i, tag := range tags {
 		tags[i] = strings.TrimSpace(tag)
 	}
-	torrents := q.manager.Queue().
-		ListFilter(manager.ListQuery{Protocol: config.ProtocolTorrent, Hashes: hashes}, "", false)
-	for _, torrent := range torrents {
+	for _, torrent := range q.namedTorrents(ctx) {
 		q.removeTorrentTags(ctx, &torrent.Entry, tags)
 	}
 	utils.JSONResponse(w, nil, http.StatusOK)
+}
+
+func (q *QBit) namedTorrents(ctx context.Context) []manager.GrabView {
+	hashes := getHashes(ctx)
+	torrents := q.manager.Queue().
+		ListFilter(manager.ListQuery{Protocol: config.ProtocolTorrent, Hashes: hashes}, "", false)
+	scope := getArrScope(ctx)
+	if scope == nil || len(hashes) > 0 && !namesAll(hashes) {
+		return torrents
+	}
+	return slices.DeleteFunc(torrents, func(v manager.GrabView) bool {
+		return !slices.Contains(scope, v.Entry.Category)
+	})
+}
+
+func namesAll(hashes []string) bool {
+	return len(hashes) == 1 && strings.EqualFold(hashes[0], "all")
 }
 
 func (q *QBit) handleGetTags(w http.ResponseWriter, _ *http.Request) {

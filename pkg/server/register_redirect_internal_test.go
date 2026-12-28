@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/gorilla/sessions"
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
@@ -13,7 +14,7 @@ import (
 
 func newTestServer(t *testing.T, store *config.Store) *Server {
 	t.Helper()
-	s := &Server{config: store, urlBase: "/", logger: zerolog.Nop()}
+	s := &Server{config: store, urlBase: "/", logger: zerolog.Nop(), cookie: sessions.NewCookieStore([]byte("test"))}
 	s.loadUI(testStatic(t))
 	return s
 }

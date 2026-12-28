@@ -57,9 +57,10 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 // isAuthenticated reports whether r carries a valid API token or a login
 // session minted for the current credentials.
 func (s *Server) isAuthenticated(r *http.Request) bool {
-	if s.isValidAPIToken(r) {
-		return true
-	}
+	return s.isValidAPIToken(r) || s.hasSession(r)
+}
+
+func (s *Server) hasSession(r *http.Request) bool {
 	session, err := s.cookie.Get(r, "auth-session")
 	if err != nil {
 		return false

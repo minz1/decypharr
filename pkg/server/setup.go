@@ -37,7 +37,7 @@ func (s *Server) SetupHandler(w http.ResponseWriter, r *http.Request) {
 		s.redirectTo(w, r, "/")
 		return
 	}
-	s.renderPage(w, "setup_layout", "setup", "Setup Wizard", nil)
+	s.renderPage(w, r, "setup_layout", "setup", "Setup Wizard", nil)
 }
 
 // sendSetupError sends an error response.

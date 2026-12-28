@@ -40,10 +40,11 @@ const DEFAULT_SAMPLE_PERCENT = 10;
 const providerContainer = (doc: Document): HTMLElement => byId("usenetProviders", HTMLElement, doc);
 
 const nextPriority = (container: Element): number => {
-  const priorities = [...container.querySelectorAll<HTMLInputElement>('[name$=".priority"]')].map((input) =>
-    intOr(input.value, 0),
-  );
-  return priorities.length > 0 ? Math.max(...priorities) + 1 : 1;
+  const priorities = sortedCards(container, ".usenet-provider").map((card, position) => {
+    const typed = intOr(card.querySelector<HTMLInputElement>('[name$=".priority"]')?.value, 0);
+    return typed === 0 ? position + 1 : typed;
+  });
+  return Math.max(0, ...priorities) + 1;
 };
 
 const addUsenetProvider = (doc: Document, data: Record<string, unknown> = {}, prepend = false): void => {

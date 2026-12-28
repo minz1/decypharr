@@ -286,8 +286,52 @@ func TestReconcileSkipsForeignOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(writer.replacement) != 0 || stats.foreignOwner != 1 {
+	if len(writer.replacement) != 0 || stats.foreignOwner != 1 || stats.matched() != 0 {
 		t.Fatalf("replacement=%#v stats=%#v", writer.replacement, stats)
+	}
+}
+
+func TestTargetedIndexStopsAtAFileAnotherArrOwns(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	libraryPath := filepath.Join(dir, "library", "Movie.mkv")
+	if err := os.MkdirAll(filepath.Dir(libraryPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "managed", "Movie.Release", "movie.mkv"), libraryPath); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/api/v3/history":
+			_, _ = fmt.Fprint(w, `{"totalRecords":1,"records":`+
+				`[{"downloadId":"download","movieId":9,"eventType":"downloadFolderImported"}]}`)
+		case "/api/v3/movie/9":
+			_, _ = fmt.Fprintf(w, `{"id":9,"movieFile":{"id":42,"path":%q}}`, libraryPath)
+		default:
+			http.NotFound(w, request)
+		}
+	}))
+	defer server.Close()
+
+	arrs := arr.New(config.NewStore(&config.Config{}), nil, zerolog.Nop())
+	arrs.AddOrUpdate(arr.Arr{Name: "radarr-b", Host: server.URL, Token: "secret", Type: arr.Radarr})
+	writer := &recordingBindingWriter{owners: map[string]string{"entry/file": "radarr-a"}}
+	indexer := &Indexer{
+		arrs: arrs,
+		catalog: fixedManagedCatalog{{
+			EntryID: "entry", EntryFolder: "Movie.Release", FileID: "file", FileName: "movie.mkv",
+			DownloadID: "download",
+		}},
+		writer:      writer,
+		managedRoot: filepath.Join(dir, "managed"),
+		pending:     make(map[string]struct{}),
+	}
+
+	indexer.handle(t.Context(), indexRequest{arrName: "radarr-b", entryID: "entry"})
+
+	if len(writer.upserts) != 0 || len(indexer.waits) != 0 {
+		t.Fatalf("upserts=%#v waits=%v, want neither a binding nor a retry", writer.upserts, indexer.waits)
 	}
 }
 

@@ -45,13 +45,15 @@ type Dir struct {
 	modTime atomic.Uint64
 	// onServeEnd is set on the root only: go-fuse forgets the root once the
 	// serve loops have exited, which is how the backend learns the mount ended.
-	onServeEnd func()
-	listing    atomic.Pointer[dirListing]
+	onServeEnd    func()
+	listing       atomic.Pointer[dirListing]
+	invalidations *atomic.Uint64
 }
 
 type dirListing struct {
-	at     time.Time
-	byName map[string]*manager.FileInfo
+	generation uint64
+	at         time.Time
+	byName     map[string]*manager.FileInfo
 }
 
 var _ = (fs.NodeOnForgetter)((*Dir)(nil))
@@ -85,13 +87,14 @@ func newDir(
 	rl *logger.RateLimitedLogger,
 ) *Dir {
 	d := &Dir{
-		vfs:         vfsManager,
-		name:        name,
-		virtualPath: virtualPath,
-		level:       level,
-		config:      config,
-		logger:      log,
-		rlLogger:    rl,
+		vfs:           vfsManager,
+		invalidations: new(atomic.Uint64),
+		name:          name,
+		virtualPath:   virtualPath,
+		level:         level,
+		config:        config,
+		logger:        log,
+		rlLogger:      rl,
 	}
 	d.modTime.Store(modTime)
 	return d
@@ -129,7 +132,7 @@ func (d *Dir) newNode(info *manager.FileInfo) fs.InodeEmbedder {
 		if modTime.IsZero() {
 			modTime = time.Unix(0, 0)
 		}
-		node = newDir(
+		child := newDir(
 			d.vfs,
 			info.Name(),
 			d.childPath(info.Name()),
@@ -139,6 +142,8 @@ func (d *Dir) newNode(info *manager.FileInfo) fs.InodeEmbedder {
 			d.logger,
 			d.rlLogger,
 		)
+		child.invalidations = d.invalidations
+		node = child
 	} else {
 		node = NewFile(d.vfs, d.config, info, d.rlLogger)
 	}
@@ -248,7 +253,7 @@ func (d *Dir) nodeModTime(info *manager.FileInfo, node fs.InodeEmbedder) uint64 
 // lookupChild looks up a child by name using O(1) lookups where possible.
 func (d *Dir) lookupChild(name string) (*manager.FileInfo, syscall.Errno) {
 	if l := d.listing.Load(); l != nil {
-		if time.Since(l.at) < EntryTimeout {
+		if l.generation == d.invalidations.Load() && time.Since(l.at) < EntryTimeout {
 			if info, ok := l.byName[name]; ok {
 				copied := *info
 				return &copied, 0
@@ -313,17 +318,14 @@ func (d *Dir) setEntryOut(info *manager.FileInfo, out *fuse.EntryOut, modTime ui
 
 func (d *Dir) Readdir(_ context.Context) (fs.DirStream, syscall.Errno) {
 	// Always query fresh data from manager (no caching)
+	generation := d.invalidations.Load()
 	entries, errno := d.listChildren()
 	if errno != 0 {
 		return nil, errno
 	}
 
 	if d.level == LevelFile {
-		byName := make(map[string]*manager.FileInfo, len(entries))
-		for i := range entries {
-			byName[entries[i].Name()] = &entries[i]
-		}
-		d.listing.Store(&dirListing{at: time.Now(), byName: byName})
+		d.publishListing(generation, entries)
 	}
 
 	fuseEntries := make([]fuse.DirEntry, 0, len(entries))
@@ -340,6 +342,14 @@ func (d *Dir) Readdir(_ context.Context) (fs.DirStream, syscall.Errno) {
 	}
 
 	return fs.NewListDirStream(fuseEntries), 0
+}
+
+func (d *Dir) publishListing(generation uint64, entries []manager.FileInfo) {
+	byName := make(map[string]*manager.FileInfo, len(entries))
+	for i := range entries {
+		byName[entries[i].Name()] = &entries[i]
+	}
+	d.listing.Store(&dirListing{generation: generation, at: time.Now(), byName: byName})
 }
 
 // listChildren returns the children of this directory.
@@ -369,6 +379,7 @@ func (d *Dir) listChildren() ([]manager.FileInfo, syscall.Errno) {
 
 // Refresh clears any cached nodes so next lookup gets fresh data.
 func (d *Dir) Refresh() {
+	d.invalidations.Add(1)
 	d.listing.Store(nil)
 	// For kernel cache invalidation, we can still notify if we're mounted
 	if d.EmbeddedInode().StableAttr().Ino != 0 {
@@ -379,6 +390,7 @@ func (d *Dir) Refresh() {
 
 // RefreshChild invalidates a specific child directory's cache.
 func (d *Dir) RefreshChild(name string) {
+	d.invalidations.Add(1)
 	if d.EmbeddedInode().StableAttr().Ino == 0 {
 		return
 	}
