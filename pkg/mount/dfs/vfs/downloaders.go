@@ -18,6 +18,7 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/manager"
 	fuseconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs/ranges"
+	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
 const (
@@ -70,6 +71,13 @@ const (
 	// several times a second, so the frontier stays well ahead while most warm
 	// reads skip dls.mu entirely.
 	readAheadPokeInterval = 1 << 20
+
+	minReadAhead        = 4 << 20
+	readAheadRampFactor = 4
+	readAheadTime       = 60 * time.Second
+	readRatePeriod      = time.Second
+	rateHistoryWeight   = 3
+	rateSmoothingTotal  = rateHistoryWeight + 1
 )
 
 // Downloaders coordinates multiple concurrent downloads to a cache item.
@@ -93,6 +101,13 @@ type Downloaders struct {
 	errorCount int
 	lastErr    error
 	closed     bool
+
+	runStart int64
+	runEnd   int64
+	rate     int64
+	rateOff  int64
+	rateAt   time.Time
+
 	// stopping is true while StopAll() is tearing down the current session.
 	// It blocks the idle-restart path from spinning up a fresh kicker before
 	// the previous one has fully exited and the new ctx is installed.
@@ -250,6 +265,8 @@ type downloader struct {
 	// across chunks and recovers link expiry/CDN failures in place, so the
 	// per-chunk retry loop here rarely fires. Guarded by mu.
 	session manager.StreamReader
+
+	readAhead *reader.ReadAhead
 
 	wg sync.WaitGroup
 
@@ -680,12 +697,42 @@ func (dls *Downloaders) extendAndFindMissingRangeLocked(r ranges.Range) ranges.R
 	if bufferWindow <= 0 {
 		bufferWindow = dls.chunkSize * defaultReadAheadChunks
 	}
+	dls.trackReadLocked(r)
 
-	r.Size += bufferWindow
+	r.Size += min(bufferWindow, dls.readAheadWindowLocked())
 	if r.Pos+r.Size > dls.item.info.Size {
 		r.Size = dls.item.info.Size - r.Pos
 	}
 	return dls.item.FindMissing(r)
+}
+
+func (dls *Downloaders) trackReadLocked(r ranges.Range) {
+	now := time.Now()
+	if r.Pos < dls.runStart || r.Pos > dls.runEnd+downloaderWindow {
+		dls.runStart, dls.runEnd = r.Pos, r.End()
+		dls.rateOff, dls.rateAt = dls.runEnd, now
+	}
+	if dls.rateAt.IsZero() {
+		dls.rateOff, dls.rateAt = dls.runEnd, now
+	}
+	dls.runEnd = max(dls.runEnd, r.End())
+	elapsed := now.Sub(dls.rateAt)
+	if elapsed < readRatePeriod {
+		return
+	}
+	rate := int64(float64(dls.runEnd-dls.rateOff) / elapsed.Seconds())
+	if dls.rate > 0 {
+		rate = (rateHistoryWeight*dls.rate + rate) / rateSmoothingTotal
+	}
+	dls.rate, dls.rateOff, dls.rateAt = rate, dls.runEnd, now
+}
+
+func (dls *Downloaders) readAheadWindowLocked() int64 {
+	window := max(readAheadRampFactor*(dls.runEnd-dls.runStart), minReadAhead)
+	if dls.rate > 0 {
+		window = min(window, max(dls.rate*int64(readAheadTime/time.Second), minReadAhead))
+	}
+	return window
 }
 
 func (dls *Downloaders) downloaderMatchWindowLocked() int64 {
@@ -734,13 +781,16 @@ func (dls *Downloaders) newDownloaderLocked(r ranges.Range, targetEnd int64, pri
 	// stop() cancels dlCtx, which interrupts any in-flight manager.Stream call
 	// without having to cancel the shared dls.ctx.
 	dlCtx, dlCancel := context.WithCancel(dls.ctx)
+	readAhead := &reader.ReadAhead{}
+	readAhead.Set(dls.runEnd, targetEnd, dls.rate)
 
 	dl := &downloader{
 		dls:              dls,
 		quit:             make(chan struct{}),
 		kick:             make(chan struct{}, 1),
-		ctx:              dlCtx,
+		ctx:              reader.WithReadAhead(dlCtx, readAhead),
 		cancel:           dlCancel,
+		readAhead:        readAhead,
 		start:            r.Pos,
 		offset:           r.Pos,
 		maxOffset:        targetEnd,
@@ -1533,14 +1583,18 @@ func (dl *downloader) classifyEOF(offset int64, missing ranges.Range) error {
 	)
 }
 
-// setMaxOffset extends the download range.
+// setMaxOffset extends the download range. Caller must hold dls.mu.
 func (dl *downloader) setMaxOffset(target int64) {
 	dl.mu.Lock()
 	advanced := target > dl.maxOffset
 	if advanced {
 		dl.maxOffset = target
 	}
+	end := dl.maxOffset
 	dl.mu.Unlock()
+	if dl.readAhead != nil {
+		dl.readAhead.Set(dl.dls.runEnd, end, dl.dls.rate)
+	}
 
 	// A no-advance call is just a keepalive; rate-limit those kicks so
 	// cached reads don't wake the downloader each time. One per second still

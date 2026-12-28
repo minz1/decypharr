@@ -63,6 +63,7 @@ func TestEnsureDownloaderLocked_ExtendsMissByReadAhead(t *testing.T) {
 		chunkSize:     4 * testMiB,
 		readAheadSize: readAhead,
 		dls:           []*downloader{dl},
+		runEnd:        reqPos,
 	}
 
 	req := ranges.Range{Pos: reqPos, Size: reqSize}
@@ -106,7 +107,7 @@ func TestEnsureDownloaderLocked_CachedRequestPrefetchesGap(t *testing.T) {
 		t.Fatalf("ensureDownloaderLocked returned error: %v", err)
 	}
 
-	want := req.End() + readAhead
+	want := req.End() + minReadAhead
 	got := getMaxOffset(dl)
 	if got != want {
 		t.Fatalf("unexpected maxOffset: got %d, want %d", got, want)
