@@ -40,8 +40,8 @@ type ManagedCatalog interface {
 type bindingWriter interface {
 	UpsertBinding(Binding) error
 	ReplaceArrGeneration(string, uint64, []Binding) error
-	// Generation is the newest generation stored for an Arr.
 	Generation(arrName string) uint64
+	BindingOwner(entryID, fileID string) (string, bool)
 }
 
 type indexRequest struct {
@@ -301,6 +301,9 @@ func (i *Indexer) handleRefresh(ctx context.Context, request indexRequest) {
 	failed := false
 	indexed, arrs := 0, 0
 	for _, instance := range i.arrs.All() {
+		if instance.Type == arr.Others {
+			instance.Type = i.arrs.ResolveType(ctx, instance.Name)
+		}
 		if instance.Type != arr.Sonarr && instance.Type != arr.Radarr {
 			continue
 		}
@@ -341,6 +344,9 @@ func (i *Indexer) handleArrRefresh(ctx context.Context, request indexRequest) {
 	if !ok {
 		i.logger.Warn().Str("arr", request.arrName).Msg("Arr index refresh skipped: instance not found")
 		return
+	}
+	if instance.Type == arr.Others {
+		instance.Type = i.arrs.ResolveType(ctx, instance.Name)
 	}
 	if instance.Type != arr.Sonarr && instance.Type != arr.Radarr {
 		return
@@ -495,6 +501,14 @@ func (i *Indexer) reconcile(
 	generation := i.nextGeneration(instance.Name)
 	matches, stats := matchLibraryFiles(library, managed, i.managedRoot)
 	bindings := bindingsFromMatches(instance, generation, matches)
+	bindings = slices.DeleteFunc(bindings, func(binding Binding) bool {
+		owner, ok := i.writer.BindingOwner(binding.EntryID, binding.EntryFileID)
+		if ok && owner != instance.Name {
+			stats.foreignOwner++
+			return true
+		}
+		return false
+	})
 	if entryID == "" {
 		if replaceArrGenerationErr := i.writer.ReplaceArrGeneration(
 			instance.Name,

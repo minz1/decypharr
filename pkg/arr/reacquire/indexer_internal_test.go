@@ -242,6 +242,55 @@ func TestReconcileBuildsIndexFromSymlinks(t *testing.T) {
 	}
 }
 
+func TestReconcileSkipsForeignOwner(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "managed", "Movie.Release", "movie.mkv")
+	libraryPath := filepath.Join(dir, "library", "Movie.mkv")
+	if err := os.MkdirAll(filepath.Dir(libraryPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, libraryPath); err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/api/v3/movie" {
+			http.NotFound(w, request)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `[{"id":9,"movieFile":{"id":42,"path":%q}}]`, libraryPath)
+	}))
+	defer server.Close()
+
+	instance := arr.Arr{Name: "radarr-b", Host: server.URL, Token: "secret", Type: arr.Radarr}
+	arrs := arr.New(config.NewStore(&config.Config{}), nil, zerolog.Nop())
+	arrs.AddOrUpdate(instance)
+	writer := &recordingBindingWriter{owners: map[string]string{"entry/file": "radarr-a"}}
+	managed := []ManagedFile{{
+		EntryID:     "entry",
+		EntryName:   "Movie Release",
+		EntryFolder: "Movie.Release",
+		FileID:      "file",
+		FileName:    "movie.mkv",
+		DownloadID:  "download",
+	}}
+	indexer := &Indexer{
+		arrs:        arrs,
+		catalog:     fixedManagedCatalog(managed),
+		writer:      writer,
+		managedRoot: filepath.Join(dir, "managed"),
+	}
+
+	stats, err := indexer.reconcile(t.Context(), instance, indexRequest{}, managed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(writer.replacement) != 0 || stats.foreignOwner != 1 {
+		t.Fatalf("replacement=%#v stats=%#v", writer.replacement, stats)
+	}
+}
+
 type fixedManagedCatalog []ManagedFile
 
 type failingManagedCatalog struct{}
@@ -257,11 +306,17 @@ func (c fixedManagedCatalog) ListManagedFiles(context.Context, string) ([]Manage
 type recordingBindingWriter struct {
 	replacement []Binding
 	upserts     []Binding
-	stored      uint64 // generation reported as already stored
-	generation  uint64 // generation of the last replacement
+	owners      map[string]string
+	stored      uint64
+	generation  uint64
 }
 
 func (w *recordingBindingWriter) Generation(string) uint64 { return w.stored }
+
+func (w *recordingBindingWriter) BindingOwner(entryID, fileID string) (string, bool) {
+	owner, ok := w.owners[entryID+"/"+fileID]
+	return owner, ok
+}
 
 func (w *recordingBindingWriter) UpsertBinding(binding Binding) error {
 	w.upserts = append(w.upserts, binding)
