@@ -1,5 +1,6 @@
 import { byId, cloneTemplate } from "#ui/lib/common/dom";
 import { asArray, asRecord, optStr } from "#ui/lib/common/json";
+import { sortedCards } from "#ui/lib/config/cards";
 import { orDefault } from "#ui/lib/config/form";
 import { SAMPLES, refreshedCondition } from "#ui/lib/config/vf-model";
 import { conditionRow, element, folderCard, titleCard } from "#ui/lib/config/vf-render";
@@ -91,7 +92,7 @@ const addVirtualFolder = (doc: Document, definition?: Record<string, unknown>, f
   const id = takeFolderId(doc, conditions.length);
   const card = newFolderCard(doc, id, definition ?? {});
   fillConditions(doc, card, conditions);
-  container(doc).append(card);
+  container(doc)[definition === undefined ? "prepend" : "append"](card);
   if (focus) {
     card.querySelector<HTMLInputElement>("[data-vf-name]")?.focus();
     announce(doc, `Added ${element(card, "[data-vf-title]", HTMLElement).textContent}.`);
@@ -142,7 +143,7 @@ const collectFolder = (card: Element): Folder => ({
 });
 
 const collectVirtualFolders = (doc: Document): Folder[] =>
-  [...container(doc).querySelectorAll("[data-virtual-folder]")].map((card) => collectFolder(card));
+  sortedCards(container(doc), "[data-virtual-folder]", "virtualFolder").map((card) => collectFolder(card));
 
 const invalidatePreview = (card: Element | null): void => {
   const result = card?.querySelector("[data-vf-preview-result]");

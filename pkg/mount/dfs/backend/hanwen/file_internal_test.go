@@ -6,6 +6,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -21,19 +22,24 @@ func TestNewFileUsesMetadataModificationTime(t *testing.T) {
 	info := managerInstance.RootInfo()
 	file := NewFile(nil, &config.FuseConfig{}, info, &logger.RateLimitedLogger{})
 
-	if !file.createdAt.Equal(info.ModTime()) {
-		t.Fatalf("file timestamp = %v, want metadata timestamp %v", file.createdAt, info.ModTime())
+	if got := file.modTime(info); !got.Equal(info.ModTime()) {
+		t.Fatalf("file timestamp = %v, want metadata timestamp %v", got, info.ModTime())
 	}
 }
 
-func TestNewFileChoosesStableFallbackTime(t *testing.T) {
+func TestRebuiltFileKeepsFallbackTime(t *testing.T) {
 	t.Parallel()
-	info := &manager.FileInfo{}
-	file := NewFile(nil, &config.FuseConfig{}, info, &logger.RateLimitedLogger{})
+	synctest.Test(t, func(t *testing.T) {
+		info := &manager.FileInfo{}
+		var first, second fuse.AttrOut
+		NewFile(nil, &config.FuseConfig{}, info, &logger.RateLimitedLogger{}).Getattr(t.Context(), nil, &first)
+		time.Sleep(1100 * time.Millisecond)
+		NewFile(nil, &config.FuseConfig{}, info, &logger.RateLimitedLogger{}).Getattr(t.Context(), nil, &second)
 
-	if file.createdAt.IsZero() {
-		t.Fatal("file timestamp must be initialized when metadata has no modification time")
-	}
+		if first.Mtime != second.Mtime {
+			t.Fatalf("mtime changed when the node was rebuilt: %d, then %d", first.Mtime, second.Mtime)
+		}
+	})
 }
 
 func TestHandleKeepsMetadataSnapshot(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/utils"
@@ -544,12 +545,23 @@ func (e *Entry) MarkAsCompleted(contentPath string) {
 	e.UpdatedAt = now
 }
 
+const maxErrorMessageRunes = 1024
+
 // MarkAsError marks the torrent as errored.
 func (e *Entry) MarkAsError(err error) {
 	e.State = EntryStateError
 	e.Status = EntryStatusError
 	e.IsDownloading = false
-	e.LastError = err.Error()
+	msg := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, strings.ToValidUTF8(err.Error(), "\uFFFD"))
+	if runes := []rune(msg); len(runes) > maxErrorMessageRunes {
+		msg = string(runes[:maxErrorMessageRunes]) + "..."
+	}
+	e.LastError = msg
 	e.ErrorCount++
 	now := time.Now()
 	e.LastErrorTime = &now

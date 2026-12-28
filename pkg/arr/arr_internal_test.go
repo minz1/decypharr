@@ -108,3 +108,22 @@ func TestImportWebhookSurvivesConfigRoundTrip(t *testing.T) {
 		t.Fatal("an arr with only import_webhook set counts as zero")
 	}
 }
+
+func TestInferTypeIgnoresCase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		host, name string
+		want       Type
+	}{
+		{"http://media.local", "Sonarr", Sonarr},
+		{"http://RADARR.local", "movies", Radarr},
+		{"http://media.local", "Lidarr", Lidarr},
+		{"http://READARR.local", "books", Readarr},
+		{"http://media.local", "Prowlarr", Prowlarr},
+		{"http://media.local", "custom", Others},
+	} {
+		if got := inferType(tc.host, tc.name); got != tc.want {
+			t.Errorf("inferType(%q, %q) = %q, want %q", tc.host, tc.name, got, tc.want)
+		}
+	}
+}

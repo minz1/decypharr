@@ -15,3 +15,21 @@ func TestClassifyStreamStatusRetriesTransientClientStatuses(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorCodeToLinkErrorRefetchesExpiredLinks(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"403", "410"} {
+		if err := link.ErrorCodeToLinkError(code); !err.ShouldRefetch() {
+			t.Errorf("code %s: category = %v, want refetchable", code, err.Category)
+		}
+	}
+}
+
+func TestErrorCodeToLinkErrorRetriesServerAndUnknownCodes(t *testing.T) {
+	t.Parallel()
+	for _, code := range []string{"500", "502", "504", "520", "525", "418", "some_new_code"} {
+		if err := link.ErrorCodeToLinkError(code); !err.ShouldRetry() {
+			t.Errorf("code %s: category = %v, want retryable", code, err.Category)
+		}
+	}
+}

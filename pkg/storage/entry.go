@@ -133,6 +133,9 @@ func (s *Storage) List(filter func(*Entry) bool) ([]*Entry, error) {
 	var entries []*Entry
 
 	err := s.entries.ForEach(func(key string, value []byte) error {
+		if strings.HasPrefix(key, "__") {
+			return nil
+		}
 		var pb EntryProto
 		if err := proto.Unmarshal(value, &pb); err != nil {
 			s.skipUndecodable("entry", key, err)
@@ -151,6 +154,9 @@ func (s *Storage) List(filter func(*Entry) bool) ([]*Entry, error) {
 // ForEach iterates over entries.
 func (s *Storage) ForEach(fn func(*Entry) error) error {
 	return s.entries.ForEach(func(key string, value []byte) error {
+		if strings.HasPrefix(key, "__") {
+			return nil
+		}
 		var pb EntryProto
 		if err := proto.Unmarshal(value, &pb); err != nil {
 			s.skipUndecodable("entry", key, err)
@@ -163,6 +169,9 @@ func (s *Storage) ForEach(fn func(*Entry) error) error {
 // ForEachStrict is ForEach but fails on a record that cannot be decoded.
 func (s *Storage) ForEachStrict(fn func(*Entry) error) error {
 	return s.entries.ForEach(func(key string, value []byte) error {
+		if strings.HasPrefix(key, "__") {
+			return nil
+		}
 		var pb EntryProto
 		if err := proto.Unmarshal(value, &pb); err != nil {
 			return fmt.Errorf("decode entry %q: %w", key, err)
@@ -183,6 +192,9 @@ func (s *Storage) ForEachBatch(batchSize int, fn func([]*Entry) error) error {
 	// before the next Unmarshal, leaving the prior entry's slice untouched).
 	var pb EntryProto
 	err := s.entries.ForEach(func(key string, value []byte) error {
+		if strings.HasPrefix(key, "__") {
+			return nil
+		}
 		proto.Reset(&pb)
 		if err := proto.Unmarshal(value, &pb); err != nil {
 			s.skipUndecodable("entry", key, err)
@@ -227,6 +239,9 @@ type EntryMetaInfo struct {
 // This is O(n) in-memory only - no disk reads, no protobuf deserialization.
 func (s *Storage) ForEachMeta(fn func(*EntryMetaInfo) error) error {
 	return s.entries.ForEachMetadata(func(key string, meta *appendstore.Metadata) error {
+		if strings.HasPrefix(key, "__") {
+			return nil
+		}
 		return fn(&EntryMetaInfo{
 			InfoHash: key,
 			Name:     meta.Attribute(attributeName),
@@ -280,6 +295,85 @@ func (s *Storage) MigrateMetadata() (int, error) {
 	}
 
 	return migrated, nil
+}
+
+func (s *Storage) BackfillAddedOn() (int, error) {
+	var keys []string
+	_ = s.entries.ForEachMetadata(func(key string, meta *appendstore.Metadata) error {
+		if !strings.HasPrefix(key, "__") && metadataInt64(meta, attributeAddedOn) <= 0 {
+			keys = append(keys, key)
+		}
+		return nil
+	})
+
+	changed := 0
+	for _, key := range keys {
+		updated, err := s.backfillEntryAddedOn(key)
+		if err != nil {
+			return changed, err
+		}
+		if updated {
+			changed++
+		}
+	}
+	return changed, nil
+}
+
+func (s *Storage) backfillEntryAddedOn(key string) (bool, error) {
+	entry, getErr := s.Get(key)
+	if getErr != nil {
+		entry = nil
+	}
+	if entry == nil || !entry.AddedOn.IsZero() {
+		return false, nil
+	}
+	addedOn := entry.CreatedAt
+	if addedOn.IsZero() {
+		addedOn = entry.UpdatedAt
+	}
+	if addedOn.IsZero() {
+		return false, nil
+	}
+	entry.AddedOn = addedOn
+	for _, f := range entry.Files {
+		if f.AddedOn.IsZero() {
+			f.AddedOn = addedOn
+		}
+	}
+	data, marshalErr := proto.Marshal(EntryToProto(entry))
+	if marshalErr != nil {
+		return false, fmt.Errorf("encode entry %q: %w", key, marshalErr)
+	}
+	if putErr := s.entries.Put(key, data, s.entryPutOptions(entry)); putErr != nil {
+		return false, fmt.Errorf("save entry %q: %w", key, putErr)
+	}
+	if itemErr := s.backfillItemAddedOn(entry, addedOn); itemErr != nil {
+		return false, itemErr
+	}
+	return true, nil
+}
+
+func (s *Storage) backfillItemAddedOn(entry *Entry, addedOn time.Time) error {
+	item, getErr := s.GetEntryItem(GetTorrentFolder(s.folderNaming(), entry))
+	if getErr != nil {
+		item = nil
+	}
+	if item == nil {
+		return nil
+	}
+	for _, f := range item.Files {
+		if f.AddedOn.IsZero() {
+			f.AddedOn = addedOn
+		}
+	}
+	itemData, marshalErr := proto.Marshal(EntryItemToProto(item))
+	if marshalErr != nil {
+		return fmt.Errorf("encode name index %q: %w", item.Name, marshalErr)
+	}
+	if putErr := s.entryItems.Put(item.Name, itemData, nil); putErr != nil {
+		return fmt.Errorf("save name index %q: %w", item.Name, putErr)
+	}
+	return nil
 }
 
 // Delete removes an entry.

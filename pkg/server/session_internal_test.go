@@ -86,3 +86,34 @@ func changeCredentials(t *testing.T, s *Server, cfg *config.Config, change strin
 		t.Fatal(err)
 	}
 }
+
+func TestLogoutClearsSession(t *testing.T) {
+	t.Parallel()
+	store := managertest.Store(t, func(cfg *config.Config) { cfg.UseAuth = true })
+	cfg := store.Get()
+	body := storeInitialCredentials(t, cfg, "password")
+	s := &Server{config: store, cookie: sessions.NewCookieStore([]byte(cfg.SecretKey()))}
+	cookie := loginCookie(t, s, body)
+
+	logoutReq := httptest.NewRequest(http.MethodPost, "/logout", nil)
+	logoutReq.AddCookie(cookie)
+	logout := httptest.NewRecorder()
+	s.LogoutHandler(logout, logoutReq)
+	if logout.Code != http.StatusSeeOther || logout.Header().Get("Location") != "/login" {
+		t.Fatalf("logout = %d location=%q", logout.Code, logout.Header().Get("Location"))
+	}
+	cookies := logout.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].MaxAge >= 0 {
+		t.Fatalf("logout cookies = %#v, want expired cookie", cookies)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/test", nil)
+	req.AddCookie(cookies[0])
+	after := httptest.NewRecorder()
+	s.authMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})).ServeHTTP(after, req)
+	if after.Code != http.StatusUnauthorized {
+		t.Fatalf("post-logout status = %d, want 401", after.Code)
+	}
+}

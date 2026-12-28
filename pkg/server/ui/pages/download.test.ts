@@ -28,6 +28,7 @@ const added = (statuses: readonly string[]): Respond =>
 const submitMagnet = async (respond: Respond): Promise<string[]> => {
   await bootDownload({ respond });
   textArea("magnetURI").value = "magnet:?xt=1";
+  input("arr").value = "sonarr";
   element("#submitDownload", HTMLButtonElement).click();
   const shown = await waitForToasts(1);
   expect(document.querySelector("#submitDownload:not([disabled])")).not.toBeNull();
@@ -65,6 +66,7 @@ describe("adding torrents", () => {
 
   it("asks for something to add without posting", async () => {
     const requests = await bootDownload();
+    input("arr").value = "sonarr";
     element("#submitDownload", HTMLButtonElement).click();
     expect([await waitForToasts(1), requests]).toStrictEqual([
       ["alert-warning: Please provide at least one torrent or NZB"],
@@ -80,6 +82,7 @@ describe("adding NZBs", () => {
     textArea("nzbURL").value = "https://x/1.nzb\n https://x/2.nzb ";
     giveFiles("nzbFile", [nzb]);
     select("debrid").value = "torbox";
+    input("arr").value = "sonarr";
     element("#submitDownload", HTMLButtonElement).click();
     await waitForToasts(1);
     expect(
@@ -90,7 +93,7 @@ describe("adding NZBs", () => {
         [
           ["nzbURLs", "https://x/1.nzb\nhttps://x/2.nzb"],
           ["nzbFiles", nzb],
-          ["arr", ""],
+          ["arr", "sonarr"],
           ["downloadFolder", "/downloads"],
           ["action", "symlink"],
           ["downloadUncached", "false"],

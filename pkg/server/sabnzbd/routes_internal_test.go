@@ -417,3 +417,34 @@ func sabDeleteRecords(t *testing.T, buf *bytes.Buffer) (map[string]map[string]an
 	}
 	return byID, bulk
 }
+
+func TestAddURLFailureReturnsStatusFalseNot5xx(t *testing.T) {
+	t.Parallel()
+	_, router, _ := newContractRouter(t)
+	nzbServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`<nzb></nzb>`))
+	}))
+	defer nzbServer.Close()
+
+	values := url.Values{
+		"mode":        {"addurl"},
+		"name":        {nzbServer.URL + "/broken.nzb"},
+		"cat":         {"tv"},
+		"ma_password": {"test-token"},
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, sabRequest(http.MethodPost, values))
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", response.Code, response.Body.String())
+	}
+	var got struct {
+		Status bool   `json:"status"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status || got.Error == "" {
+		t.Fatalf("response = %#v, want status=false with error", got)
+	}
+}

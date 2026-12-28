@@ -244,6 +244,11 @@ func (s *Service) Lookup(entryID, fileID string) (Binding, bool) {
 	return s.index.Lookup(entryID, fileID)
 }
 
+func (s *Service) BindingOwner(entryID, fileID string) (string, bool) {
+	binding, ok := s.index.Lookup(entryID, fileID)
+	return binding.ArrName, ok
+}
+
 func (s *Service) UpsertBinding(binding Binding) error {
 	release, err := s.beginOperation()
 	if err != nil {

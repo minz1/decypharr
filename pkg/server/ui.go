@@ -69,6 +69,17 @@ func (s *Server) LoginHandler(w http.ResponseWriter, r *http.Request) {
 	s.redirectTo(w, r, "/")
 }
 
+func (s *Server) LogoutHandler(w http.ResponseWriter, r *http.Request) {
+	session, _ := s.cookie.Get(r, "auth-session")
+	clear(session.Values)
+	session.Options.MaxAge = -1
+	if err := session.Save(r, w); err != nil {
+		http.Error(w, "Error clearing session", http.StatusInternalServerError)
+		return
+	}
+	s.redirectTo(w, r, "/login")
+}
+
 func (s *Server) RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	cfg := s.config.Get()
 
@@ -147,6 +158,7 @@ func (s *Server) renderPage(w http.ResponseWriter, templateName, page, title str
 		"AssetVersion": s.assets.version,
 		"Page":         page,
 		"Title":        title,
+		"UseAuth":      cfg.UseAuth,
 		"SetupError":   cfg.SetupError(),
 	}
 	maps.Copy(data, extra)

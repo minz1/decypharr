@@ -177,6 +177,11 @@ func NewStorage(dbPath string, opts Options) (*Storage, error) {
 	} else if count > 0 {
 		log.Info().Int("count", count).Msg("Migrated entry metadata to new format")
 	}
+	if count, backfillErr := s.BackfillAddedOn(); backfillErr != nil {
+		log.Warn().Err(backfillErr).Msg("Added-on time backfill failed")
+	} else if count > 0 {
+		log.Info().Int("count", count).Msg("Gave a stored added-on time to entries without one")
+	}
 
 	return s, nil
 }

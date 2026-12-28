@@ -1,9 +1,12 @@
 package storage_test
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sirrobot01/decypharr/pkg/storage"
 
@@ -123,5 +126,21 @@ func TestEntryProtoRoundTripsManual(t *testing.T) {
 	}
 	if storage.ProtoToEntry(&storage.EntryProto{}).Manual {
 		t.Fatal("record without field 40 decoded Manual=true")
+	}
+}
+
+func TestMarkAsErrorStoresCleanText(t *testing.T) {
+	t.Parallel()
+	const maxRunes = 1024
+	e := &storage.Entry{}
+	e.MarkAsError(errors.New("no segments built for file a\x00b\x01c\xff" + strings.Repeat("x", 2*maxRunes)))
+	if !utf8.ValidString(e.LastError) || strings.ContainsFunc(e.LastError, unicode.IsControl) {
+		t.Fatalf("LastError has invalid or control characters: %q", e.LastError[:64])
+	}
+	if !strings.HasPrefix(e.LastError, "no segments built for file a b c\uFFFD") {
+		t.Fatalf("LastError = %q", e.LastError[:64])
+	}
+	if n := utf8.RuneCountInString(e.LastError); n > maxRunes+3 {
+		t.Fatalf("LastError has %d runes, want at most %d", n, maxRunes+3)
 	}
 }

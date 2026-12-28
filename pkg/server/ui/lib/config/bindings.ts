@@ -92,16 +92,16 @@ const bindFolders = (doc: Document, confirm: Confirm): void => {
 
 const bindAddButtons = (doc: Document): void => {
   onClick(doc, "addDebridBtn", () => {
-    addDebrid(doc);
+    addDebrid(doc, {}, true);
   });
   onClick(doc, "addArrBtn", () => {
-    addArr(doc);
+    addArr(doc, {}, true);
   });
   onClick(doc, "addVirtualFolderBtn", () => {
     addVirtualFolder(doc);
   });
   onClick(doc, "addUsenetProviderBtn", () => {
-    addUsenetProvider(doc);
+    addUsenetProvider(doc, {}, true);
   });
   onClick(doc, "addQueueCleanupRuleBtn", () => {
     addQueueCleanupRow(doc);
