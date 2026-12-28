@@ -4,7 +4,6 @@ package hanwen
 
 import (
 	"context"
-	"fmt"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -22,11 +21,10 @@ import (
 type File struct {
 	fs.Inode
 
-	config    *config.FuseConfig
-	logger    *logger.RateLimitedEvent
-	info      atomic.Pointer[manager.FileInfo]
-	createdAt time.Time
-	vfs       *vfs.Manager
+	config *config.FuseConfig
+	rl     *logger.RateLimitedLogger
+	info   atomic.Pointer[manager.FileInfo]
+	vfs    *vfs.Manager
 }
 
 var (
@@ -41,18 +39,10 @@ func NewFile(
 	info *manager.FileInfo,
 	rl *logger.RateLimitedLogger,
 ) *File {
-	createdAt := info.ModTime()
-	if createdAt.IsZero() {
-		// Choose the fallback once when the node is created. Recomputing it in
-		// Getattr would change ctime and mtime whenever the attr cache expires.
-		createdAt = time.Now()
-	}
-
 	file := &File{
-		config:    config,
-		logger:    rl.Rate(fmt.Sprintf("%s/%s", info.Parent(), info.Name())),
-		vfs:       vfsManager,
-		createdAt: createdAt,
+		config: config,
+		rl:     rl,
+		vfs:    vfsManager,
 	}
 	file.info.Store(info)
 	return file
@@ -66,7 +56,7 @@ func (f *File) modTime(info *manager.FileInfo) time.Time {
 	if modTime := info.ModTime(); !modTime.IsZero() {
 		return modTime
 	}
-	return f.createdAt
+	return time.Unix(0, 0)
 }
 
 func (f *File) infoForHandle(fh fs.FileHandle) *manager.FileInfo {
@@ -106,13 +96,14 @@ func (f *File) Open(_ context.Context, _ uint32) (fs.FileHandle, uint32, syscall
 		return nil, 0, syscall.EIO
 	}
 	content := info.Content()
+	log := f.rl.Rate(info.Parent() + "/" + info.Name())
 
 	var reader vfs.File
 	if info.IsRemote() && len(content) == 0 {
 		var err error
 		reader, err = f.vfs.GetFile(info)
 		if err != nil {
-			f.logger.Error().Err(err).Str("file", info.Name()).Msg("Failed to get reader at open")
+			log.Error().Err(err).Str("file", info.Name()).Msg("Failed to get reader at open")
 			return nil, 0, syscall.EIO
 		}
 	}
@@ -122,7 +113,7 @@ func (f *File) Open(_ context.Context, _ uint32) (fs.FileHandle, uint32, syscall
 		info:       info,
 		content:    content,
 		streamFile: reader,
-		logger:     f.logger,
+		logger:     log,
 	}
 	return fh, 0, 0
 }

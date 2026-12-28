@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"syscall"
 	"time"
@@ -22,7 +23,10 @@ import (
 )
 
 // pprofReadHeaderTimeout bounds slow clients on the opt-in pprof listener.
-const pprofReadHeaderTimeout = 10 * time.Second
+const (
+	pprofReadHeaderTimeout = 10 * time.Second
+	pprofMutexProfileRate  = 100
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -75,6 +79,8 @@ func run() error {
 
 	// Start pprof server if enabled
 	if pprofAddr != "" && enablePprof {
+		runtime.SetMutexProfileFraction(pprofMutexProfileRate)
+		runtime.SetBlockProfileRate(int(time.Millisecond))
 		if err := proc.Go("pprof", func(ctx context.Context) error {
 			if err := servePprof(ctx, proc, pprofAddr); err != nil {
 				log.Printf("pprof server error: %v", err)
