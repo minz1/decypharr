@@ -75,6 +75,7 @@ const legacyNoEditSave = {
   ],
   min_file_size: "",
   max_file_size: "",
+  max_download_speed: "",
   remove_stalled_after: "10m",
   nzb_user_agent: "",
   download_folder: "/downloads",
@@ -225,7 +226,6 @@ const legacyNoEditSave = {
   share_cache: { enabled: false, dir: "", max_size: "", max_age: "", chunk_size: "", read_ahead: "" },
   usenet: {
     providers: [],
-    max_connections: 15,
     processing_max_connections: 15,
     read_ahead: "16MB",
     body_pipeline_depth: 2,

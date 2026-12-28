@@ -7,6 +7,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -73,6 +74,7 @@ type StreamingReader struct {
 type ReadCursor interface {
 	ReadAtContext(ctx context.Context, p []byte, off int64) (int, error)
 	Prefetch(ctx context.Context, off, length int64)
+	FollowReadAhead(r *ReadAhead)
 	Close()
 }
 
@@ -95,6 +97,9 @@ type Cursor struct {
 	// prefetch (-1 = none), so the per-read hint pass only covers the
 	// window delta. Reset on seek.
 	queuedThrough atomic.Int64
+
+	runStart  atomic.Int64
+	readAhead atomic.Pointer[ReadAhead]
 
 	closed atomic.Bool
 }
@@ -223,6 +228,7 @@ func (sr *StreamingReader) registerCursorLocked() *Cursor {
 	c.lastEndSeg.Store(-1)
 	c.consumed.Store(-1)
 	c.queuedThrough.Store(-1)
+	c.runStart.Store(-1)
 	sr.cursors[c] = struct{}{}
 	return c
 }
@@ -232,7 +238,19 @@ func (c *Cursor) ReadAtContext(ctx context.Context, p []byte, off int64) (int, e
 }
 
 func (c *Cursor) Prefetch(ctx context.Context, off, length int64) {
-	c.sr.Prefetch(ctx, off, length)
+	c.sr.Prefetch(ctx, off, min(length, c.sr.firstWindow(c, off)))
+}
+
+func (c *Cursor) FollowReadAhead(r *ReadAhead) {
+	c.readAhead.Store(r)
+	c.sr.cache.playback.Store(r)
+}
+
+func (c *Cursor) readAheadEnd() int64 {
+	if r := c.readAhead.Load(); r != nil {
+		return r.End()
+	}
+	return 0
 }
 
 // ReleaseCachedRange acknowledges that a persistent downstream cache owns an
@@ -250,8 +268,29 @@ func (c *Cursor) Close() {
 	sr := c.sr
 	sr.cursorMu.Lock()
 	delete(sr.cursors, c)
+	remaining := len(sr.cursors)
+	if sr.defaultCursor != nil {
+		remaining--
+	}
 	sr.cursorMu.Unlock()
+	if r := c.readAhead.Load(); r != nil {
+		sr.cache.playback.CompareAndSwap(r, nil)
+	}
+	if remaining <= 0 {
+		sr.fetcher.StopPrefetch()
+	} else {
+		sr.fetcher.CancelPendingPrefetch()
+	}
+	sr.forgetQueuedHints()
 	sr.publishConsumedFloor()
+}
+
+func (sr *StreamingReader) forgetQueuedHints() {
+	sr.cursorMu.Lock()
+	defer sr.cursorMu.Unlock()
+	for c := range sr.cursors {
+		c.queuedThrough.Store(-1)
+	}
 }
 
 // markConsumed records delivery through c and republishes the floor.
@@ -279,6 +318,42 @@ func (sr *StreamingReader) publishConsumedFloor() {
 	if floor >= 0 {
 		sr.cache.SetConsumedFloor(floor)
 	}
+}
+
+const (
+	minReadAheadSegments = 16
+	readAheadRampFactor  = 4
+	readAheadTime        = 60 * time.Second
+)
+
+func (sr *StreamingReader) firstWindow(c *Cursor, off int64) int64 {
+	if sr.config.PrefetchAhead <= 0 {
+		return 0
+	}
+	if end := c.readAheadEnd(); end > 0 {
+		return max(end-off, 0)
+	}
+	first, _ := sr.cache.SegmentsForRange(off, 1)
+	return sr.cache.SegmentOffset(min(first+minReadAheadSegments, sr.segCount)) - off
+}
+
+func (sr *StreamingReader) prefetchEnd(cur *Cursor, endSeg int) int {
+	last := sr.segCount - 1
+	if sr.config.PrefetchAhead <= 0 {
+		return endSeg
+	}
+	limit := sr.cache.MaxPrefetchSegments()
+	if end := cur.readAheadEnd(); end > 0 {
+		_, target := sr.cache.SegmentsForRange(end-1, 1)
+		return min(target, endSeg+limit, last)
+	}
+	run := endSeg - int(cur.runStart.Load()) + 1
+	ahead := min(sr.config.PrefetchAhead, limit, max(readAheadRampFactor*run, minReadAheadSegments))
+	if rate := sr.cache.consumeRate.Load(); rate > 0 && sr.cache.segBytesHint > 0 {
+		timed := int(rate * int64(readAheadTime/time.Second) / sr.cache.segBytesHint)
+		ahead = min(ahead, max(timed, minReadAheadSegments))
+	}
+	return min(endSeg+ahead, last)
 }
 
 // seekAbandonedWindow reports whether a read landing on [startSeg, endSeg]
@@ -359,9 +434,12 @@ func (sr *StreamingReader) readAtPlain(ctx context.Context, cur *Cursor, p []byt
 	// workers would otherwise keep downloading data the consumer jumped away
 	// from while this read waits for connection slots.
 	prevEnd := cur.lastEndSeg.Swap(int64(endSeg))
+	if prevEnd < 0 || int64(startSeg) > prevEnd+1 || int64(endSeg) < prevEnd {
+		cur.runStart.Store(int64(startSeg))
+	}
 	if seekAbandonedWindow(prevEnd, startSeg, endSeg, sr.config.PrefetchAhead) {
 		sr.fetcher.CancelPendingPrefetch()
-		cur.queuedThrough.Store(-1)
+		sr.forgetQueuedHints()
 	}
 	if prevEnd < 0 && startSeg == 0 && endSeg < sr.segCount-1 {
 		sr.fetcher.QueueProbeRange(max(sr.segCount-tailProbeSegments, 0), sr.segCount-1)
@@ -370,12 +448,8 @@ func (sr *StreamingReader) readAtPlain(ctx context.Context, cur *Cursor, p []byt
 	waitRequired := sr.fetcher.PrepareSegments(ctx, startSeg, endSeg)
 
 	// Queue read-ahead hints for the part of the window this cursor hasn't
-	// already hinted (non-blocking). The depth is clamped to what the cache
-	// can actually hold: reading further ahead than the RAM budget allows
-	// only downloads segments that get dropped before the player reaches
-	// them.
-	ahead := min(sr.config.PrefetchAhead, sr.cache.MaxPrefetchSegments())
-	prefetchEnd := min(endSeg+ahead, sr.segCount-1)
+	// already hinted (non-blocking).
+	prefetchEnd := sr.prefetchEnd(cur, endSeg)
 	if prefetchEnd > endSeg {
 		qStart := max(endSeg+1, int(cur.queuedThrough.Load())+1)
 		if qStart <= prefetchEnd {
@@ -419,15 +493,15 @@ const tailProbeSegments = 2
 const segmentReadyAttempts = 4
 
 // ensureSegmentReady blocks until segIdx is readable, re-fetching it if it
-// was evicted out from under this read.
+// was evicted out from under this read or its read-ahead fetch failed.
 func (sr *StreamingReader) ensureSegmentReady(ctx context.Context, segIdx int) error {
 	for attempt := 0; ; attempt++ {
 		err := sr.cache.WaitForSegment(ctx, segIdx)
-		if !errors.Is(err, ErrSegmentEvicted) {
+		if ctx.Err() != nil || !retryable(err, 0) {
 			return err
 		}
 		if attempt >= segmentReadyAttempts {
-			return fmt.Errorf("segment %d evicted %d times before it could be read", segIdx, attempt)
+			return fmt.Errorf("segment %d not readable after %d fetches: %w", segIdx, attempt, err)
 		}
 		if fetchErr := sr.fetcher.Fetch(ctx, segIdx); fetchErr != nil {
 			return fetchErr
@@ -641,7 +715,7 @@ func (sr *StreamingReader) Prefetch(ctx context.Context, off, length int64) {
 	if ctx != nil && ctx.Err() != nil {
 		return
 	}
-	if off >= sr.totalSize {
+	if off >= sr.totalSize || length <= 0 {
 		return
 	}
 

@@ -114,9 +114,6 @@ type Config struct {
 	// required: readers own no workers.
 	Scheduler *FetchScheduler
 
-	// MaxConnections is advisory: the shared Scheduler fixes the fetch width.
-	MaxConnections int
-
 	// PrefetchAhead is the number of segments to prefetch ahead of reads (default: 8).
 	PrefetchAhead int
 
@@ -124,29 +121,23 @@ type Config struct {
 	// connection. One disables pipelining (default: 2, maximum: 4).
 	BodyPipelineDepth int
 
-	// DownloadTimeout is the timeout for a single segment download (default: 60s).
-	DownloadTimeout time.Duration
-
 	// MaxRetries is the maximum retry attempts for failed downloads (default: 3).
 	MaxRetries int
 
 	// RetryDelay is the delay between retry attempts (default: 1s).
 	RetryDelay time.Duration
+
+	FailOnMissing bool
 }
 
 // Standalone reader defaults.
-const (
-	defaultMaxConnections = 8
-	defaultPrefetchAhead  = 8
-)
+const defaultPrefetchAhead = 8
 
 // DefaultConfig returns a ReaderConfig with sensible defaults.
 func DefaultConfig() Config {
 	return Config{
-		MaxConnections:    defaultMaxConnections,
 		PrefetchAhead:     defaultPrefetchAhead,
 		BodyPipelineDepth: appconfig.DefaultBodyPipelineDepth,
-		DownloadTimeout:   defaultDownloadTimeout,
 		MaxRetries:        defaultMaxAttempts,
 		RetryDelay:        time.Second,
 		Retention:         RetentionWindow,
@@ -162,8 +153,8 @@ func DefaultConfig() Config {
 func PrefetchAheadSegments(readAheadBytes int64, segments []SegmentMeta) int {
 	const (
 		fallbackSegBytes = 750 * 1024 // typical usenet segment
-		minAhead         = 16
-		maxAhead         = 256 // matches the prefetch channel depth
+		minAhead         = 32
+		maxAhead         = 256
 	)
 	if readAheadBytes <= 0 {
 		return 0
@@ -200,10 +191,9 @@ func WithFetchScheduler(scheduler *FetchScheduler) Option {
 	}
 }
 
-// WithMaxConnections records the provider connection count (advisory).
-func WithMaxConnections(n int) Option {
+func WithFailOnMissing() Option {
 	return func(c *Config) {
-		c.MaxConnections = n
+		c.FailOnMissing = true
 	}
 }
 
@@ -255,6 +245,7 @@ type Stats struct {
 	DownloadBytes   atomic.Int64
 	DownloadRetries atomic.Int64
 	DownloadErrors  atomic.Int64
+	FilledHoles     atomic.Int64
 
 	// Prefetch
 	PrefetchHits      atomic.Int64
@@ -277,6 +268,7 @@ func (s *Stats) Snapshot() map[string]int64 {
 		"download_bytes":     s.DownloadBytes.Load(),
 		"download_retries":   s.DownloadRetries.Load(),
 		"download_errors":    s.DownloadErrors.Load(),
+		"filled_holes":       s.FilledHoles.Load(),
 		"prefetch_hits":      s.PrefetchHits.Load(),
 		"prefetch_misses":    s.PrefetchMisses.Load(),
 		"prefetch_cancelled": s.PrefetchCancelled.Load(),

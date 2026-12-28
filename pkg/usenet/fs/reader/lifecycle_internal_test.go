@@ -98,7 +98,7 @@ type lifecycleStack struct {
 	segments []SegmentMeta
 }
 
-func newLifecycleStack(t *testing.T, port int, budget int64, segments []SegmentMeta) *lifecycleStack {
+func newLifecycleStack(t *testing.T, port int, segments []SegmentMeta) *lifecycleStack {
 	t.Helper()
 	client, err := nntp.NewClient(newClientGroup(t), &config.Config{Usenet: config.Usenet{
 		Providers: []config.UsenetProvider{{Host: "127.0.0.1", Port: port, MaxConnections: 2}},
@@ -106,14 +106,14 @@ func newLifecycleStack(t *testing.T, port int, budget int64, segments []SegmentM
 	if err != nil {
 		t.Fatal(err)
 	}
-	pools, g := newTestPools(t, budget)
+	pools, g := newTestPools(t, 64<<20)
 	sched, _, _ := newTestScheduler(t, newTestRoot(t), 2)
 	return &lifecycleStack{pools: pools, g: g, client: client, sched: sched, segments: segments}
 }
 
 func (s *lifecycleStack) open() (*StreamingReader, error) {
 	return NewStreamingReader(s.g.Context(), s.client, s.segments,
-		WithPools(s.pools), WithFetchScheduler(s.sched), WithPrefetchAhead(0), WithMaxConnections(2))
+		WithPools(s.pools), WithFetchScheduler(s.sched), WithPrefetchAhead(0))
 }
 
 // stopAndCheckEmpty stops the stack's group and requires no task left.
@@ -128,7 +128,7 @@ func (s *lifecycleStack) stopAndCheckEmpty(t *testing.T) {
 func TestPoolsStopWithInflightFetch(t *testing.T) {
 	t.Parallel()
 	srv := startStallingBodyServer(t)
-	st := newLifecycleStack(t, srv.port, 64<<20, mkSegs(2, 1000))
+	st := newLifecycleStack(t, srv.port, mkSegs(2, 1000))
 	sr, err := st.open()
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +159,7 @@ func TestPoolsStopWithInflightFetch(t *testing.T) {
 func TestNewStreamingReaderAfterPoolsStopped(t *testing.T) {
 	t.Parallel()
 	srv := startStallingBodyServer(t)
-	st := newLifecycleStack(t, srv.port, 64<<20, mkSegs(2, 1000))
+	st := newLifecycleStack(t, srv.port, mkSegs(2, 1000))
 	st.stopAndCheckEmpty(t)
 
 	if sr, err := st.open(); !errors.Is(err, task.ErrStopped) || sr != nil {
@@ -176,7 +176,7 @@ func TestNewStreamingReaderAfterPoolsStopped(t *testing.T) {
 func TestReadAfterCloseIsClosedPipe(t *testing.T) {
 	t.Parallel()
 	srv := startStallingBodyServer(t)
-	st := newLifecycleStack(t, srv.port, 64<<20, mkSegs(2, 1000))
+	st := newLifecycleStack(t, srv.port, mkSegs(2, 1000))
 	sr, err := st.open()
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +202,7 @@ func TestReopenAfterAsyncCloseAdmits(t *testing.T) {
 	sched, _, _ := newTestScheduler(t, newTestRoot(t), 2)
 	open := func() (*StreamingReader, error) {
 		return NewStreamingReader(g.Context(), client, all[0],
-			WithPools(pools), WithFetchScheduler(sched), WithPrefetchAhead(0), WithMaxConnections(2))
+			WithPools(pools), WithFetchScheduler(sched), WithPrefetchAhead(0))
 	}
 	buf := make([]byte, 64)
 

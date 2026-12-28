@@ -223,7 +223,7 @@ func (c *Client) executeState(
 			ev = lastEvent{kind: eventAcquireBreak, outcome: classifyAttempt(err)}
 			break
 		}
-		outcome, cmd, err := c.runAttempt(conn, provider, fn)
+		outcome, cmd, err := c.runAttempt(ctx, workload, conn, provider, fn)
 		if err == nil {
 			return Found(), st, nil
 		}
@@ -253,12 +253,18 @@ func (c *Client) executeState(
 
 // runAttempt runs fn on conn, then pools or discards conn by outcome.
 func (c *Client) runAttempt(
+	ctx context.Context,
+	workload Workload,
 	conn *Connection,
 	provider config.UsenetProvider,
 	fn func(conn *Connection) error,
 ) (attemptOutcome, commandResult, error) {
 	conn.commandResult = commandResult{}
+	if workload != WorkloadStreamDemand {
+		conn.paceCtx = ctx
+	}
 	err := c.safeExecute(conn, fn)
+	conn.paceCtx = nil
 	cmd := conn.commandResult
 	outcome := classifyAttempt(err)
 	if outcome == attemptTransient || outcome == attemptDiscard {

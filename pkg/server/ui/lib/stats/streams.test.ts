@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ShapeError } from "#ui/lib/common/json";
-import { clientLabel, parseStreams, streamBadges, streamView } from "#ui/lib/stats/streams";
+import { clientLabel, parseStreams, speedView, streamBadges, streamView } from "#ui/lib/stats/streams";
 
 const NOW_MS = 1_800_000_000_000;
 
@@ -45,6 +45,17 @@ describe("the stream count badges", () => {
   });
 });
 
+describe("the total download speed", () => {
+  it("shows the speed and the cap", () => {
+    const { speed, maxSpeed } = parseStreams({ count: 0, speed: 1_572_864, max_speed: 10_485_760, streams: [] });
+    expect(speedView(speed, maxSpeed)).toStrictEqual({ speed: "1.5 MB/s", cap: "Cap: 10 MB/s" });
+  });
+
+  it("says when there is no cap", () => {
+    expect(speedView(0, 0)).toStrictEqual({ speed: "0 B/s", cap: "No speed cap" });
+  });
+});
+
 describe("a stream row", () => {
   it("shows the source, debrid, client, names, size and duration", () => {
     expect(firstView()).toStrictEqual({
@@ -83,8 +94,9 @@ describe("a stream's client label", () => {
 
 describe("the streams section", () => {
   it("reads a missing section or stream list as no streams", () => {
-    expect(parseStreams()).toStrictEqual({ count: 0, streams: [] });
-    expect(parseStreams({ count: 0, streams: parsedValue("null") })).toStrictEqual({ count: 0, streams: [] });
+    const none = { count: 0, speed: 0, maxSpeed: 0, streams: [] };
+    expect(parseStreams()).toStrictEqual(none);
+    expect(parseStreams({ count: 0, streams: parsedValue("null") })).toStrictEqual(none);
   });
 
   it("rejects a malformed stream", () => {

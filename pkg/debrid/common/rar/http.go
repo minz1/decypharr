@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sirrobot01/decypharr/internal/bandwidth"
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/retry"
 	"github.com/sirrobot01/decypharr/internal/utils"
@@ -118,15 +119,16 @@ func (f *HTTPFile) readRange(ctx context.Context, p []byte, off int64) (int, err
 		return 0, fmt.Errorf("%w: %w", ErrNetworkError, err)
 	}
 	defer resp.Body.Close()
+	body := bandwidth.FromContext(ctx).Body(ctx, resp.Body)
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
-		return io.ReadFull(resp.Body, p)
+		return io.ReadFull(body, p)
 	case http.StatusOK:
 		// Skip the prefix when the server ignores the Range header.
-		if _, copyErr := io.CopyN(io.Discard, resp.Body, off); copyErr != nil {
+		if _, copyErr := io.CopyN(io.Discard, body, off); copyErr != nil {
 			return 0, copyErr
 		}
-		return io.ReadFull(resp.Body, p)
+		return io.ReadFull(body, p)
 	case http.StatusRequestedRangeNotSatisfiable:
 		return 0, io.EOF
 	default:

@@ -161,7 +161,6 @@ func newSilentUsenet(t *testing.T, srv *silentServer) *Usenet {
 		nzbStorage:               metaStore,
 		config:                   config.NewStore(&config.Config{}),
 		logger:                   zerolog.Nop(),
-		maxConnections:           2,
 		processingMaxConnections: 2,
 		prefetchSize:             1 << 20,
 	}

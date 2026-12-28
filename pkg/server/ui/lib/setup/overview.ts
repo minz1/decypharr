@@ -50,7 +50,6 @@ const usenetOverview = (usenet: UsenetStep): OverviewSection => {
     ["Server:", `${shown(usenet.host)}:${shown(usenet.port)}`],
     ["Username:", shown(usenet.username)],
     ["Max Connections:", shown(usenet.max_connections)],
-    ["Connections Per Stream:", shown(usenet.reader_connections)],
     ["Use SSL:", usenet.ssl === true ? "Yes" : "No"],
   ];
 };

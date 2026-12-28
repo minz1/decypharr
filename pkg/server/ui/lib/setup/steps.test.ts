@@ -17,7 +17,6 @@ const usenet = {
   username: " user ",
   password: " pass ",
   maxConnections: "",
-  readerConnections: "",
   ssl: true,
 };
 
@@ -60,7 +59,7 @@ describe("the debrid step", () => {
 });
 
 describe("the usenet step", () => {
-  it("trims every field and defaults the connection counts", () => {
+  it("trims every field and defaults the connection count", () => {
     expect(readUsenetStep(usenet)).toStrictEqual({
       step: {
         host: "news.example.com",
@@ -68,16 +67,15 @@ describe("the usenet step", () => {
         username: "user",
         password: "pass",
         max_connections: 30,
-        reader_connections: 15,
         ssl: true,
         skip_usenet: false,
       },
     });
   });
 
-  it("keeps given connection counts", () => {
-    expect(readUsenetStep({ ...usenet, maxConnections: "100", readerConnections: "50" })).toMatchObject({
-      step: { max_connections: 100, reader_connections: 50 },
+  it("keeps a given connection count", () => {
+    expect(readUsenetStep({ ...usenet, maxConnections: "100" })).toMatchObject({
+      step: { max_connections: 100 },
     });
   });
 
@@ -99,8 +97,6 @@ describe("a rejected usenet step", () => {
     [{ port: "abc" }, "Please enter a valid port number (1-65535)"],
     [{ maxConnections: "0" }, "Max connections must be between 1 and 100"],
     [{ maxConnections: "101" }, "Max connections must be between 1 and 100"],
-    [{ readerConnections: "0" }, "Connections per stream must be between 1 and 50"],
-    [{ readerConnections: "51" }, "Connections per stream must be between 1 and 50"],
   ])("rejects %o with %s", (change, error) => {
     expect(readUsenetStep({ ...usenet, ...change })).toStrictEqual({ error });
   });

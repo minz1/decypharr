@@ -1,4 +1,4 @@
-import { formatBytes } from "#ui/lib/common/format";
+import { formatBytes, formatSpeed } from "#ui/lib/common/format";
 import { asRecord, num, numOrZero, str, strOrEmpty } from "#ui/lib/common/json";
 import { cloneElement, emptyMessage, field, setFields } from "#ui/lib/stats/dom";
 import type { StreamsElements } from "#ui/lib/stats/elements";
@@ -17,6 +17,8 @@ interface Stream {
 
 interface StreamStats {
   count: number;
+  speed: number;
+  maxSpeed: number;
   streams: Stream[];
 }
 
@@ -50,10 +52,12 @@ const parseStream = (value: unknown): Stream => {
 
 const parseStreams = (record?: Record<string, unknown>): StreamStats => {
   if (!record) {
-    return { count: 0, streams: [] };
+    return { count: 0, speed: 0, maxSpeed: 0, streams: [] };
   }
   return {
     count: numOrZero(record, "count"),
+    speed: numOrZero(record, "speed"),
+    maxSpeed: numOrZero(record, "max_speed"),
     streams: listOrEmpty(record, "streams").map((item) => parseStream(item)),
   };
 };
@@ -62,6 +66,11 @@ const streamBadges = (total: number): { count: string; cardClass: string; tabCla
   const tone = total > 0 ? "badge-success" : "badge-ghost";
   return { count: String(total), cardClass: `badge ${tone}`, tabClass: `badge badge-sm ${tone} ml-2` };
 };
+
+const speedView = (speed: number, maxSpeed: number): { speed: string; cap: string } => ({
+  speed: formatSpeed(speed),
+  cap: maxSpeed > 0 ? `Cap: ${formatSpeed(maxSpeed)}` : "No speed cap",
+});
 
 const clientLabel = (client: string): string => {
   if (client.length <= CLIENT_MAX_LENGTH) {
@@ -121,6 +130,9 @@ const renderBadges = (elements: StreamsElements, total: number): void => {
 
 const renderStreams = (elements: StreamsElements, stats: StreamStats, nowMs: number): void => {
   renderBadges(elements, stats.count);
+  const view = speedView(stats.speed, stats.maxSpeed);
+  elements.speed.textContent = view.speed;
+  elements.cap.textContent = view.cap;
   if (stats.count === 0 || stats.streams.length === 0) {
     elements.content.replaceChildren(emptyMessage("No active streams"));
     return;
@@ -130,4 +142,4 @@ const renderStreams = (elements: StreamsElements, stats: StreamStats, nowMs: num
   elements.content.replaceChildren(list);
 };
 
-export { clientLabel, parseStreams, renderStreams, streamBadges, streamView };
+export { clientLabel, parseStreams, renderStreams, speedView, streamBadges, streamView };

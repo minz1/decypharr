@@ -46,7 +46,6 @@ describe("the overview of configured steps", () => {
       username: "user",
       password: "pass",
       max_connections: 30,
-      reader_connections: 15,
       ssl: false,
       skip_usenet: false,
     };
@@ -59,7 +58,6 @@ describe("the overview of configured steps", () => {
         ["Server:", "news:563"],
         ["Username:", "user"],
         ["Max Connections:", "30"],
-        ["Connections Per Stream:", "15"],
         ["Use SSL:", "No"],
       ],
       download: "/downloads",

@@ -25,6 +25,8 @@ const findElements = (): StatsElements => ({
   streams: {
     count: byId("streams-count", HTMLElement),
     tabCount: byId("streams-tab-count", HTMLElement),
+    speed: byId("streams-speed", HTMLElement),
+    cap: byId("streams-cap", HTMLElement),
     content: byId("streams-content", HTMLElement),
   },
   debrids: byId("debrid-content", HTMLElement),

@@ -23,7 +23,6 @@ const INPUTS = [
   "usenet-username",
   "usenet-password",
   "usenet-max-connections",
-  "usenet-max-connections-per-reader",
   "usenet-ssl",
   "download-folder",
   "mount-type-dfs",
@@ -148,7 +147,6 @@ const fillUsenet = (view: SetupView, usenet: NonNullable<SetupConfig["usenet"]>)
   view.input("usenet-username").value = usenet.username;
   view.input("usenet-password").value = usenet.password;
   view.input("usenet-max-connections").value = usenet.maxConnections;
-  view.input("usenet-max-connections-per-reader").value = usenet.readerConnections;
   view.input("usenet-ssl").checked = usenet.ssl;
 };
 

@@ -6,7 +6,6 @@ interface SavedUsenet {
   username: string;
   password: string;
   maxConnections: string;
-  readerConnections: string;
   ssl: boolean;
 }
 
@@ -56,7 +55,6 @@ const readUsenet = (config: Fields): SavedUsenet | undefined => {
     username: text(server, "username"),
     password: text(server, "password"),
     maxConnections: count(server, "max_connections"),
-    readerConnections: count(server, "reader_connections"),
     ssl: optBool(server, "ssl") ?? false,
   };
 };

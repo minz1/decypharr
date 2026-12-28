@@ -37,12 +37,12 @@ type readerSettings struct {
 	pools             *reader.Pools
 	ctx               context.Context
 	client            *nntp.Client // Connection client for all readers
-	maxConcurrent     int          // Scheduler width for standalone readers
 	prefetchSize      int64        // Prefetch size in bytes
 	bodyPipelineDepth int
 	diskPath          string
 	retention         reader.Retention
 	scheduler         *reader.FetchScheduler
+	failOnMissing     bool
 	logger            zerolog.Logger
 }
 
@@ -56,13 +56,15 @@ func (s *readerSettings) newReader(vol *types.Volume) (*reader.StreamingReader, 
 		return nil, fmt.Errorf("no segments in volume %s", vol.Name)
 	}
 	options := []reader.Option{
-		reader.WithMaxConnections(s.maxConcurrent),
 		reader.WithPrefetchAhead(reader.PrefetchAheadSegments(s.prefetchSize, segments)),
 		reader.WithBodyPipelineDepth(s.bodyPipelineDepth),
 		reader.WithDiskPath(s.diskPath),
 		reader.WithRetention(s.retention),
 		reader.WithFetchScheduler(s.scheduler),
 		reader.WithPools(s.pools),
+	}
+	if s.failOnMissing {
+		options = append(options, reader.WithFailOnMissing())
 	}
 	if encryption := reader.EncryptionFromVolume(vol); encryption.Enabled {
 		return reader.NewStreamingReaderWithEncryption(s.ctx, s.client, segments, encryption, options...)
@@ -88,6 +90,8 @@ func WithFetchScheduler(scheduler *reader.FetchScheduler) Option {
 	return func(f *FS) { f.scheduler = scheduler }
 }
 
+func WithFailOnMissing() Option { return func(f *FS) { f.failOnMissing = true } }
+
 // WithPools shares the service cache budgets with this filesystem.
 func WithPools(pools *reader.Pools) Option { return func(f *FS) { f.pools = pools } }
 
@@ -106,7 +110,6 @@ func WithDiskPath(path string) Option { return func(f *FS) { f.diskPath = path }
 func NewFS(
 	ctx context.Context,
 	client *nntp.Client,
-	maxConcurrent int,
 	prefetchSize int64,
 	volumes []*types.Volume,
 	logger zerolog.Logger,
@@ -115,7 +118,6 @@ func NewFS(
 	f := &FS{
 		ctx:               ctx,
 		client:            client,
-		maxConcurrent:     maxConcurrent,
 		prefetchSize:      prefetchSize,
 		bodyPipelineDepth: config.DefaultBodyPipelineDepth,
 		retention:         reader.RetentionWindow,

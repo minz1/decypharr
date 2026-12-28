@@ -108,7 +108,6 @@ func newBenchReader(b *testing.B, stack benchStack, memory bool, diskPath string
 	sr, err := NewStreamingReader(context.Background(), stack.client, stack.segs,
 		WithPools(stack.pools), WithFetchScheduler(stack.scheduler),
 		WithDiskPath(diskPath),
-		WithMaxConnections(8),
 		WithPrefetchAhead(8),
 		WithRetention(retention),
 	)
@@ -201,7 +200,6 @@ func BenchmarkConfiguredBodyPipelineDepth(b *testing.B) {
 				sr, err := NewStreamingReader(b.Context(), stack.client, stack.segs,
 					WithPools(stack.pools), WithFetchScheduler(stack.scheduler),
 					WithDiskPath(b.TempDir()),
-					WithMaxConnections(8),
 					WithPrefetchAhead(prefetchAhead),
 					WithBodyPipelineDepth(depth),
 					WithRetention(RetentionWindow),

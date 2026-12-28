@@ -87,7 +87,6 @@ func TestDownloadDecryptsEncryptedFiles(t *testing.T) {
 		nntp:                     client,
 		nzbStorage:               metaStore,
 		logger:                   zerolog.Nop(),
-		maxConnections:           4,
 		processingMaxConnections: 4,
 		prefetchSize:             1 << 20,
 	}

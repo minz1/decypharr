@@ -17,8 +17,10 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sirrobot01/decypharr/internal/bandwidth"
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/logger"
+	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/state"
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/utils"
@@ -75,6 +77,7 @@ type Manager struct {
 	arrIndexer   *reacquire.Indexer
 	logger       zerolog.Logger
 	streamClient *http.Client
+	bandwidth    *bandwidth.Limiter
 
 	// group is the manager's task group, handed in by its owner. Every child
 	// below is made from it in dependency order, so stopping the group stops
@@ -262,9 +265,10 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...Optio
 		ReadBufferSize:         streamReadBufferSize,
 	}
 
+	limiter := bandwidth.New(cfg.GetMaxDownloadSpeed())
 	streamClient := &http.Client{
 		Timeout:   0,
-		Transport: transport,
+		Transport: limiter.Transport(transport),
 	}
 
 	usenetTimeout, err := utils.ParseDuration(cfg.Usenet.ProcessingTimeout)
@@ -291,6 +295,7 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...Optio
 		arr:                    arr.New(store, tlsConfig, logs.New("arr"), arr.WithLifetime(g.Context())),
 		ready:                  make(chan struct{}),
 		streamClient:           streamClient,
+		bandwidth:              limiter,
 		usenetTimeout:          usenetTimeout,
 		parseRequeueDelay:      defaultParseRequeueDelay,
 		badRecheckDelay:        defaultBadRecheckDelay,
@@ -309,6 +314,10 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...Optio
 		return nil, err
 	}
 	return instance, nil
+}
+
+func (m *Manager) Bandwidth() *bandwidth.Limiter {
+	return m.bandwidth
 }
 
 // folderNaming is the live folder naming scheme.
@@ -481,7 +490,7 @@ func (m *Manager) initArrServices() {
 }
 
 func (m *Manager) initUsenet() {
-	usenetClient, err := usenet.New(m.usenetSvc.group, m.store, m.logs)
+	usenetClient, err := usenet.New(m.usenetSvc.group, m.store, m.logs, nntp.WithBandwidth(m.bandwidth))
 	if err != nil {
 		m.logger.Warn().Msg("Usenet client not configured")
 		m.usenet = nil

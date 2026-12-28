@@ -18,6 +18,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/sirrobot01/decypharr/internal/bandwidth"
 	nntpyenc "github.com/sirrobot01/decypharr/internal/nntp/yenc"
 	"github.com/sirrobot01/decypharr/internal/task"
 )
@@ -80,6 +81,7 @@ const progressUpdateStride = 4
 func (b *bodyReader) Read(p []byte) (int, error) {
 	n, err := b.c.reader.Read(p)
 	if n > 0 {
+		b.c.payBandwidth(n)
 		b.reads++
 		if b.reads >= progressUpdateStride {
 			b.c.lastProgressNS.Store(b.c.clock.now())
@@ -87,6 +89,17 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 		}
 	}
 	return n, err
+}
+
+func (c *Connection) payBandwidth(n int) {
+	if c.paceCtx == nil || c.bandwidth.Limit() == 0 {
+		c.bandwidth.Take(n)
+		return
+	}
+	idle := c.idleNS.Swap(0)
+	_ = c.bandwidth.Wait(c.paceCtx, n)
+	c.lastProgressNS.Store(c.clock.now())
+	c.idleNS.Store(idle)
 }
 
 // nextBodyWithIdleDeadline uses the shared janitor to break a stalled decode.
@@ -283,6 +296,9 @@ type Connection struct {
 	clock   monoClock
 	bufs    *bodyBufPool
 	janitor *bodyJanitor
+
+	bandwidth *bandwidth.Limiter
+	paceCtx   context.Context
 
 	// writeTimeout bounds the next command write instead of the default
 	// HandshakeTimeout. ping sets it for the length of its DATE so a health

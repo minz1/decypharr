@@ -465,6 +465,7 @@ func (c *Config) applyManagerEnvVars(e env) {
 	e.envBool("ALWAYS_RM_TRACKER_URLS", &c.AlwaysRmTrackerUrls)
 	e.envString("MIN_FILE_SIZE", &c.MinFileSize)
 	e.envString("MAX_FILE_SIZE", &c.MaxFileSize)
+	e.envString("MAX_DOWNLOAD_SPEED", &c.MaxDownloadSpeed)
 	e.envString("REMOVE_STALLED_AFTER", &c.RemoveStalledAfter)
 	e.envBool("ENABLE_WEBDAV_AUTH", &c.EnableWebdavAuth)
 	e.envInt("RETRIES", &c.Retries)

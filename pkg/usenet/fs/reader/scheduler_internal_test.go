@@ -2,10 +2,10 @@ package reader
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -35,23 +35,29 @@ func newTestScheduler(t testing.TB, root *task.Group, workers int) (*FetchSchedu
 	return scheduler, schedGroup, owner
 }
 
+func zeroLead(int) time.Duration { return 0 }
+
+func parkWorker(t testing.TB, scheduler *FetchScheduler, owner *task.Group) func() {
+	t.Helper()
+	parked := make(chan struct{})
+	release := make(chan struct{})
+	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {
+		close(parked)
+		<-release
+	}}) {
+		t.Fatal("submit the parking closure")
+	}
+	<-parked
+	return sync.OnceFunc(func() { close(release) })
+}
+
 // newParkedScheduler returns a one-worker scheduler whose worker is parked in
 // a closure until the test ends, so submitted work stays queued and never
 // reaches the (absent) NNTP client.
 func newParkedScheduler(t testing.TB) *FetchScheduler {
 	t.Helper()
-	root := newTestRoot(t)
-	scheduler, _, owner := newTestScheduler(t, root, 1)
-	parked := make(chan struct{})
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	if !scheduler.submit(t.Context(), owner, priorityDemand, func() {
-		close(parked)
-		<-release
-	}, nil) {
-		t.Fatal("submit the parking closure")
-	}
-	<-parked
+	scheduler, _, owner := newTestScheduler(t, newTestRoot(t), 1)
+	t.Cleanup(parkWorker(t, scheduler, owner))
 	return scheduler
 }
 
@@ -66,31 +72,59 @@ func TestNewFetchSchedulerNeedsWorkers(t *testing.T) {
 func TestFetchSchedulerRunsDemandBeforeQueuedPrefetch(t *testing.T) {
 	t.Parallel()
 	scheduler, _, owner := newTestScheduler(t, newTestRoot(t), 1)
-
-	started := make(chan struct{})
-	release := make(chan struct{})
-	order := make(chan string, 3)
-	if !scheduler.submit(context.Background(), owner, priorityPrefetch, func() {
-		close(started)
-		<-release
-		order <- "active-prefetch"
-	}, nil) {
-		t.Fatal("submit active prefetch")
+	q := scheduler.newQueue(zeroLead)
+	release := parkWorker(t, scheduler, owner)
+	order := make(chan string, 2)
+	if !scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: func() { order <- "prefetch" }}) {
+		t.Fatal("submit prefetch")
 	}
-	<-started
-	if !scheduler.submit(context.Background(), owner, priorityPrefetch, func() { order <- "queued-prefetch" }, nil) {
-		t.Fatal("submit queued prefetch")
-	}
-	if !scheduler.submit(context.Background(), owner, priorityDemand, func() { order <- "demand" }, nil) {
+	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() { order <- "demand" }}) {
 		t.Fatal("submit demand")
 	}
-	close(release)
+	release()
+	if got := []string{<-order, <-order}; !slices.Equal(got, []string{"demand", "prefetch"}) {
+		t.Fatalf("execution order = %v, want [demand prefetch]", got)
+	}
+}
 
-	got := []string{<-order, <-order, <-order}
-	want := []string{"active-prefetch", "demand", "queued-prefetch"}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("execution order = %v, want %v", got, want)
+func TestFetchSchedulerServesTheReaderNearestAStallFirst(t *testing.T) {
+	t.Parallel()
+	scheduler, _, owner := newTestScheduler(t, newTestRoot(t), 1)
+	full := scheduler.newQueue(func(seg int) time.Duration { return time.Minute + time.Duration(seg) })
+	starving := scheduler.newQueue(func(seg int) time.Duration { return time.Second + time.Duration(seg) })
+	release := parkWorker(t, scheduler, owner)
+	order := make(chan string, 4)
+	for seg := range 2 {
+		scheduler.submitPrefetch(full, scheduledFetch{owner: owner, run: func() { order <- "full" }, seg: seg})
+	}
+	for seg := range 2 {
+		scheduler.submitPrefetch(starving, scheduledFetch{owner: owner, run: func() { order <- "starving" }, seg: seg})
+	}
+	release()
+	got := []string{<-order, <-order, <-order, <-order}
+	if want := []string{"starving", "starving", "full", "full"}; !slices.Equal(got, want) {
+		t.Fatalf("execution order = %v, want %v", got, want)
+	}
+}
+
+func TestFetchSchedulerAlternatesEqualLeads(t *testing.T) {
+	t.Parallel()
+	scheduler, _, owner := newTestScheduler(t, newTestRoot(t), 1)
+	a, b := scheduler.newQueue(zeroLead), scheduler.newQueue(zeroLead)
+	release := parkWorker(t, scheduler, owner)
+	order := make(chan string, 6)
+	for range 3 {
+		scheduler.submitPrefetch(a, scheduledFetch{owner: owner, run: func() { order <- "a" }})
+		scheduler.submitPrefetch(b, scheduledFetch{owner: owner, run: func() { order <- "b" }})
+	}
+	release()
+	got := make([]string, 6)
+	for i := range got {
+		got[i] = <-order
+	}
+	for i := 1; i < len(got); i++ {
+		if got[i] == got[i-1] {
+			t.Fatalf("execution order = %v, want the queues to alternate", got)
 		}
 	}
 }
@@ -106,7 +140,7 @@ func TestFetchSchedulerBoundsConcurrency(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 12 {
 		wg.Add(1)
-		if !scheduler.submit(context.Background(), owner, priorityDemand, func() {
+		if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {
 			n := active.Add(1)
 			for old := peak.Load(); n > old; old = peak.Load() {
 				if peak.CompareAndSwap(old, n) {
@@ -117,7 +151,7 @@ func TestFetchSchedulerBoundsConcurrency(t *testing.T) {
 			<-release
 			active.Add(-1)
 			wg.Done()
-		}, func() { wg.Done() }) {
+		}, drop: wg.Done}) {
 			t.Fatal("submit demand")
 		}
 	}
@@ -131,18 +165,85 @@ func TestFetchSchedulerBoundsConcurrency(t *testing.T) {
 	}
 }
 
+func TestFetchSchedulerKeepsOneWorkerForDemand(t *testing.T) {
+	t.Parallel()
+	scheduler, _, owner := newTestScheduler(t, newTestRoot(t), 2)
+	q := scheduler.newQueue(zeroLead)
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	defer close(release)
+	for range 2 {
+		scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: func() {
+			started <- struct{}{}
+			<-release
+		}})
+	}
+	<-started
+	ran := make(chan struct{})
+	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() { close(ran) }}) {
+		t.Fatal("submit demand")
+	}
+	<-ran
+	if len(started) != 0 {
+		t.Fatal("read-ahead took the worker kept for demand")
+	}
+}
+
+func TestFetchSchedulerKeepsAllQueuedPrefetch(t *testing.T) {
+	t.Parallel()
+	scheduler, _, owner := newTestScheduler(t, newTestRoot(t), 1)
+	q := scheduler.newQueue(zeroLead)
+	release := parkWorker(t, scheduler, owner)
+	var ran sync.WaitGroup
+	for seg := range 4096 {
+		ran.Add(1)
+		if !scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: ran.Done, seg: seg}) {
+			t.Fatalf("prefetch %d rejected", seg)
+		}
+	}
+	release()
+	ran.Wait()
+}
+
+func TestFetchSchedulerRemoveQueueDropsPending(t *testing.T) {
+	t.Parallel()
+	scheduler, _, owner := newTestScheduler(t, newTestRoot(t), 1)
+	q := scheduler.newQueue(zeroLead)
+	release := parkWorker(t, scheduler, owner)
+	defer release()
+	var dropped atomic.Int32
+	for range 3 {
+		scheduler.submitPrefetch(q, scheduledFetch{
+			owner: owner,
+			run:   func() { t.Error("a removed closure ran") },
+			drop:  func() { dropped.Add(1) },
+		})
+	}
+	scheduler.removeQueue(q)
+	if got := dropped.Load(); got != 3 {
+		t.Fatalf("dropped = %d, want 3", got)
+	}
+	if scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: func() {}}) {
+		t.Fatal("a removed queue accepted a closure")
+	}
+}
+
 func TestFetchSchedulerStopSettlesAcceptedTasks(t *testing.T) {
 	t.Parallel()
 	root := newTestRoot(t)
 	scheduler, _, owner := newTestScheduler(t, root, 2)
+	q := scheduler.newQueue(zeroLead)
 	var accepted, settled atomic.Int64
 	start := make(chan struct{})
 	var submitters sync.WaitGroup
-	for range 256 {
+	for i := range 256 {
 		submitters.Go(func() {
 			<-start
-			if scheduler.submit(context.Background(), owner, priorityPrefetch,
-				func() { settled.Add(1) }, func() { settled.Add(1) }) {
+			if submitEither(scheduler, q, i%2 == 0, scheduledFetch{
+				owner: owner,
+				run:   func() { settled.Add(1) },
+				drop:  func() { settled.Add(1) },
+			}) {
 				accepted.Add(1)
 			}
 		})
@@ -159,51 +260,11 @@ func TestFetchSchedulerStopSettlesAcceptedTasks(t *testing.T) {
 	}
 }
 
-// TestSchedulerStopWithBlockedDemandSubmit proves a demand submit blocked on a
-// full queue no longer wedges the stop: it leaves when the scheduler's group
-// is cancelled, and the whole tree stops within its budget.
-func TestSchedulerStopWithBlockedDemandSubmit(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		root := task.NewRoot(t.Context(), "test", zerolog.Nop())
-		scheduler, schedGroup, owner := newTestScheduler(t, root, 1)
-
-		started := make(chan struct{})
-		if !scheduler.submit(t.Context(), owner, priorityDemand, func() {
-			close(started)
-			<-schedGroup.Context().Done()
-		}, nil) {
-			t.Fatal("submit the blocking closure")
-		}
-		<-started
-		var dropped atomic.Int64
-		for range cap(scheduler.demand) {
-			if !scheduler.submit(t.Context(), owner, priorityDemand,
-				func() { t.Error("a queued closure ran") }, func() { dropped.Add(1) }) {
-				t.Fatal("fill the demand queue")
-			}
-		}
-		blocked := make(chan bool, 1)
-		go func() {
-			blocked <- scheduler.submit(t.Context(), owner, priorityDemand, func() {}, nil)
-		}()
-		synctest.Wait()
-
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		if err := root.Stop(ctx); err != nil {
-			t.Fatalf("Stop: %v", err)
-		}
-		if <-blocked {
-			t.Error("the blocked submit was accepted")
-		}
-		if got, want := dropped.Load(), int64(cap(scheduler.demand)); got != want {
-			t.Errorf("dropped = %d, want %d", got, want)
-		}
-		if snap := root.Snapshot(); len(snap) != 0 {
-			t.Errorf("tasks left: %v", snap)
-		}
-	})
+func submitEither(s *FetchScheduler, q *prefetchQueue, demand bool, f scheduledFetch) bool {
+	if demand {
+		return s.submitDemand(f)
+	}
+	return s.submitPrefetch(q, f)
 }
 
 // TestSchedulerRushedStopDropsQueued proves a stop whose budget is already
@@ -212,24 +273,24 @@ func TestSchedulerRushedStopDropsQueued(t *testing.T) {
 	t.Parallel()
 	root := task.NewRoot(t.Context(), "test", zerolog.Nop())
 	scheduler, schedGroup, owner := newTestScheduler(t, root, 1)
+	q := scheduler.newQueue(zeroLead)
 
 	started := make(chan struct{})
-	if !scheduler.submit(t.Context(), owner, priorityDemand, func() {
+	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {
 		close(started)
 		<-schedGroup.Context().Done()
-	}, nil) {
+	}}) {
 		t.Fatal("submit the blocking closure")
 	}
 	<-started
 	const queued = 10
 	var dropped, ran atomic.Int64
 	for i := range queued {
-		priority := priorityPrefetch
-		if i%2 == 0 {
-			priority = priorityDemand
-		}
-		if !scheduler.submit(t.Context(), owner, priority,
-			func() { ran.Add(1) }, func() { dropped.Add(1) }) {
+		if !submitEither(scheduler, q, i%2 == 0, scheduledFetch{
+			owner: owner,
+			run:   func() { ran.Add(1) },
+			drop:  func() { dropped.Add(1) },
+		}) {
 			t.Fatal("queue a closure")
 		}
 	}
@@ -259,15 +320,18 @@ func TestCloseWhileSubmittingRace(t *testing.T) {
 	t.Parallel()
 	root := task.NewRoot(t.Context(), "test", zerolog.Nop())
 	scheduler, schedGroup, owner := newTestScheduler(t, root, 2)
+	q := scheduler.newQueue(zeroLead)
 
 	var accepted, settled atomic.Int64
 	var submitters sync.WaitGroup
 	for i := range 8 {
 		submitters.Go(func() {
-			priority := fetchPriority(i % 3)
 			for schedGroup.Context().Err() == nil {
-				if scheduler.submit(context.Background(), owner, priority,
-					func() { settled.Add(1) }, func() { settled.Add(1) }) {
+				if submitEither(scheduler, q, i%2 == 0, scheduledFetch{
+					owner: owner,
+					run:   func() { settled.Add(1) },
+					drop:  func() { settled.Add(1) },
+				}) {
 					accepted.Add(1)
 				}
 			}
@@ -282,7 +346,7 @@ func TestCloseWhileSubmittingRace(t *testing.T) {
 	if got, want := settled.Load(), accepted.Load(); got != want {
 		t.Fatalf("settled = %d, accepted = %d", got, want)
 	}
-	if scheduler.submit(context.Background(), owner, priorityDemand, func() {}, nil) {
+	if scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {}}) {
 		t.Error("submit after stop was accepted")
 	}
 	if snap := root.Snapshot(); len(snap) != 0 {

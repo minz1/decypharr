@@ -178,8 +178,10 @@ func (c *Collector) collect(ctx context.Context) *Snapshot {
 	// --- Active Streams ---
 	streams := c.mgr.GetActiveStreams()
 	snap.ActiveStreams = ActiveStreamStats{
-		Count:   len(streams),
-		Streams: streams,
+		Count:    len(streams),
+		Speed:    c.mgr.Bandwidth().Speed(),
+		MaxSpeed: c.mgr.Bandwidth().Limit(),
+		Streams:  streams,
 	}
 
 	// --- Storage ---

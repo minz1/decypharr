@@ -18,6 +18,7 @@ describe("loading the stats page", () => {
       queue: textOf("#queue-pending"),
       mount: [textOf("#mount-type"), textOf("#mount-status")],
       streams: [textOf("#streams-count"), textOf("#streams-tab-count")],
+      speed: [textOf("#streams-speed"), textOf("#streams-cap")],
       webdav: textOf("#webdav-details code"),
     }).toStrictEqual({
       loading: "none",
@@ -27,6 +28,7 @@ describe("loading the stats page", () => {
       queue: "2",
       mount: ["DFS", "Active"],
       streams: ["1", "1"],
+      speed: ["2 MB/s", "Cap: 10 MB/s"],
       webdav: `${globalThis.location.protocol}//${pageHost()}:8282/webdav/`,
     });
   });

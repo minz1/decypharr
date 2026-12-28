@@ -104,7 +104,6 @@ func newLifecycleUsenetLogged(t *testing.T, port, maxConns int, logs *logger.Fac
 	store := config.NewStore(loaded)
 	if _, updateErr := store.Update(func(cfg *config.Config) error {
 		cfg.Usenet.Providers = []config.UsenetProvider{{Host: "127.0.0.1", Port: port, MaxConnections: maxConns}}
-		cfg.Usenet.MaxConnections = maxConns
 		return nil
 	}); updateErr != nil {
 		t.Fatal(updateErr)
