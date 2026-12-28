@@ -37,6 +37,9 @@ const (
 	sessionMaxResumes = 4
 	// sessionMaxThrottleWait caps how long a Retry-After is honored.
 	sessionMaxThrottleWait = 30 * time.Second
+	sessionWindowMin       = 8 << 20
+	sessionWindowMax       = 64 << 20
+	sessionWindowGrowth    = 2
 	sessionResumeBaseDelay = 500 * time.Millisecond
 	// sessionBackoffMaxShift caps the doubling of sessionResumeBaseDelay.
 	sessionBackoffMaxShift = 3
@@ -453,11 +456,63 @@ type httpTransport struct {
 	base  int64
 	limit int64
 
+	size   int64
+	window int64
+
 	mu   sync.Mutex
 	last types.DownloadLink
 }
 
 func (t *httpTransport) open(ctx context.Context, pos int64) (io.ReadCloser, error) {
+	if t.window <= 0 || pos+t.window >= t.size {
+		return t.openRange(ctx, pos, 0)
+	}
+	end := pos + t.window
+	body, err := t.openRange(ctx, pos, end)
+	if err != nil {
+		return nil, err
+	}
+	return &windowedBody{ctx: ctx, t: t, body: body, pos: pos, end: end, window: t.window}, nil
+}
+
+type windowedBody struct {
+	ctx    context.Context
+	t      *httpTransport
+	body   io.ReadCloser
+	pos    int64
+	end    int64
+	window int64
+}
+
+func (b *windowedBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	b.pos += int64(n)
+	if !errors.Is(err, io.EOF) || b.pos != b.end || b.end >= b.t.size {
+		return n, err
+	}
+
+	b.window = min(b.window*sessionWindowGrowth, sessionWindowMax)
+	end, requestEnd := b.pos+b.window, b.pos+b.window
+	if end >= b.t.size {
+		end, requestEnd = b.t.size, 0
+	}
+	body, openErr := b.t.openRange(b.ctx, b.pos, requestEnd)
+	if openErr != nil {
+		return n, openErr
+	}
+	_ = b.body.Close()
+	b.body, b.end = body, end
+	if n == 0 {
+		return b.Read(p)
+	}
+	return n, nil
+}
+
+func (b *windowedBody) Close() error {
+	return b.body.Close()
+}
+
+func (t *httpTransport) openRange(ctx context.Context, pos, end int64) (io.ReadCloser, error) {
 	dl, err := t.getLink(ctx)
 	if err != nil {
 		return nil, err
@@ -473,9 +528,12 @@ func (t *httpTransport) open(ctx context.Context, pos int64) (io.ReadCloser, err
 	// A bounded slice also bounds the request end so the body EOFs at the
 	// slice boundary.
 	absStart := t.base + pos
-	if t.limit > 0 {
+	switch {
+	case end > 0:
+		req.Header.Set("Range", "bytes="+strconv.FormatInt(absStart, 10)+"-"+strconv.FormatInt(t.base+end-1, 10))
+	case t.limit > 0:
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(absStart, 10)+"-"+strconv.FormatInt(t.base+t.limit-1, 10))
-	} else {
+	default:
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(absStart, 10)+"-")
 	}
 	req.Header.Set("Accept-Encoding", "identity")
@@ -523,11 +581,14 @@ func (t *httpTransport) recover(ctx context.Context, err error, attempt int) err
 	case lerr.IsPermanent():
 		return err
 	case lerr.ShouldBackoff():
+		if lerr.RetryAfter > sessionMaxThrottleWait {
+			return err
+		}
 		wait := lerr.RetryAfter
 		if wait <= 0 {
 			wait = sessionBackoff(attempt)
 		}
-		return sleepCtx(ctx, min(wait, sessionMaxThrottleWait))
+		return sleepCtx(ctx, wait)
 	case lerr.ShouldRefetch(), lerr.ShouldDisableAccount():
 		t.mu.Lock()
 		bad := t.last
@@ -819,10 +880,21 @@ func (m *Manager) openSession(
 			ht.base = br[0]
 			ht.limit = file.Size
 		}
+		if m.billsRequestedRange(entry.ActiveProvider) {
+			ht.size, ht.window = file.Size, sessionWindowMin
+		}
 		t = ht
 	}
 
 	return newSession(ctx, t, file.Size, offset), source, debrid, nil
+}
+
+func (m *Manager) billsRequestedRange(provider string) bool {
+	if m.clients == nil {
+		return false
+	}
+	client := m.ProviderClient(provider)
+	return client != nil && client.Config().Provider == "torbox"
 }
 
 func retentionForOwner(owner RewindOwner) usenet.Retention {

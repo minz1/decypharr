@@ -2,10 +2,8 @@ package torbox
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -52,6 +50,7 @@ const (
 	planEssential   = "essential"
 	planStandard    = "standard"
 	planPro         = "pro"
+	planFree        = "free"
 	planIDEssential = 1
 	planIDPro       = 2
 	planIDStandard  = 3
@@ -62,7 +61,9 @@ const (
 
 // downloadPresentTTL bounds how stale the repair presence snapshot may be, so
 // torrents added after the first load are not reported as missing.
-const downloadPresentTTL = 10 * time.Minute
+const downloadPresentTTL = 5 * time.Minute
+
+const profileCacheTTL = time.Hour
 
 const downloadPresentMissRefresh = 30 * time.Second
 
@@ -83,6 +84,7 @@ type Torbox struct {
 	downloadPresent        map[string]bool // torrent ID -> download_present; nil until loaded
 	downloadPresentAt      time.Time
 	downloadPresentTriedAt time.Time
+	addPause               request.Throttle
 }
 
 func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter, options types.ProviderOptions) (*Torbox, error) {
@@ -126,10 +128,14 @@ func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter, options type
 		return downloadRL
 	}
 
+	accounts := account.NewManagerWithLimiters(dc, options, limiterFor)
+	throttle := accounts.Throttle(dc.APIKey)
+
 	newClient := func(rateLimiter ratelimit.Limiter) *request.Client {
 		opts := []request.ClientOption{
 			request.WithHeaders(headers),
 			request.WithRateLimiter(rateLimiter),
+			request.WithThrottle(throttle),
 			request.WithMaxRetries(options.Retries),
 			request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway),
 		}
@@ -147,7 +153,7 @@ func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter, options type
 	tb := &Torbox{
 		Host:                  "https://api.torbox.app/v1",
 		APIKey:                dc.APIKey,
-		accountsManager:       account.NewManagerWithLimiters(dc, options, limiterFor),
+		accountsManager:       accounts,
 		options:               options,
 		config:                dc,
 		autoExpiresLinksAfter: autoExpiresLinksAfter,
@@ -217,38 +223,6 @@ func (tb *Torbox) doGetWithClient(
 	return common.DoJSON(client, req, result)
 }
 
-func (tb *Torbox) doPostFormWithClient(
-	ctx context.Context,
-	client *request.Client,
-	endpoint string,
-	formData map[string]string,
-	result any,
-) (int, error) {
-	form := url.Values{}
-	for k, v := range formData {
-		form.Set(k, v)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tb.Host+endpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	resp.Body = io.NopCloser(io.LimitReader(resp.Body, maxFormResponseBytes))
-	// TorBox explains a rejected request in the body, so decode it whatever the status.
-	decodeErr := request.DecodeJSON(resp, result)
-	if common.IsSuccess(resp.StatusCode) && decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
-		return resp.StatusCode, decodeErr
-	}
-	return resp.StatusCode, nil
-}
-
 // apiReason formats TorBox's error and detail fields as a message suffix, or "" when both are empty.
 func apiReason(apiErr any, detail string) string {
 	if apiErr == nil && detail == "" {
@@ -307,112 +281,19 @@ func (tb *Torbox) IsAvailable(ctx context.Context, hashes []string) (map[string]
 	return result, nil
 }
 
-func (tb *Torbox) SubmitMagnet(ctx context.Context, torrent *types.Torrent) (*types.Torrent, error) {
-	var data AddMagnetResponse
-
-	formData := map[string]string{
-		"magnet": torrent.Magnet.Link,
-	}
-	if !torrent.DownloadUncached {
-		formData["add_only_if_cached"] = queryTrue
-	}
-
-	status, err := tb.doPostFormWithClient(
-		ctx,
-		tb.submissionClient(),
-		"/api/torrents/createtorrent",
-		formData,
-		&data,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if !common.IsSuccess(status) {
-		return nil, fmt.Errorf("torbox API error: Status: %d%s", status, apiReason(data.Error, data.Detail))
-	}
-	if len(data.Data) == 0 {
-		return nil, fmt.Errorf("error adding torrent%s", apiReason(data.Error, data.Detail))
-	}
-	// An array response can list several torrents; take the one for this hash.
-	var id int
-	for _, added := range data.Data {
-		if len(data.Data) == 1 || strings.EqualFold(added.Hash, torrent.InfoHash) {
-			id = cmp.Or(added.TorrentID, added.ID)
-			break
-		}
-	}
-	if id == 0 {
-		queued, withdrawErr := tb.withdrawQueued(ctx, torrent.InfoHash)
-		if withdrawErr != nil {
-			return nil, withdrawErr
-		}
-		if !queued {
-			reason := apiReason(data.Error, data.Detail)
-			return nil, fmt.Errorf("torbox returned no torrent id for %s%s", torrent.Name, reason)
-		}
-		return nil, fmt.Errorf(
-			"torbox queued %s instead of starting it: %w", torrent.Name, customerror.ErrTooManyActiveDownloads,
-		)
-	}
-	torrent.ID = strconv.Itoa(id)
-	torrent.Debrid = tb.config.Name
-	torrent.Added = time.Now()
-
-	return torrent, nil
-}
-
-// withdrawQueued removes hash from TorBox's queue and reports whether it was queued there.
-// It returns an error wrapping ctx.Err() when ctx ends mid-way, so the caller
-// does not read a stopped lookup as "not queued".
-func (tb *Torbox) withdrawQueued(ctx context.Context, hash string) (bool, error) {
-	var queued APIResponse[[]struct {
-		ID   int    `json:"id"`
-		Hash string `json:"hash"`
-	}]
-	params := queuedParams()
-	status, err := tb.doGet(ctx, "/api/queued/getqueued", params, &queued)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, fmt.Errorf("list TorBox's queue: %w", ctxErr)
-	}
-	if err != nil || !common.IsSuccess(status) || queued.Data == nil {
-		tb.logger.Warn().Err(err).Int("status", status).Str("hash", hash).Msg("Failed to list TorBox's queue")
-		return false, nil
-	}
-	for _, item := range *queued.Data {
-		if !strings.EqualFold(item.Hash, hash) {
-			continue
-		}
-		payload := map[string]any{"queued_id": item.ID, "operation": "delete", "type": "torrent"}
-		status, err = tb.doPostJSON(ctx, "/api/queued/controlqueued", payload, nil)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return false, fmt.Errorf("withdraw queued TorBox add: %w", ctxErr)
-		}
-		if err != nil || !common.IsSuccess(status) {
-			tb.logger.Warn().Err(err).Int("status", status).Str("hash", hash).
-				Msg("Failed to withdraw a queued TorBox add")
-		}
-		return true, nil
-	}
-	tb.logger.Warn().Str("hash", hash).Msg("TorBox returned no torrent id and has no queued add for it")
-	return false, nil
-}
-
 func (tb *Torbox) getTorboxStatus(status string, finished bool) types.TorrentStatus {
 	if finished {
 		return types.TorrentStatusDownloaded
 	}
-	status = torboxStatusDetail.ReplaceAllString(status, "")
+	state := strings.ToLower(strings.TrimSpace(torboxStatusDetail.ReplaceAllString(status, "")))
 
-	switch status {
-	case "paused", "downloading", "checkingResumeData", "metaDL", "pausedUP",
-		"queuedUP", "checkingUP", "forcedUP", "allocating", "pausedDL",
-		"queuedDL", "checkingDL", "forcedDL", "moving", "incomplete", "queued":
-		return types.TorrentStatusDownloading
+	switch state {
+	case "failed", "expired", "missing", "reported missing":
+		return types.TorrentStatusError
 	case "completed", "cached", "uploading", "downloaded":
 		return types.TorrentStatusDownloaded
 	default:
-		return types.TorrentStatusError
+		return types.TorrentStatusDownloading
 	}
 }
 
@@ -478,7 +359,7 @@ func (tb *Torbox) loadDownloadPresent(ctx context.Context) (map[string]bool, err
 			ctx,
 			tb.client,
 			"/api/torrents/mylist",
-			map[string]string{"offset": strconv.Itoa(offset)},
+			map[string]string{queryBypassCache: queryTrue, "offset": strconv.Itoa(offset)},
 			&res,
 		)
 		if err != nil {
@@ -515,7 +396,7 @@ func (tb *Torbox) updateTorrentWithClient(
 		ctx,
 		client,
 		"/api/torrents/mylist",
-		map[string]string{"id": t.ID},
+		map[string]string{"id": t.ID, queryBypassCache: queryTrue},
 		&res,
 	)
 	if err != nil {
@@ -615,6 +496,7 @@ func (tb *Torbox) fetchDownloadLink(
 		"token":      account.Token,
 		"torrent_id": id,
 		"file_id":    file.ID,
+		"redirect":   "false",
 	}, &res)
 	if err != nil {
 		return types.DownloadLink{}, err
@@ -797,15 +679,15 @@ func (tb *Torbox) GetAvailableSlots(ctx context.Context) (int, error) {
 	return planSlots(profile.Type), nil
 }
 
-// GetProfile returns the account profile, fetched once and then cached.
+// GetProfile returns the account profile, cached for an hour.
 func (tb *Torbox) GetProfile(ctx context.Context) (*types.Profile, error) {
-	return tb.profile.Get(0, func() (*types.Profile, error) { return tb.fetchProfile(ctx) })
+	return tb.profile.Get(profileCacheTTL, func() (*types.Profile, error) { return tb.fetchProfile(ctx, tb.client) })
 }
 
-func (tb *Torbox) fetchProfile(ctx context.Context) (*types.Profile, error) {
+func (tb *Torbox) fetchProfile(ctx context.Context, client *request.Client) (*types.Profile, error) {
 	var data ProfileResponse
 
-	status, err := tb.doGet(ctx, "/api/user/me", map[string]string{"settings": queryTrue}, &data)
+	status, err := tb.doGetWithClient(ctx, client, "/api/user/me", map[string]string{"settings": queryTrue}, &data)
 	if err != nil {
 		return nil, err
 	}
@@ -840,7 +722,7 @@ func (tb *Torbox) fetchProfile(ctx context.Context) (*types.Profile, error) {
 	case planIDStandard:
 		profile.Type = planStandard
 	default:
-		profile.Type = "free"
+		profile.Type = planFree
 	}
 
 	return profile, nil
@@ -850,9 +732,17 @@ func (tb *Torbox) AccountManager() *account.Manager {
 	return tb.accountsManager
 }
 
-func (tb *Torbox) syncAccount(ctx context.Context, _ *account.Account) error {
-	// No account data to sync; an ended ctx is still reported, so Sync does not count it as a success.
-	return ctx.Err()
+func (tb *Torbox) syncAccount(ctx context.Context, acc *account.Account) error {
+	profile, err := tb.fetchProfile(ctx, acc.Client())
+	if err != nil {
+		return err
+	}
+	var expiration time.Time
+	if profile.Type != planFree {
+		expiration = profile.Expiration
+	}
+	acc.SetProfile(profile.Username, expiration)
+	return nil
 }
 
 func (tb *Torbox) SyncAccounts(ctx context.Context) {

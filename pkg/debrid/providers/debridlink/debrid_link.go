@@ -1,15 +1,11 @@
 package debridlink
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -31,6 +27,7 @@ type DebridLink struct {
 	DownloadUncached bool
 	client           *request.Client
 	repairClient     *request.Client
+	throttle         *request.Throttle
 
 	autoExpiresLinksAfter time.Duration
 	logger                zerolog.Logger
@@ -48,7 +45,9 @@ const (
 	// pageSize is the page size for list endpoints and hashes per cache check.
 	pageSize = 100
 	// seedboxDone is the seedbox status of a finished torrent.
-	seedboxDone = 100
+	seedboxDone     = 100
+	profileCacheTTL = time.Hour
+	planFree        = "free"
 )
 
 func New(
@@ -58,18 +57,21 @@ func New(
 ) (*DebridLink, error) {
 	headers := map[string]string{
 		"Authorization": fmt.Sprintf("Bearer %s", dc.APIKey),
-		"Content-Type":  "application/json",
 	}
 	if dc.UserAgent != "" {
 		headers["User-Agent"] = dc.UserAgent
 	}
 	log := options.Logger
 
+	accounts := account.NewManager(dc, options, ratelimits["download"])
+	throttle := accounts.Throttle(dc.APIKey)
+
 	opts := []request.ClientOption{
 		request.WithHeaders(headers),
 		request.WithRateLimiter(ratelimits["main"]),
+		request.WithThrottle(throttle),
 		request.WithMaxRetries(options.Retries),
-		request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway),
+		request.WithRetryableStatus(http.StatusBadGateway),
 	}
 	if dc.Proxy != "" {
 		opts = append(opts, request.WithProxy(dc.Proxy))
@@ -77,6 +79,7 @@ func New(
 	repairOpts := []request.ClientOption{
 		request.WithHeaders(headers),
 		request.WithRateLimiter(ratelimits["repair"]),
+		request.WithThrottle(throttle),
 		request.WithMaxRetries(repairRetries),
 		request.WithRetryableStatus(http.StatusTooManyRequests),
 	}
@@ -91,12 +94,13 @@ func New(
 	dbl := &DebridLink{
 		Host:                  "https://debrid-link.com/api/v2",
 		APIKey:                dc.APIKey,
-		accountsManager:       account.NewManager(dc, options, ratelimits["download"]),
+		accountsManager:       accounts,
 		options:               options,
 		DownloadUncached:      dc.DownloadUncached,
 		autoExpiresLinksAfter: autoExpiresLinksAfter,
 		client:                request.New(log, options.TLSConfig, opts...),
 		repairClient:          request.New(log, options.TLSConfig, repairOpts...),
+		throttle:              throttle,
 		logger:                log,
 		config:                dc,
 	}
@@ -135,90 +139,79 @@ func (dl *DebridLink) doGet(
 	if err != nil {
 		return 0, err
 	}
-	return common.DoJSON(dl.client, req, result)
+	resp, err := dl.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	return dl.read(resp, result)
 }
 
-func (dl *DebridLink) IsAvailable(ctx context.Context, hashes []string) (map[string]bool, error) {
-	result := make(map[string]bool)
-
-	for _, validHashes := range common.HashBatches(hashes, pageSize) {
-		hashStr := strings.Join(validHashes, ",")
-		endpoint := fmt.Sprintf("/seedbox/cached/%s", hashStr)
-		var data AvailableResponse
-
-		httpStatus, err := dl.doGet(ctx, endpoint, nil, &data)
-		if err != nil {
-			return result, fmt.Errorf("check availability: %w", err)
-		}
-		if !common.IsSuccess(httpStatus) {
-			return result, fmt.Errorf("check availability: HTTP %d", httpStatus)
-		}
-		if !data.Success {
-			return result, fmt.Errorf("check availability: provider rejected the request")
-		}
-		for _, h := range validHashes {
-			result[h] = false
-			if data.Value != nil {
-				_, result[h] = (*data.Value)[h]
-			}
-		}
+func (dl *DebridLink) IsAvailable(ctx context.Context, _ []string) (map[string]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return result, nil
+	return nil, types.ErrAvailabilityUnsupported
 }
 
 func (dl *DebridLink) GetTorrent(ctx context.Context, torrentID string) (*types.Torrent, error) {
-	endpoint := fmt.Sprintf("/seedbox/%s", torrentID)
-	var res torrentInfo
-
-	httpStatus, err := dl.doGet(ctx, endpoint, nil, &res)
-	if err != nil {
+	torrent := &types.Torrent{ID: torrentID, Debrid: dl.config.Name}
+	if _, err := dl.updateTorrent(ctx, torrent); err != nil {
 		return nil, err
 	}
+	return torrent, nil
+}
 
-	if httpStatus == http.StatusNotFound {
-		return nil, customerror.ErrTorrentNotFound
-	}
-	if !common.IsSuccess(httpStatus) {
-		return nil, fmt.Errorf("debridlink API error: Status: %d", httpStatus)
-	}
-	if !res.Success {
-		return nil, fmt.Errorf("error getting torrent")
-	}
-	if res.Value == nil || len(*res.Value) == 0 {
-		return nil, customerror.ErrTorrentNotFound
-	}
-	data := *res.Value
-	t := data[0]
-	name := utils.RemoveInvalidChars(t.Name)
-	obs := observe(&t)
-	torrent := &types.Torrent{
-		ID:               t.ID,
-		Name:             name,
-		Bytes:            t.TotalSize,
-		Status:           torrentStatus(obs),
-		Filename:         name,
-		OriginalFilename: name,
-		Debrid:           dl.config.Name,
-		Added:            time.Unix(t.Created, 0),
-		Files:            make(map[string]types.File, len(t.Files)),
-		InfoHash:         t.HashString,
-	}
-	for _, f := range t.Files {
+func (dl *DebridLink) torrentFiles(torrentID string, data *_torrentInfo) map[string]types.File {
+	files := make(map[string]types.File, len(data.Files))
+	now := time.Now()
+	for _, f := range data.Files {
 		if validateFileAllowedErr := dl.options.FileAllowed(f.Name, f.Size); validateFileAllowedErr != nil {
 			continue
 		}
-		file := types.File{
-			TorrentID: t.ID,
-			ID:        f.ID,
-			Name:      f.Name,
-			Size:      f.Size,
-			Path:      f.Name,
-			Link:      f.DownloadURL,
+		link := types.DownloadLink{
+			Debrid:       dl.config.Name,
+			Token:        dl.APIKey,
+			Filename:     f.Name,
+			Size:         f.Size,
+			Link:         f.DownloadURL,
+			DownloadLink: f.DownloadURL,
+			Generated:    now,
+			ExpiresAt:    now.Add(dl.autoExpiresLinksAfter),
 		}
-		torrent.Files[file.Name] = file
+		files[f.Name] = types.File{
+			TorrentID:    torrentID,
+			ID:           f.ID,
+			Name:         f.Name,
+			Size:         f.Size,
+			Path:         f.Name,
+			Link:         f.DownloadURL,
+			Generated:    now,
+			DownloadLink: link,
+		}
+		dl.accountsManager.StoreDownloadLink(link)
 	}
+	return files
+}
 
-	return torrent, nil
+func (dl *DebridLink) applyTorrent(t *types.Torrent, data *_torrentInfo) types.Observation {
+	obs := observe(data)
+	name := utils.RemoveInvalidChars(data.Name)
+	t.ID = data.ID
+	t.Name = name
+	t.Bytes = data.TotalSize
+	t.Progress = data.DownloadPercent
+	t.Status = torrentStatus(obs)
+	t.Speed = data.DownloadSpeed
+	t.Seeders = data.PeersConnected
+	t.Filename = name
+	t.OriginalFilename = name
+	t.Debrid = dl.config.Name
+	if data.HashString != "" {
+		t.InfoHash = data.HashString
+	}
+	t.Added = time.Unix(data.Created, 0)
+	t.Files = dl.torrentFiles(data.ID, data)
+	return obs
 }
 
 func (dl *DebridLink) UpdateTorrent(ctx context.Context, t *types.Torrent) error {
@@ -234,6 +227,9 @@ func (dl *DebridLink) updateTorrent(ctx context.Context, t *types.Torrent) (type
 		return types.Observation{}, err
 	}
 
+	if httpStatus == http.StatusNotFound {
+		return types.Observation{}, customerror.ErrTorrentNotFound
+	}
 	if !common.IsSuccess(httpStatus) {
 		return types.Observation{}, customerror.NewProviderStatusError(
 			fmt.Errorf("debridlink API error: Status: %d", httpStatus), httpStatus)
@@ -241,133 +237,34 @@ func (dl *DebridLink) updateTorrent(ctx context.Context, t *types.Torrent) (type
 	if !res.Success {
 		return types.Observation{}, fmt.Errorf("error getting torrent")
 	}
-	if res.Value == nil {
-		return types.Observation{}, fmt.Errorf("torrent not found")
+	if res.Value == nil || len(*res.Value) == 0 {
+		return types.Observation{}, customerror.ErrTorrentNotFound
 	}
-	dt := *res.Value
-
-	if len(dt) == 0 {
-		return types.Observation{}, fmt.Errorf("torrent not found")
-	}
-	data := dt[0]
-	obs := observe(&data)
-	name := utils.RemoveInvalidChars(data.Name)
-	t.ID = data.ID
-	t.Name = name
-	t.Bytes = data.TotalSize
-	t.Progress = data.DownloadPercent
-	t.Status = torrentStatus(obs)
-	t.Speed = data.DownloadSpeed
-	t.Seeders = data.PeersConnected
-	t.Filename = name
-	t.OriginalFilename = name
-	if data.HashString != "" {
-		t.InfoHash = data.HashString
-	}
-	t.Added = time.Unix(data.Created, 0)
-	now := time.Now()
-	for _, f := range data.Files {
-		if validateFileAllowedErr := dl.options.FileAllowed(f.Name, f.Size); validateFileAllowedErr != nil {
-			continue
-		}
-		file := types.File{
-			TorrentID: t.ID,
-			ID:        f.ID,
-			Name:      f.Name,
-			Size:      f.Size,
-			Path:      f.Name,
-			Link:      f.DownloadURL,
-		}
-		link := types.DownloadLink{
-			Debrid:       dl.config.Name,
-			Token:        dl.APIKey,
-			Filename:     f.Name,
-			Link:         f.DownloadURL,
-			DownloadLink: f.DownloadURL,
-			Generated:    now,
-			ExpiresAt:    now.Add(dl.autoExpiresLinksAfter),
-		}
-		file.DownloadLink = link
-		t.Files[f.Name] = file
-		dl.accountsManager.StoreDownloadLink(link)
-	}
-
-	return obs, nil
+	return dl.applyTorrent(t, &(*res.Value)[0]), nil
 }
 
 func (dl *DebridLink) SubmitMagnet(ctx context.Context, t *types.Torrent) (*types.Torrent, error) {
-	payload := map[string]string{"url": t.Magnet.Link}
-	var res SubmitTorrentInfo
-
-	dt, err := json.Marshal(payload)
+	req, err := dl.addRequest(ctx, t)
 	if err != nil {
 		return nil, err
 	}
-	body := bytes.NewReader(dt)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dl.Host+"/seedbox/add", body)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-
 	resp, err := dl.client.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	if !common.IsSuccess(resp.StatusCode) {
-		bd, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("error adding torrent(status %d): %s", resp.StatusCode, string(bd))
+	var res SubmitTorrentInfo
+	status, err := dl.read(resp, &res)
+	if err != nil {
+		return nil, err
 	}
-	if resp.ContentLength == 0 {
-		return nil, fmt.Errorf("empty response from debridlink API")
-	}
-	if decodeJSONErr := request.DecodeJSON(resp, &res); decodeJSONErr != nil {
-		return nil, decodeJSONErr
+	if !common.IsSuccess(status) {
+		return nil, fmt.Errorf("error adding torrent: status %d", status)
 	}
 	if !res.Success || res.Value == nil {
 		return nil, fmt.Errorf("error adding torrent")
 	}
-	data := *res.Value
-	name := utils.RemoveInvalidChars(data.Name)
-	t.ID = data.ID
-	t.Name = name
-	t.Bytes = data.TotalSize
-	t.Progress = data.DownloadPercent
+	dl.applyTorrent(t, res.Value)
 	t.Status = types.TorrentStatusDownloading
-	t.Speed = data.DownloadSpeed
-	t.Seeders = data.PeersConnected
-	t.Filename = name
-	t.OriginalFilename = name
-	t.Debrid = dl.config.Name
-	t.Added = time.Unix(data.Created, 0)
-	now := time.Now()
-	for _, f := range data.Files {
-		file := types.File{
-			TorrentID: t.ID,
-			ID:        f.ID,
-			Name:      f.Name,
-			Size:      f.Size,
-			Path:      f.Name,
-			Link:      f.DownloadURL,
-			Generated: now,
-		}
-		link := types.DownloadLink{
-			Debrid:       dl.config.Name,
-			Token:        dl.APIKey,
-			Filename:     f.Name,
-			Link:         f.DownloadURL,
-			DownloadLink: f.DownloadURL,
-			Generated:    now,
-			ExpiresAt:    now.Add(dl.autoExpiresLinksAfter),
-		}
-		file.DownloadLink = link
-		t.Files[f.Name] = file
-		dl.accountsManager.StoreDownloadLink(link)
-	}
-
 	return t, nil
 }
 
@@ -394,23 +291,9 @@ func (dl *DebridLink) CheckStatus(ctx context.Context, torrent *types.Torrent) (
 }
 
 func (dl *DebridLink) DeleteTorrent(ctx context.Context, torrentID string) error {
-	endpoint := fmt.Sprintf("/seedbox/%s/remove", torrentID)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, dl.Host+endpoint, nil)
-	if err != nil {
+	if err := dl.remove(ctx, dl.client, fmt.Sprintf("/seedbox/%s/remove", torrentID)); err != nil {
 		return err
 	}
-
-	resp, err := dl.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if !common.IsSuccess(resp.StatusCode) {
-		return fmt.Errorf("debridlink API error: Status: %d", resp.StatusCode)
-	}
-
 	dl.logger.Info().Msgf("Torrent: %s deleted from DebridLink", torrentID)
 	return nil
 }
@@ -426,6 +309,7 @@ func (dl *DebridLink) fetchDownloadLink(
 		Debrid:       dl.config.Name,
 		Token:        account.Token,
 		Filename:     file.Name,
+		Size:         file.Size,
 		Link:         file.Link,
 		DownloadLink: file.Link,
 		Generated:    now,
@@ -504,22 +388,17 @@ func (dl *DebridLink) _fetchDownloadLinks(
 		return links, 0, err
 	}
 
-	resp, err := account.Client().Do(req)
+	resp, err := account.Client().DoOnce(req)
 	if err != nil {
 		return links, 0, err
 	}
-	defer resp.Body.Close()
-
-	if !common.IsSuccess(resp.StatusCode) {
-		return links, 0, fmt.Errorf("debridlink API error: Status: %d", resp.StatusCode)
-	}
 	var res DownloadLinksResponse
-
-	if resp.ContentLength == 0 {
-		return links, 0, fmt.Errorf("empty response from debridlink API")
+	status, err := dl.read(resp, &res)
+	if err != nil {
+		return links, 0, err
 	}
-	if decodeJSONErr := request.DecodeJSON(resp, &res); decodeJSONErr != nil {
-		return links, 0, decodeJSONErr
+	if !common.IsSuccess(status) {
+		return links, 0, fmt.Errorf("debridlink API error: Status: %d", status)
 	}
 	if !res.Success || res.Value == nil {
 		return links, 0, fmt.Errorf("error getting download links")
@@ -579,48 +458,12 @@ func (dl *DebridLink) getTorrents(ctx context.Context, page, perPage int) ([]*ty
 
 	data := *res.Value
 
-	for _, t := range data {
-		if t.Status != seedboxDone {
+	for i := range data {
+		if observe(&data[i]).Phase != types.PhaseDownloaded {
 			continue
 		}
-		torrent := &types.Torrent{
-			ID:               t.ID,
-			Name:             t.Name,
-			Bytes:            t.TotalSize,
-			Status:           types.TorrentStatusDownloaded,
-			Filename:         t.Name,
-			OriginalFilename: t.Name,
-			InfoHash:         t.HashString,
-			Files:            make(map[string]types.File, len(t.Files)),
-			Debrid:           dl.config.Name,
-			Added:            time.Unix(t.Created, 0),
-		}
-		now := time.Now()
-		for _, f := range t.Files {
-			if validateFileAllowedErr := dl.options.FileAllowed(f.Name, f.Size); validateFileAllowedErr != nil {
-				continue
-			}
-			file := types.File{
-				TorrentID: torrent.ID,
-				ID:        f.ID,
-				Name:      f.Name,
-				Size:      f.Size,
-				Path:      f.Name,
-				Link:      f.DownloadURL,
-			}
-			link := types.DownloadLink{
-				Debrid:       dl.config.Name,
-				Token:        dl.APIKey,
-				Filename:     f.Name,
-				Link:         f.DownloadURL,
-				DownloadLink: f.DownloadURL,
-				Generated:    now,
-				ExpiresAt:    now.Add(dl.autoExpiresLinksAfter),
-			}
-			file.DownloadLink = link
-			torrent.Files[f.Name] = file
-			dl.accountsManager.StoreDownloadLink(link)
-		}
+		torrent := &types.Torrent{}
+		dl.applyTorrent(torrent, &data[i])
 		torrents = append(torrents, torrent)
 	}
 
@@ -657,43 +500,44 @@ func (dl *DebridLink) GetAvailableSlots(ctx context.Context) (int, error) {
 	return config.DefaultAvailableSlots, nil
 }
 
-// GetProfile returns the account profile, fetched once and then cached.
+// GetProfile returns the account profile, cached for an hour.
 func (dl *DebridLink) GetProfile(ctx context.Context) (*types.Profile, error) {
-	return dl.profile.Get(0, func() (*types.Profile, error) { return dl.fetchProfile(ctx) })
+	return dl.profile.Get(profileCacheTTL, func() (*types.Profile, error) { return dl.fetchProfile(ctx, dl.client) })
 }
 
-func (dl *DebridLink) fetchProfile(ctx context.Context) (*types.Profile, error) {
-	var res UserInfo
-
-	httpStatus, err := dl.doGet(ctx, "/account/infos", nil, &res)
+func (dl *DebridLink) fetchProfile(ctx context.Context, client *request.Client) (*types.Profile, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dl.Host+"/account/infos", nil)
 	if err != nil {
 		return nil, err
 	}
-
-	if !common.IsSuccess(httpStatus) {
-		return nil, fmt.Errorf("debridlink API error: Status: %d", httpStatus)
+	resp, err := client.DoOnce(req)
+	if err != nil {
+		return nil, err
+	}
+	var res UserInfo
+	status, err := dl.read(resp, &res)
+	if err != nil {
+		return nil, err
+	}
+	if !common.IsSuccess(status) {
+		return nil, fmt.Errorf("debridlink API error: Status: %d", status)
 	}
 	if !res.Success || res.Value == nil {
 		return nil, fmt.Errorf("error getting user info")
 	}
 	data := *res.Value
-	expiration := time.Unix(data.PremiumLeft, 0)
 	profile := &types.Profile{
-		ID:         1,
-		Username:   data.Username,
-		Name:       dl.config.Name,
-		Email:      data.Email,
-		Points:     data.Points,
-		Premium:    data.PremiumLeft,
-		Expiration: expiration,
-	}
-	if expiration.IsZero() {
-		profile.Expiration = time.Now().AddDate(1, 0, 0)
+		ID:       1,
+		Username: data.Username,
+		Name:     dl.config.Name,
+		Email:    data.Email,
+		Points:   data.Points,
+		Premium:  data.PremiumLeft,
+		Type:     planFree,
 	}
 	if data.PremiumLeft > 0 {
+		profile.Expiration = time.Now().Add(time.Duration(data.PremiumLeft) * time.Second)
 		profile.Type = "premium"
-	} else {
-		profile.Type = "free"
 	}
 	return profile, nil
 }
@@ -702,9 +546,17 @@ func (dl *DebridLink) AccountManager() *account.Manager {
 	return dl.accountsManager
 }
 
-func (dl *DebridLink) syncAccount(ctx context.Context, _ *account.Account) error {
-	// Currently no account-specific data to sync; an ended ctx is still reported, so Sync does not count it as a success.
-	return ctx.Err()
+func (dl *DebridLink) syncAccount(ctx context.Context, acc *account.Account) error {
+	profile, err := dl.fetchProfile(ctx, acc.Client())
+	if err != nil {
+		return err
+	}
+	var expiration time.Time
+	if profile.Type != planFree {
+		expiration = profile.Expiration
+	}
+	acc.SetProfile(profile.Username, expiration)
+	return nil
 }
 
 func (dl *DebridLink) SyncAccounts(ctx context.Context) {
@@ -716,22 +568,9 @@ func (dl *DebridLink) deleteDownloadLink(
 	account *account.Account,
 	downloadLink types.DownloadLink,
 ) error {
-	deleteURL := fmt.Sprintf("%s/downloader/%s/remove", dl.Host, downloadLink.ID)
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, deleteURL, nil)
-	if err != nil {
+	if err := dl.remove(ctx, account.Client(), fmt.Sprintf("/downloader/%s/remove", downloadLink.ID)); err != nil {
 		return err
 	}
-
-	resp, err := account.Client().Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if !common.IsSuccess(resp.StatusCode) {
-		return fmt.Errorf("debridlink API error: Status: %d", resp.StatusCode)
-	}
-
 	dl.logger.Info().Msgf("Download link: %s deleted from DebridLink", downloadLink.Filename)
 	return nil
 }

@@ -45,15 +45,11 @@ func (dl *DebridLink) Lookup(ctx context.Context, infohash string) (types.Lookup
 }
 
 func (dl *DebridLink) lookupTorrent(e _torrentInfo) *types.Torrent {
-	status := types.TorrentStatusDownloading
-	if e.Status == seedboxDone {
-		status = types.TorrentStatusDownloaded
-	}
 	return &types.Torrent{
 		ID:               e.ID,
 		Name:             e.Name,
 		Bytes:            e.TotalSize,
-		Status:           status,
+		Status:           torrentStatus(observe(&e)),
 		Filename:         e.Name,
 		OriginalFilename: e.Name,
 		InfoHash:         e.HashString,

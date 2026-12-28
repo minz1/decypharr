@@ -104,10 +104,14 @@ func New(
 		autoExpiresLinksAfter = defaultLinkExpiry
 	}
 
+	accounts := account.NewManager(dc, options, ratelimits["download"])
+	throttle := accounts.Throttle(dc.APIKey)
+
 	opts := []request.ClientOption{
 		request.WithHeaders(headers),
 		request.WithMaxRetries(options.Retries),
 		request.WithRateLimiter(ratelimits["main"]),
+		request.WithThrottle(throttle),
 		request.WithRetryableStatus(http.StatusTooManyRequests),
 		request.WithProxy(dc.Proxy),
 	}
@@ -117,13 +121,14 @@ func New(
 		request.WithMaxRetries(repairRetries),
 		request.WithRetryableStatus(http.StatusTooManyRequests),
 		request.WithRateLimiter(ratelimits["repair"]),
+		request.WithThrottle(throttle),
 		request.WithProxy(dc.Proxy),
 	}
 
 	r := &RealDebrid{
 		Host:                  "https://api.real-debrid.com/rest/1.0",
 		APIKey:                dc.APIKey,
-		accountsManager:       account.NewManager(dc, options, ratelimits["download"]),
+		accountsManager:       accounts,
 		options:               options,
 		autoExpiresLinksAfter: autoExpiresLinksAfter,
 		client:                request.New(_log, options.TLSConfig, opts...),

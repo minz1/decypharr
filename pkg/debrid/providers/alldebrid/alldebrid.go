@@ -2,6 +2,7 @@ package alldebrid
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"mime/multipart"
@@ -26,6 +27,9 @@ import (
 
 const (
 	allDebridNoPeerStatusCode = 7
+	allDebridDeadStatusCode   = 15
+	profileCacheTTL           = time.Hour
+	planFree                  = "free"
 	// allDebridReadyStatusCode is the magnet status code of a finished download.
 	allDebridReadyStatusCode       = 4
 	allDebridFirstFailedStatusCode = 5
@@ -35,10 +39,12 @@ const (
 	defaultLinkExpiry = 48 * time.Hour
 	percent           = 100
 	statusSuccess     = "success"
+	magnetStatusPath  = "/magnet/status"
 )
 
 type AllDebrid struct {
 	Host                  string `json:"host"`
+	StatusHost            string
 	APIKey                string
 	accountsManager       *account.Manager
 	autoExpiresLinksAfter time.Duration
@@ -60,11 +66,15 @@ func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter, options type
 	}
 	_log := options.Logger
 
+	accounts := account.NewManager(dc, options, ratelimits["download"])
+	throttle := accounts.Throttle(dc.APIKey)
+
 	opts := []request.ClientOption{
 		request.WithHeaders(headers),
 		request.WithRateLimiter(ratelimits["main"]),
+		request.WithThrottle(throttle),
 		request.WithMaxRetries(options.Retries),
-		request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway),
+		request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable),
 	}
 	if dc.Proxy != "" {
 		opts = append(opts, request.WithProxy(dc.Proxy))
@@ -72,8 +82,9 @@ func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter, options type
 	repairOpts := []request.ClientOption{
 		request.WithHeaders(headers),
 		request.WithRateLimiter(ratelimits["repair"]),
+		request.WithThrottle(throttle),
 		request.WithMaxRetries(repairRetries),
-		request.WithRetryableStatus(http.StatusTooManyRequests),
+		request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusServiceUnavailable),
 	}
 	if dc.Proxy != "" {
 		repairOpts = append(repairOpts, request.WithProxy(dc.Proxy))
@@ -84,9 +95,10 @@ func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter, options type
 		autoExpiresLinksAfter = defaultLinkExpiry
 	}
 	ad := &AllDebrid{
-		Host:                  "https://api.alldebrid.com/v4.1",
+		Host:                  "https://api.alldebrid.com/v4",
+		StatusHost:            "https://api.alldebrid.com/v4.1",
 		APIKey:                dc.APIKey,
-		accountsManager:       account.NewManager(dc, options, ratelimits["download"]),
+		accountsManager:       accounts,
 		options:               options,
 		autoExpiresLinksAfter: autoExpiresLinksAfter,
 		noPeerRetryBackoff:    defaultNoPeerRetryBackoff(),
@@ -114,7 +126,11 @@ func (ad *AllDebrid) doRequest(
 	queryParams map[string]string,
 	result any,
 ) (int, error) {
-	u, err := url.Parse(ad.Host + endpoint)
+	host := ad.Host
+	if endpoint == magnetStatusPath {
+		host = cmp.Or(ad.StatusHost, ad.Host)
+	}
+	u, err := url.Parse(host + endpoint)
 	if err != nil {
 		return 0, err
 	}
@@ -181,6 +197,9 @@ func (ad *AllDebrid) addTorrentFile(ctx context.Context, torrent *types.Torrent)
 	if !common.IsSuccess(status) {
 		return nil, fmt.Errorf("alldebrid API error: Status: %d", status)
 	}
+	if data.Error != nil {
+		return nil, uploadError(data.Error)
+	}
 
 	files := data.Data.Files
 	if len(files) == 0 {
@@ -188,23 +207,16 @@ func (ad *AllDebrid) addTorrentFile(ctx context.Context, torrent *types.Torrent)
 	}
 	f := files[0]
 	if f.Error != nil {
-		return nil, fmt.Errorf("alldebrid file upload error: %s", f.Error.Message)
+		return nil, uploadError(f.Error)
 	}
-	torrent.ID = strconv.Itoa(f.ID)
-	torrent.Added = time.Now()
-	return torrent, nil
+	return ad.accepted(torrent, f.ID), nil
 }
 
 func (ad *AllDebrid) addMagnetLink(ctx context.Context, torrent *types.Torrent) (*types.Torrent, error) {
 	var data UploadMagnetResponse
 
-	status, err := ad.doRequest(
-		ctx,
-		ad.client,
-		"/magnet/upload",
-		map[string]string{"magnets[]": torrent.Magnet.Link},
-		&data,
-	)
+	form := url.Values{"magnets[]": {torrent.Magnet.Link}}
+	status, err := ad.postForm(ctx, ad.client, "/magnet/upload", form, &data)
 	if err != nil {
 		return nil, err
 	}
@@ -212,22 +224,33 @@ func (ad *AllDebrid) addMagnetLink(ctx context.Context, torrent *types.Torrent) 
 	if !common.IsSuccess(status) {
 		return nil, fmt.Errorf("alldebrid API error: Status: %d", status)
 	}
+	if data.Error != nil {
+		return nil, uploadError(data.Error)
+	}
 
 	magnets := data.Data.Magnets
 	if len(magnets) == 0 {
 		return nil, fmt.Errorf("error adding torrent. No magnets returned")
 	}
 	magnet := magnets[0]
-	torrent.ID = strconv.Itoa(magnet.ID)
+	if magnet.Error != nil {
+		return nil, uploadError(magnet.Error)
+	}
+	return ad.accepted(torrent, magnet.ID), nil
+}
+
+func (ad *AllDebrid) accepted(torrent *types.Torrent, id int) *types.Torrent {
+	torrent.ID = strconv.Itoa(id)
+	torrent.Debrid = ad.config.Name
 	torrent.Added = time.Now()
-	return torrent, nil
+	return torrent
 }
 
 func getAlldebridStatus(statusCode int) types.TorrentStatus {
 	switch {
 	case statusCode == allDebridReadyStatusCode:
 		return types.TorrentStatusDownloaded
-	case statusCode >= 0 && statusCode <= 3, statusCode == allDebridNoPeerStatusCode:
+	case statusCode >= 0 && statusCode <= 3, isQuietSwarm(statusCode):
 		return types.TorrentStatusDownloading
 	default:
 		return types.TorrentStatusError
@@ -286,7 +309,7 @@ func (ad *AllDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.T
 	httpStatus, err := ad.doRequest(
 		ctx,
 		ad.client,
-		"/magnet/status",
+		magnetStatusPath,
 		map[string]string{"id": torrentID},
 		&res,
 	)
@@ -298,17 +321,14 @@ func (ad *AllDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.T
 		return nil, fmt.Errorf("alldebrid API error: Status: %d", httpStatus)
 	}
 
-	if res.Status != statusSuccess {
-		if res.Error != nil {
-			return nil, fmt.Errorf("alldebrid API error: %s: %s", res.Error.Code, res.Error.Message)
-		}
-		return nil, fmt.Errorf("alldebrid API error: status %q", res.Status)
+	if envelopeErr := envelopeError(res.Status, res.Error); envelopeErr != nil {
+		return nil, envelopeErr
 	}
 	data, err := findMagnet(res.Data.Magnets, torrentID)
 	if err != nil {
 		return nil, err
 	}
-	status := getAlldebridStatus(data.StatusCode)
+	status := magnetStatus(data)
 	name := data.Filename
 	t := &types.Torrent{
 		ID:               strconv.Itoa(data.ID),
@@ -319,7 +339,7 @@ func (ad *AllDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.T
 		Files:            make(map[string]types.File),
 		InfoHash:         data.Hash,
 		Debrid:           ad.config.Name,
-		Added:            time.Unix(data.CompletionDate, 0),
+		Added:            magnetAdded(data),
 	}
 	t.Bytes = data.Size
 	t.Seeders = data.Seeders
@@ -337,32 +357,35 @@ func (ad *AllDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.T
 	return t, nil
 }
 
-func (ad *AllDebrid) updateTorrent(ctx context.Context, t *types.Torrent) (int, error) {
+func (ad *AllDebrid) updateTorrent(ctx context.Context, t *types.Torrent) (magnetInfo, error) {
 	var res TorrentInfoResponse
 
 	httpStatus, err := ad.doRequest(
 		ctx,
 		ad.client,
-		"/magnet/status",
+		magnetStatusPath,
 		map[string]string{"id": t.ID},
 		&res,
 	)
 	if err != nil {
-		return 0, err
+		return magnetInfo{}, err
 	}
 
 	if !common.IsSuccess(httpStatus) {
-		return 0, customerror.NewProviderStatusError(
+		return magnetInfo{}, customerror.NewProviderStatusError(
 			fmt.Errorf("alldebrid API error: Status: %d", httpStatus),
 			httpStatus,
 		)
 	}
+	if envelopeErr := envelopeError(res.Status, res.Error); envelopeErr != nil {
+		return magnetInfo{}, envelopeErr
+	}
 
 	data, err := findMagnet(res.Data.Magnets, t.ID)
 	if err != nil {
-		return 0, err
+		return magnetInfo{}, err
 	}
-	status := getAlldebridStatus(data.StatusCode)
+	status := magnetStatus(data)
 	name := data.Filename
 	t.Name = name
 	t.Status = status
@@ -374,7 +397,7 @@ func (ad *AllDebrid) updateTorrent(ctx context.Context, t *types.Torrent) (int, 
 	if data.Hash != "" {
 		t.InfoHash = data.Hash
 	}
-	t.Added = time.Unix(data.CompletionDate, 0)
+	t.Added = magnetAdded(data)
 	if status == types.TorrentStatusDownloaded {
 		t.Progress = 100
 		index := -1
@@ -386,7 +409,7 @@ func (ad *AllDebrid) updateTorrent(ctx context.Context, t *types.Torrent) (int, 
 		}
 		t.Speed = data.DownloadSpeed
 	}
-	return data.StatusCode, nil
+	return data, nil
 }
 
 func (ad *AllDebrid) UpdateTorrent(ctx context.Context, t *types.Torrent) error {
@@ -409,19 +432,23 @@ func (ad *AllDebrid) CheckStatus(ctx context.Context, torrent *types.Torrent) (*
 		return nil, fmt.Errorf("torrent is required")
 	}
 
-	statusCode, err := ad.updateTorrent(ctx, torrent)
+	data, err := ad.updateTorrent(ctx, torrent)
 	if err != nil {
 		return torrent, err
 	}
 
-	if observe(statusCode).Phase == types.PhaseStalled {
-		statusCode, err = ad.restartNoPeerTorrent(ctx, torrent)
+	if isQuietSwarm(data.StatusCode) {
+		data, err = ad.restartNoPeerTorrent(ctx, torrent, data.StatusCode)
 		if err != nil {
 			return torrent, err
 		}
 	}
 
-	switch observe(statusCode).Phase {
+	statusCode := data.StatusCode
+	switch observeMagnet(data).Phase {
+	case types.PhaseFinalizing:
+		return torrent, fmt.Errorf("torrent %s: AllDebrid has not published its links yet: %w",
+			torrent.Name, customerror.ErrProviderStatusTimeout)
 	case types.PhaseDownloaded:
 		ad.logger.Info().Msgf("Torrent: %s downloaded", torrent.Name)
 		return torrent, nil
@@ -442,7 +469,6 @@ func (ad *AllDebrid) CheckStatus(ctx context.Context, torrent *types.Torrent) (*
 	case types.PhaseNone,
 		types.PhaseConverting,
 		types.PhaseAwaitingSelection,
-		types.PhaseFinalizing,
 		types.PhaseStalled:
 	}
 	return torrent, fmt.Errorf("torrent %s has unknown AllDebrid status code %d", torrent.Name, statusCode)
@@ -452,16 +478,22 @@ func defaultNoPeerRetryBackoff() []time.Duration {
 	return []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second}
 }
 
-func (ad *AllDebrid) restartNoPeerTorrent(ctx context.Context, torrent *types.Torrent) (int, error) {
+func (ad *AllDebrid) restartNoPeerTorrent(
+	ctx context.Context,
+	torrent *types.Torrent,
+	quietCode int,
+) (magnetInfo, error) {
 	ad.logger.Warn().
 		Str("torrent_id", torrent.ID).
 		Str("name", torrent.Name).
-		Msg("AllDebrid reported status code 7; restarting magnet")
+		Int("status_code", quietCode).
+		Msg("AllDebrid reported a quiet swarm; restarting magnet")
 
 	if err := ad.restartTorrent(ctx, torrent.ID); err != nil {
-		return allDebridNoPeerStatusCode, fmt.Errorf(
-			"restart AllDebrid torrent %s after status code 7: %w",
+		return magnetInfo{}, fmt.Errorf(
+			"restart AllDebrid torrent %s after status code %d: %w",
 			torrent.ID,
+			quietCode,
 			err,
 		)
 	}
@@ -475,52 +507,42 @@ func (ad *AllDebrid) restartNoPeerTorrent(ctx context.Context, torrent *types.To
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return allDebridNoPeerStatusCode, ctx.Err()
+			return magnetInfo{}, ctx.Err()
 		case <-timer.C:
 		}
-		statusCode, err := ad.updateTorrent(ctx, torrent)
+		data, err := ad.updateTorrent(ctx, torrent)
 		if err != nil {
-			return allDebridNoPeerStatusCode, fmt.Errorf(
+			return magnetInfo{}, fmt.Errorf(
 				"check AllDebrid torrent %s after restart: %w",
 				torrent.ID,
 				err,
 			)
 		}
-		if statusCode != allDebridNoPeerStatusCode {
+		if !isQuietSwarm(data.StatusCode) {
 			ad.logger.Info().
 				Str("torrent_id", torrent.ID).
-				Int("status_code", statusCode).
+				Int("status_code", data.StatusCode).
 				Int("status_check", attempt+1).
 				Msg("AllDebrid torrent resumed after restart")
-			return statusCode, nil
+			return data, nil
 		}
 	}
 
 	torrent.Status = types.TorrentStatusError
-	return allDebridNoPeerStatusCode, fmt.Errorf(
-		"AllDebrid torrent %s remained at status code 7 after restart and %d status checks",
+	return magnetInfo{}, fmt.Errorf(
+		"AllDebrid torrent %s remained at status code %d after restart and %d status checks",
 		torrent.ID,
+		quietCode,
 		len(backoff),
 	)
 }
 
 func (ad *AllDebrid) restartTorrent(ctx context.Context, torrentID string) error {
-	u, err := url.Parse(ad.Host)
-	if err != nil {
-		return err
-	}
-	u.Path = strings.TrimSuffix(u.Path, "/")
-	if pathPrefix, ok := strings.CutSuffix(u.Path, "/v4.1"); ok {
-		u.Path = pathPrefix + "/v4"
-	}
-	u.Path += "/magnet/restart"
-	u.RawQuery = ""
-
 	form := url.Values{"id": {torrentID}}
 	req, err := http.NewRequestWithContext(
 		ctx,
 		http.MethodPost,
-		u.String(),
+		ad.Host+"/magnet/restart",
 		strings.NewReader(form.Encode()),
 	)
 	if err != nil {
@@ -593,7 +615,12 @@ func (ad *AllDebrid) fetchDownloadLink(
 	}
 
 	if data.Error != nil {
-		return types.DownloadLink{}, fmt.Errorf("error getting download link: %s", data.Error.Message)
+		if isDeadLink(data.Error.Code) {
+			return types.DownloadLink{}, fmt.Errorf("%w: %s: %s",
+				customerror.ErrHosterUnavailable, data.Error.Code, data.Error.Message)
+		}
+		return types.DownloadLink{}, fmt.Errorf("error getting download link: %s: %s",
+			data.Error.Code, data.Error.Message)
 	}
 	link := data.Data.Link
 	if link == "" {
@@ -625,7 +652,7 @@ func (ad *AllDebrid) GetTorrents(ctx context.Context) ([]*types.Torrent, error) 
 	status, err := ad.doRequest(
 		ctx,
 		ad.client,
-		"/magnet/status",
+		magnetStatusPath,
 		map[string]string{"status": "ready"},
 		&res,
 	)
@@ -635,6 +662,9 @@ func (ad *AllDebrid) GetTorrents(ctx context.Context) ([]*types.Torrent, error) 
 
 	if !common.IsSuccess(status) {
 		return nil, fmt.Errorf("alldebrid API error: Status: %d", status)
+	}
+	if envelopeErr := envelopeError(res.Status, res.Error); envelopeErr != nil {
+		return nil, envelopeErr
 	}
 
 	for _, magnet := range res.Data.Magnets {
@@ -647,15 +677,15 @@ func (ad *AllDebrid) GetTorrents(ctx context.Context) ([]*types.Torrent, error) 
 			OriginalFilename: magnet.Filename,
 			InfoHash:         magnet.Hash,
 			Debrid:           ad.config.Name,
-			Added:            time.Unix(magnet.CompletionDate, 0),
+			Added:            magnetAdded(magnet),
+			Files:            make(map[string]types.File),
 		}
-		// Folders nest their files in Elements; flatten them the way
-		// GetTorrent does so a synced torrent lists the same files.
-		index := -1
-		t.Files = ad.flattenFiles(t.ID, magnet.Files, "", &index)
 		torrents = append(torrents, t)
 	}
 
+	if err = ad.loadMagnetFiles(ctx, torrents); err != nil {
+		return nil, err
+	}
 	return torrents, nil
 }
 
@@ -712,7 +742,10 @@ func (ad *AllDebrid) CheckFile(ctx context.Context, _, link string) error {
 		return fmt.Errorf("alldebrid API error: expected one link info, got %d", len(data.Data.Infos))
 	}
 	if linkErr := data.Data.Infos[0].Error; linkErr != nil {
-		return fmt.Errorf("%w: %s: %s", customerror.ErrHosterUnavailable, linkErr.Code, linkErr.Message)
+		if isDeadLink(linkErr.Code) {
+			return fmt.Errorf("%w: %s: %s", customerror.ErrHosterUnavailable, linkErr.Code, linkErr.Message)
+		}
+		return fmt.Errorf("alldebrid link check: %s: %s", linkErr.Code, linkErr.Message)
 	}
 	return nil
 }
@@ -725,15 +758,15 @@ func (ad *AllDebrid) GetAvailableSlots(ctx context.Context) (int, error) {
 	return config.DefaultAvailableSlots, nil
 }
 
-// GetProfile returns the account profile, fetched once and then cached.
+// GetProfile returns the account profile, cached for an hour.
 func (ad *AllDebrid) GetProfile(ctx context.Context) (*types.Profile, error) {
-	return ad.profile.Get(0, func() (*types.Profile, error) { return ad.fetchProfile(ctx) })
+	return ad.profile.Get(profileCacheTTL, func() (*types.Profile, error) { return ad.fetchProfile(ctx, ad.client) })
 }
 
-func (ad *AllDebrid) fetchProfile(ctx context.Context) (*types.Profile, error) {
+func (ad *AllDebrid) fetchProfile(ctx context.Context, client *request.Client) (*types.Profile, error) {
 	var res UserProfileResponse
 
-	status, err := ad.doRequest(ctx, ad.client, "/user", nil, &res)
+	status, err := ad.doRequest(ctx, client, "/user", nil, &res)
 	if err != nil {
 		return nil, err
 	}
@@ -750,7 +783,10 @@ func (ad *AllDebrid) fetchProfile(ctx context.Context) (*types.Profile, error) {
 		return nil, fmt.Errorf("error getting user profile: %s", message)
 	}
 	userData := res.Data.User
-	expiration := time.Unix(userData.PremiumUntil, 0)
+	var expiration time.Time
+	if userData.PremiumUntil > 0 {
+		expiration = time.Unix(userData.PremiumUntil, 0)
+	}
 	profile := &types.Profile{
 		ID:         1,
 		Name:       ad.config.Name,
@@ -766,7 +802,7 @@ func (ad *AllDebrid) fetchProfile(ctx context.Context) (*types.Profile, error) {
 	case userData.IsTrial:
 		profile.Type = "trial"
 	default:
-		profile.Type = "free"
+		profile.Type = planFree
 	}
 	return profile, nil
 }
@@ -775,9 +811,17 @@ func (ad *AllDebrid) AccountManager() *account.Manager {
 	return ad.accountsManager
 }
 
-func (ad *AllDebrid) syncAccount(ctx context.Context, _ *account.Account) error {
-	// No account data to sync; an ended ctx is still reported, so Sync does not count it as a success.
-	return ctx.Err()
+func (ad *AllDebrid) syncAccount(ctx context.Context, acc *account.Account) error {
+	profile, err := ad.fetchProfile(ctx, acc.Client())
+	if err != nil {
+		return err
+	}
+	var expiration time.Time
+	if profile.Type != planFree {
+		expiration = profile.Expiration
+	}
+	acc.SetProfile(profile.Username, expiration)
+	return nil
 }
 
 func (ad *AllDebrid) SyncAccounts(ctx context.Context) {
@@ -841,11 +885,11 @@ func (ad *AllDebrid) Poll(
 	torrent *types.Torrent,
 	allowRestart bool,
 ) (*types.Torrent, types.Observation, error) {
-	statusCode, err := ad.updateTorrent(ctx, torrent)
+	data, err := ad.updateTorrent(ctx, torrent)
 	if err != nil {
 		return torrent, types.Observation{}, err
 	}
-	obs := observe(statusCode)
+	obs := observeMagnet(data)
 	obs.Provider, obs.ID = ad.config.Name, torrent.ID
 	obs.Progress, obs.Speed, obs.Seeders = torrent.Progress, torrent.Speed, torrent.Seeders
 	switch obs.Phase {
@@ -856,8 +900,9 @@ func (ad *AllDebrid) Poll(
 		}
 		if restartErr := ad.restartTorrent(ctx, torrent.ID); restartErr != nil {
 			return torrent, obs, fmt.Errorf(
-				"restart AllDebrid torrent %s after status code 7: %w",
+				"restart AllDebrid torrent %s after status code %d: %w",
 				torrent.ID,
+				data.StatusCode,
 				restartErr,
 			)
 		}

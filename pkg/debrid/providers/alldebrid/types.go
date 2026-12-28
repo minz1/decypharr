@@ -74,6 +74,8 @@ type UploadMagnetResponse struct {
 			Size             int64  `json:"size"`
 			Ready            bool   `json:"ready"`
 			ID               int    `json:"id"`
+
+			Error *errorResponse `json:"error"`
 		} `json:"magnets"`
 	}
 	Error *errorResponse `json:"error"`
@@ -184,6 +186,18 @@ type LinksListResponse struct {
 			Host     string `json:"host"`
 			Date     int64  `json:"date"`
 		} `json:"links"`
+	} `json:"data"`
+	Error *errorResponse `json:"error"`
+}
+
+type magnetFilesResponse struct {
+	Status string `json:"status"`
+	Data   struct {
+		Magnets []struct {
+			ID    json.Number    `json:"id"`
+			Files []MagnetFile   `json:"files"`
+			Error *errorResponse `json:"error"`
+		} `json:"magnets"`
 	} `json:"data"`
 	Error *errorResponse `json:"error"`
 }

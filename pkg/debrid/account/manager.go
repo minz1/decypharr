@@ -30,6 +30,7 @@ type Manager struct {
 	debrid              string
 	current             atomic.Pointer[Account]
 	accounts            *xsync.Map[string, *Account]
+	throttles           *xsync.Map[string, *request.Throttle]
 	logger              zerolog.Logger
 	lastNoActiveWarning atomic.Int64
 }
@@ -56,9 +57,10 @@ func NewManagerWithLimiters(
 ) *Manager {
 	logger := options.Logger
 	m := &Manager{
-		debrid:   debridConf.Name,
-		accounts: xsync.NewMap[string, *Account](),
-		logger:   logger,
+		debrid:    debridConf.Name,
+		accounts:  xsync.NewMap[string, *Account](),
+		throttles: xsync.NewMap[string, *request.Throttle](),
+		logger:    logger,
 	}
 	var firstAccount *Account
 	for idx, token := range debridConf.DownloadAPIKeys {
@@ -72,9 +74,11 @@ func NewManagerWithLimiters(
 		// Create request client with equivalent options
 		opts := []request.ClientOption{
 			request.WithRateLimiter(limiterFor(token)),
+			request.WithThrottle(m.Throttle(token)),
 			request.WithHeaders(headers),
 			request.WithMaxRetries(options.Retries),
-			request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway, statusRetryableNonStandard),
+			request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway,
+				http.StatusServiceUnavailable, statusRetryableNonStandard),
 		}
 		if debridConf.Proxy != "" {
 			opts = append(opts, request.WithProxy(debridConf.Proxy))
@@ -94,6 +98,11 @@ func NewManagerWithLimiters(
 	}
 	m.current.Store(firstAccount)
 	return m
+}
+
+func (m *Manager) Throttle(token string) *request.Throttle {
+	throttle, _ := m.throttles.LoadOrStore(token, new(request.Throttle))
+	return throttle
 }
 
 func (m *Manager) Active() []*Account {

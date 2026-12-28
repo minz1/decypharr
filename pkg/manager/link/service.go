@@ -185,6 +185,11 @@ func (s *Service) remember(url string, err error) {
 	s.validated.Store(url, validation{err: err, at: time.Now()})
 }
 
+func mayPass(err error) bool {
+	linkErr := GetLinkError(err)
+	return linkErr != nil && (linkErr.ShouldRetry() || linkErr.ShouldBackoff())
+}
+
 // retryInvalidLink reacts to a failed validation: swap accounts, or fetch a
 // fresh link. handled is false when the failure should just be recorded.
 func (s *Service) retryInvalidLink(
@@ -210,7 +215,9 @@ func (s *Service) retryInvalidLink(
 		// Account swap doesn't consume a re-insertion attempt.
 		dl, err := s.fetchAndValidate(ctx, entry, filename, attempt)
 		return dl, true, err
-	case linkErr.ShouldRefetch() || linkErr.ShouldRetry():
+	case linkErr.ShouldRetry() || linkErr.ShouldBackoff():
+		return types.DownloadLink{}, true, linkErr
+	case linkErr.ShouldRefetch():
 		dl, err := s.invalidateAndRefetch(ctx, entry, link, attempt)
 		if err != nil {
 			return dl, true, err
@@ -218,7 +225,9 @@ func (s *Service) retryInvalidLink(
 		// Check the replacement once and remember the outcome, so a link the
 		// CDN keeps rejecting costs one refetch per failureTTL, not one per read.
 		checkErr := s.validateLink(ctx, &dl)
-		s.remember(dl.DownloadLink, checkErr)
+		if !mayPass(checkErr) {
+			s.remember(dl.DownloadLink, checkErr)
+		}
 		if checkErr != nil {
 			return types.DownloadLink{}, true, checkErr
 		}
@@ -493,7 +502,11 @@ func (s *Service) validateLink(ctx context.Context, link *types.DownloadLink) er
 	// CDN edge and means what it means when streaming: a 404 or auth-shaped
 	// 4xx is a rotated or not-yet-served link, worth fetching again.
 	if errorCode := resp.Header.Get("X-Error"); errorCode != "" {
-		return ErrorCodeToLinkError(errorCode)
+		linkErr := ErrorCodeToLinkError(errorCode)
+		if linkErr.ShouldBackoff() {
+			linkErr.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+		}
+		return linkErr
 	}
 	return ClassifyStreamStatus(resp.StatusCode, resp.Header)
 }

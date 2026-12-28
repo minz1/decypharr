@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+
+	"github.com/sirrobot01/decypharr/pkg/debrid/types"
 )
 
 type apiError struct {
@@ -160,4 +162,15 @@ func (t *flexibleUnixTime) UnmarshalJSON(data []byte) error {
 		t.Unix = parsed
 	}
 	return nil
+}
+
+type transferTree struct {
+	files    map[string]types.File
+	links    []string
+	ready    bool
+	complete bool
+}
+
+func (e *apiError) Error() string {
+	return fmt.Sprintf("premiumize API error: %s (%s)", e.Message, e.Code)
 }

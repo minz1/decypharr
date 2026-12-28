@@ -15,6 +15,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
+	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
@@ -55,14 +56,25 @@ func (p *throttlingProvider) SubmitMagnet(context.Context, *types.Torrent) (*typ
 // throttled it, not on one that refused it for another reason.
 func TestThrottledSubmitWaitsOnTheProviderThatThrottledIt(t *testing.T) {
 	t.Parallel()
+	for name, refusal := range map[string]error{
+		"full slots": fmt.Errorf("torbox queued it: %w", customerror.ErrTooManyActiveDownloads),
+		"rate limit": fmt.Errorf("add torrent: %w", &request.ThrottledError{RetryAfter: time.Hour}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assertGrabWaitsOnTorBox(t, refusal)
+		})
+	}
+}
+
+func assertGrabWaitsOnTorBox(t *testing.T, refusal error) {
+	t.Helper()
 	m := withTestConfig(
 		t,
 		&Manager{work: testGroup(t), logger: zerolog.Nop(), clients: xsync.NewMap[string, debrid.Client]()},
 	)
 	m.clients.Store("realdebrid", &throttlingProvider{name: "realdebrid", err: customerror.ErrTorrentBlocked})
-	m.clients.Store("torbox", &throttlingProvider{
-		name: "torbox", err: fmt.Errorf("torbox queued it: %w", customerror.ErrTooManyActiveDownloads),
-	})
+	m.clients.Store("torbox", &throttlingProvider{name: "torbox", err: refusal})
 	entry := &storage.Entry{InfoHash: "hash", Name: "name"}
 	req := &ImportRequest{Magnet: &utils.Magnet{InfoHash: "hash", Name: "name"}}
 	msg := m.submitChild(t.Context(), entryChildCall{kind: grab.ChildSubmit, grab: grab.Grab{Entry: entry}, req: req})

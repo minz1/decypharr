@@ -29,3 +29,21 @@ const (
 	DefaultRetryDelay    = 500 * time.Millisecond
 	DefaultRetryDelayMax = 30 * time.Second
 )
+
+func ProviderRateLimit(provider string) string {
+	switch provider {
+	case "torbox":
+		return "300/minute"
+	case "alldebrid":
+		return "600/minute"
+	default:
+		return DefaultRateLimit
+	}
+}
+
+func ProviderRefreshInterval(provider string) string {
+	if provider == "torbox" {
+		return "30m"
+	}
+	return DefaultTorrentsRefreshInterval
+}

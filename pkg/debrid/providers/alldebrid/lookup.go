@@ -4,7 +4,6 @@ import (
 	"context"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
@@ -35,6 +34,6 @@ func (ad *AllDebrid) lookupTorrent(magnet magnetInfo) *types.Torrent {
 		Files:            make(map[string]types.File),
 		InfoHash:         magnet.Hash,
 		Debrid:           ad.config.Name,
-		Added:            time.Unix(magnet.CompletionDate, 0),
+		Added:            magnetAdded(magnet),
 	}
 }

@@ -65,3 +65,8 @@ type DownloadLinksResponse APIResponse[[]struct {
 	Host        string `json:"host"`
 	Size        int    `json:"size"`
 }]
+
+type errorResponse struct {
+	Error       string `json:"error"`
+	Description string `json:"error_description"`
+}

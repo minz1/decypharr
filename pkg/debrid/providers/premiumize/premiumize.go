@@ -7,16 +7,20 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -47,6 +51,8 @@ const (
 	maxFinalizingPolls = 15
 
 	statusError = "error"
+
+	linkScheme = "premiumize://"
 )
 
 var _ common.Client = (*Premiumize)(nil)
@@ -61,6 +67,7 @@ type Premiumize struct {
 	config                config.Debrid
 	profile               types.ProfileCache
 	options               types.ProviderOptions
+	transferFiles         sync.Map
 
 	// CheckStatus polling knobs; zero values select the defaults.
 	pollInterval       time.Duration
@@ -87,10 +94,13 @@ func New(
 		autoExpiresLinksAfter = defaultLinkExpiry
 	}
 
+	accounts := account.NewManager(dc, options, ratelimits["download"])
+
 	opts := []request.ClientOption{
 		request.WithHeaders(headers),
 		request.WithMaxRetries(options.Retries),
 		request.WithRateLimiter(ratelimits["main"]),
+		request.WithThrottle(accounts.Throttle(dc.APIKey)),
 		request.WithRetryableStatus(
 			http.StatusTooManyRequests,
 			http.StatusBadGateway,
@@ -106,7 +116,7 @@ func New(
 		Host:                  defaultHost,
 		APIKey:                dc.APIKey,
 		client:                request.New(_log, options.TLSConfig, opts...),
-		accountsManager:       account.NewManager(dc, options, ratelimits["download"]),
+		accountsManager:       accounts,
 		autoExpiresLinksAfter: autoExpiresLinksAfter,
 		logger:                _log,
 		config:                dc,
@@ -132,7 +142,11 @@ func (pm *Premiumize) endpoint(apiPath string) string {
 // do sends req, rejects non-2xx and "status":"error" envelopes, and decodes
 // the body into out.
 func (pm *Premiumize) do(req *http.Request, out any) error {
-	resp, err := pm.client.Do(req)
+	return send(pm.client, req, out)
+}
+
+func send(client *request.Client, req *http.Request, out any) error {
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
@@ -148,20 +162,39 @@ func (pm *Premiumize) do(req *http.Request, out any) error {
 			fmt.Errorf("premiumize API error: Status: %d || Body: %s", resp.StatusCode, string(body)), resp.StatusCode)
 	}
 
+	var envelope apiError
+	if unmarshalErr := json.Unmarshal(body, &envelope); unmarshalErr == nil && envelope.Status == statusError {
+		return mapAPIError(&envelope)
+	}
+
 	if len(bytes.TrimSpace(body)) == 0 || out == nil {
 		return nil
 	}
 
-	if unmarshalErr := json.Unmarshal(body, out); unmarshalErr != nil {
-		return unmarshalErr
-	}
+	return json.Unmarshal(body, out)
+}
 
-	var envelope apiError
-	if unmarshalErr := json.Unmarshal(body, &envelope); unmarshalErr == nil && envelope.Status == statusError {
-		return fmt.Errorf("premiumize API error: %s (%s)", envelope.Message, envelope.Code)
+func mapAPIError(e *apiError) error {
+	switch e.Code {
+	case "rate_limit_reached":
+		return &request.ThrottledError{}
+	case "account_limit_reached", "service_limit_reached":
+		return fmt.Errorf("%w: %w", customerror.ErrTrafficExceeded, e)
+	default:
+		return e
 	}
+}
 
-	return nil
+func hasCode(err error, codes ...string) bool {
+	apiErr, ok := errors.AsType[*apiError](err)
+	return ok && slices.Contains(codes, apiErr.Code)
+}
+
+func submitError(err error) error {
+	if hasCode(err, "invalid_request", "service_unsupported", "permanent_error") {
+		return fmt.Errorf("%w: %w", customerror.ErrReleaseFailed, err)
+	}
+	return err
 }
 
 func (pm *Premiumize) doForm(
@@ -196,7 +229,7 @@ func (pm *Premiumize) addMagnet(ctx context.Context, t *types.Torrent) (*types.T
 	var data transferCreateResponse
 	err := pm.doForm(ctx, http.MethodPost, "/api/transfer/create", url.Values{"src": {src}}, &data)
 	if err != nil {
-		return nil, err
+		return nil, submitError(err)
 	}
 	pm.applySubmittedTorrent(t, data)
 	return t, nil
@@ -229,7 +262,7 @@ func (pm *Premiumize) addTorrent(ctx context.Context, t *types.Torrent) (*types.
 
 	var data transferCreateResponse
 	if doErr := pm.do(req, &data); doErr != nil {
-		return nil, doErr
+		return nil, submitError(doErr)
 	}
 	pm.applySubmittedTorrent(t, data)
 	return t, nil
@@ -345,13 +378,17 @@ func (pm *Premiumize) refreshTorrent(ctx context.Context, t *types.Torrent) (typ
 }
 
 func (pm *Premiumize) DeleteTorrent(ctx context.Context, torrentID string) error {
-	return pm.doForm(
+	if err := pm.doForm(
 		ctx,
 		http.MethodPost,
 		"/api/transfer/delete",
 		url.Values{"id": {torrentID}},
 		nil,
-	)
+	); err != nil {
+		return err
+	}
+	pm.transferFiles.Delete(torrentID)
+	return nil
 }
 
 func (pm *Premiumize) IsAvailable(ctx context.Context, infohashes []string) (map[string]bool, error) {
@@ -402,6 +439,9 @@ func (pm *Premiumize) GetTorrents(ctx context.Context) ([]*types.Torrent, error)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				// A listing is whole or an error, never a partial list.
 				return nil, fmt.Errorf("list premiumize transfers: %w", ctxErr)
+			}
+			if _, throttled := errors.AsType[*request.ThrottledError](transferToTorrentErr); throttled {
+				return nil, fmt.Errorf("list premiumize transfers: %w", transferToTorrentErr)
 			}
 			pm.logger.Warn().Err(transferToTorrentErr).Str("transfer_id", tr.ID).Msg("Skipping Premiumize transfer")
 			continue
@@ -503,24 +543,42 @@ func (pm *Premiumize) filesForTransfer(
 	ctx context.Context,
 	tr premiumizeTransfer,
 ) (map[string]types.File, []string, bool, error) {
-	files := make(map[string]types.File)
-	links := make([]string, 0)
+	if cached, ok := pm.transferFiles.Load(tr.ID); ok {
+		if tree, isTree := cached.(transferTree); isTree {
+			return maps.Clone(tree.files), slices.Clone(tree.links), true, nil
+		}
+	}
+	tree, err := pm.readTransferFiles(ctx, tr)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if tree.ready && tree.complete {
+		pm.transferFiles.Store(tr.ID, transferTree{files: maps.Clone(tree.files), links: slices.Clone(tree.links)})
+	}
+	return tree.files, tree.links, tree.ready, nil
+}
+
+func (pm *Premiumize) readTransferFiles(ctx context.Context, tr premiumizeTransfer) (transferTree, error) {
+	tree := transferTree{files: make(map[string]types.File), links: make([]string, 0)}
 	if fileID := tr.FileID.String(); fileID != "" {
 		item, err := pm.itemDetails(ctx, fileID)
 		if err != nil {
-			return nil, nil, false, err
+			return transferTree{}, err
 		}
-		pm.addFile(files, &links, tr.ID, item.Name, item.Name, item.Size, item.ID, item.Link)
-		return files, links, item.Link != "", nil
+		pm.addFile(tree.files, &tree.links, tr.ID, item.Name, item.Name, item.Size, item.ID, item.Link)
+		tree.ready = item.Link != ""
+		tree.complete = tree.ready
+		return tree, nil
 	}
 	if folderID := tr.FolderID.String(); folderID != "" {
-		linkedFiles, err := pm.addFolderFiles(ctx, files, &links, tr.ID, folderID, "")
+		linked, unlinked, err := pm.addFolderFiles(ctx, tree.files, &tree.links, tr.ID, folderID, "")
 		if err != nil {
-			return nil, nil, false, err
+			return transferTree{}, err
 		}
-		return files, links, linkedFiles > 0, nil
+		tree.ready = linked > 0
+		tree.complete = unlinked == 0
 	}
-	return files, links, false, nil
+	return tree, nil
 }
 
 func (pm *Premiumize) itemDetails(ctx context.Context, id string) (*itemDetailsResponse, error) {
@@ -545,7 +603,7 @@ func (pm *Premiumize) addFolderFiles(
 	files map[string]types.File,
 	links *[]string,
 	transferID, folderID, prefix string,
-) (int, error) {
+) (int, int, error) {
 	var data folderListResponse
 	req, err := http.NewRequestWithContext(
 		ctx,
@@ -554,30 +612,40 @@ func (pm *Premiumize) addFolderFiles(
 		nil,
 	)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	if doErr := pm.do(req, &data); doErr != nil {
-		return 0, doErr
+		return 0, 0, doErr
 	}
 	// Count links from the full recursive tree, not just files that pass
 	// Decypharr's extension/size filters, so readiness reflects Premiumize.
-	linkedFiles := 0
+	linked, unlinked := 0, 0
 	for _, item := range data.Content {
 		itemPath := path.Join(prefix, item.Name)
 		if item.Type == "folder" {
-			n, addFolderFilesErr := pm.addFolderFiles(ctx, files, links, transferID, item.ID, itemPath)
+			subLinked, subUnlinked, addFolderFilesErr := pm.addFolderFiles(
+				ctx,
+				files,
+				links,
+				transferID,
+				item.ID,
+				itemPath,
+			)
 			if addFolderFilesErr != nil {
-				return 0, addFolderFilesErr
+				return 0, 0, addFolderFilesErr
 			}
-			linkedFiles += n
+			linked += subLinked
+			unlinked += subUnlinked
 			continue
 		}
 		if item.Link != "" {
-			linkedFiles++
+			linked++
+		} else {
+			unlinked++
 		}
 		pm.addFile(files, links, transferID, item.Name, itemPath, item.Size, item.ID, item.Link)
 	}
-	return linkedFiles, nil
+	return linked, unlinked, nil
 }
 
 func (pm *Premiumize) addFile(
@@ -599,6 +667,9 @@ func (pm *Premiumize) addFile(
 	fileName := filepath.Base(itemPath)
 	if _, exists := files[fileName]; exists {
 		fileName = itemPath
+	}
+	if id != "" {
+		link = linkScheme + id
 	}
 	files[fileName] = types.File{
 		TorrentID: transferID,
@@ -626,6 +697,9 @@ func (pm *Premiumize) fetchDownloadLink(
 	filename := file.Name
 	if file.ID != "" {
 		item, err := pm.itemDetails(ctx, file.ID)
+		if hasCode(err, "not_found") {
+			return types.DownloadLink{}, customerror.ErrHosterUnavailable
+		}
 		if err != nil {
 			return types.DownloadLink{}, err
 		}
@@ -679,13 +753,15 @@ func (pm *Premiumize) CheckFile(ctx context.Context, _, fileID string) error {
 		}
 		return nil
 	}
-	if fileID == "" {
+	itemID := strings.TrimPrefix(fileID, linkScheme)
+	if itemID == "" {
 		return customerror.ErrHosterUnavailable
 	}
-	if _, err := pm.itemDetails(ctx, fileID); err != nil {
-		return err
+	_, err := pm.itemDetails(ctx, itemID)
+	if hasCode(err, "not_found") {
+		return customerror.ErrHosterUnavailable
 	}
-	return nil
+	return err
 }
 
 func (pm *Premiumize) GetProfile(ctx context.Context) (*types.Profile, error) {
@@ -700,23 +776,8 @@ func (pm *Premiumize) getClientProfile(ctx context.Context, client *request.Clie
 	if err != nil {
 		return nil, err
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("premiumize API error: Status: %d || Body: %s", resp.StatusCode, string(body))
-	}
-	if unmarshalErr := json.Unmarshal(body, &data); unmarshalErr != nil {
-		return nil, unmarshalErr
-	}
-	if data.Status == statusError {
-		return nil, fmt.Errorf("premiumize API error: %s (%s)", data.Message, data.Code)
+	if sendErr := send(client, req, &data); sendErr != nil {
+		return nil, sendErr
 	}
 	expiration := time.Time{}
 	premium := int64(0)

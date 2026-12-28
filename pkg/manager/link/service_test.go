@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/puzpuzpuz/xsync/v4"
 	"github.com/rs/zerolog"
@@ -250,5 +251,62 @@ func TestGivingUpOnEmptyLinksCallsGiveUp(t *testing.T) {
 	}
 	if len(gaveUp) != 1 || gaveUp[0] != entry {
 		t.Fatalf("give-up calls = %d, want 1 with the entry", len(gaveUp))
+	}
+}
+
+type countingClient struct {
+	linkClient
+
+	minted  atomic.Int32
+	deleted atomic.Int32
+}
+
+func (c *countingClient) GetDownloadLink(ctx context.Context, id string, file *types.File) (types.DownloadLink, error) {
+	c.minted.Add(1)
+	return c.linkClient.GetDownloadLink(ctx, id, file)
+}
+
+func (c *countingClient) DeleteLink(context.Context, types.DownloadLink) error {
+	c.deleted.Add(1)
+	return nil
+}
+
+func TestPassingValidationFailureKeepsTheLink(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			var healthy atomic.Bool
+			cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if healthy.Load() {
+					return
+				}
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(status)
+			}))
+			t.Cleanup(cdn.Close)
+
+			client := &countingClient{url: cdn.URL}
+			clients := xsync.NewMap[string, debrid.Client]()
+			clients.Store("fake", client)
+			service := link.New(clients, nil, nil, nil, cdn.Client(), 0, nil, zerolog.Nop())
+
+			_, err := service.GetLink(t.Context(), testEntry(true), "a.mkv")
+			linkErr := link.GetLinkError(err)
+			if linkErr == nil {
+				t.Fatalf("GetLink() error = %v, want a link error", err)
+			}
+			if status == http.StatusTooManyRequests && linkErr.RetryAfter != time.Minute {
+				t.Fatalf("RetryAfter = %s", linkErr.RetryAfter)
+			}
+			if client.minted.Load() != 1 || client.deleted.Load() != 0 {
+				t.Fatalf("minted %d and deleted %d links, want 1 and 0", client.minted.Load(), client.deleted.Load())
+			}
+
+			healthy.Store(true)
+			if _, recovered := service.GetLink(t.Context(), testEntry(true), "a.mkv"); recovered != nil {
+				t.Fatalf("GetLink() after recovery error = %v", recovered)
+			}
+		})
 	}
 }

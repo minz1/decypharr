@@ -12,6 +12,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
+	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	"github.com/sirrobot01/decypharr/pkg/debrid/common"
 	debridTypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
@@ -94,6 +95,11 @@ const percentScale = 100.0
 
 func isTooManyActiveDownloads(err error) bool {
 	return errors.Is(err, customerror.ErrTooManyActiveDownloads)
+}
+
+func heldBack(err error) bool {
+	_, throttled := errors.AsType[*request.ThrottledError](err)
+	return throttled || isTooManyActiveDownloads(err)
 }
 
 // transientStatusError reports whether a status check failed for a reason
@@ -241,7 +247,7 @@ func (m *Manager) sendToDebrid(
 		}
 		if err != nil {
 			errs = append(errs, err)
-			if isTooManyActiveDownloads(err) {
+			if heldBack(err) {
 				throttled = append(throttled, db.Config().Name)
 			}
 			continue
@@ -272,7 +278,7 @@ func isPermanentRefusal(err error) bool {
 	return ok && typed.IsPermanent()
 }
 
-// throttledError names the providers whose active-download cap refused a submit.
+// throttledError names the providers that refused a submit for now: a full active-download cap or a rate limit.
 type throttledError struct {
 	providers []string
 	err       error

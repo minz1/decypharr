@@ -5,11 +5,9 @@ import (
 	"crypto/tls"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,6 +52,13 @@ type Client struct {
 	retryableStatus map[int]struct{}
 	logger          zerolog.Logger
 	proxy           string
+	throttle        *Throttle
+}
+
+func WithThrottle(throttle *Throttle) ClientOption {
+	return func(c *Client) {
+		c.throttle = throttle
+	}
 }
 
 // WithMaxRetries sets the maximum number of retry attempts.
@@ -118,25 +123,16 @@ func WithTransport(rt http.RoundTripper) ClientOption {
 	}
 }
 
+type singleAttemptKey struct{}
+
+func (c *Client) DoOnce(req *http.Request) (*http.Response, error) {
+	return c.Do(req.WithContext(context.WithValue(req.Context(), singleAttemptKey{}, true)))
+}
+
 // Do performs an HTTP request with retries for certain status codes.
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
-	// Apply headers
-	c.headersMu.RLock()
-	if c.headers != nil {
-		for key, value := range c.headers {
-			req.Header.Set(key, value)
-		}
-	}
-	c.headersMu.RUnlock()
-
-	// Apply rate limiting
-	if c.rateLimiter != nil {
-		select {
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
-		default:
-			c.rateLimiter.Take()
-		}
+	if err := c.prepare(req); err != nil {
+		return nil, err
 	}
 
 	// Convert to retryablehttp request
@@ -173,6 +169,28 @@ func (c *Client) MakeRequest(req *http.Request) ([]byte, error) {
 	return bodyBytes, nil
 }
 
+func (c *Client) prepare(req *http.Request) error {
+	c.headersMu.RLock()
+	for key, value := range c.headers {
+		req.Header.Set(key, value)
+	}
+	c.headersMu.RUnlock()
+
+	if wait := c.throttle.Remaining(); wait > 0 {
+		return &ThrottledError{RetryAfter: wait}
+	}
+
+	if c.rateLimiter != nil {
+		select {
+		case <-req.Context().Done():
+			return req.Context().Err()
+		default:
+			c.rateLimiter.Take()
+		}
+	}
+	return nil
+}
+
 // retryAfterBackoff extends DefaultBackoff with Retry-After header support.
 // When a 429 response carries a Retry-After header decypharr waits exactly as
 // long as the server requests (capped at maxWait) instead of using jittered
@@ -184,32 +202,12 @@ func retryAfterBackoff(minWait, maxWait time.Duration, attemptNum int, resp *htt
 	return retryablehttp.DefaultBackoff(minWait, maxWait, attemptNum, resp)
 }
 
-// retryAfter returns the positive wait a 429 response asks for, either as
-// delay-seconds or as an HTTP date. Huge second counts saturate instead of
-// overflowing into a negative duration.
 func retryAfter(resp *http.Response) (time.Duration, bool) {
 	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
 		return 0, false
 	}
-	ra := resp.Header.Get("Retry-After")
-	if ra == "" {
-		return 0, false
-	}
-	if secs, err := strconv.ParseInt(ra, 10, 64); err == nil {
-		if secs <= 0 {
-			return 0, false
-		}
-		if secs > int64(math.MaxInt64/time.Second) {
-			return math.MaxInt64, true
-		}
-		return time.Duration(secs) * time.Second, true
-	}
-	if t, err := http.ParseTime(ra); err == nil {
-		if wait := time.Until(t); wait > 0 {
-			return wait, true
-		}
-	}
-	return 0, false
+	wait := RetryAfter(resp)
+	return wait, wait > 0
 }
 
 // New creates an HTTP client. logger receives the client's own diagnostics;
@@ -279,6 +277,11 @@ func New(logger zerolog.Logger, tlsConfig *tls.Config, options ...ClientOption) 
 	retryClient.Logger = nil
 	retryClient.Backoff = retryAfterBackoff
 	retryClient.ErrorHandler = giveUp
+	retryClient.RequestLogHook = func(_ retryablehttp.Logger, _ *http.Request, attempt int) {
+		if attempt > 0 && client.rateLimiter != nil {
+			client.rateLimiter.Take()
+		}
+	}
 
 	// Custom retry policy based on retryable status codes
 	retryClient.CheckRetry = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
@@ -287,10 +290,20 @@ func New(logger zerolog.Logger, tlsConfig *tls.Config, options ...ClientOption) 
 			return false, ctx.Err()
 		}
 
+		if ctx.Value(singleAttemptKey{}) != nil {
+			return false, nil
+		}
+
 		// Use the default policy for transport errors. HTTP responses use the
 		// configured status list so provider errors retain their response body.
 		if err != nil || resp == nil {
 			return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
+		}
+
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if throttled := client.coolDown(resp, retryClient.RetryWaitMax); throttled != nil {
+				return false, throttled
+			}
 		}
 
 		_, retry := client.retryableStatus[resp.StatusCode]
@@ -300,6 +313,18 @@ func New(logger zerolog.Logger, tlsConfig *tls.Config, options ...ClientOption) 
 	client.client = retryClient
 
 	return client
+}
+
+func (c *Client) coolDown(resp *http.Response, longestRetryWait time.Duration) error {
+	wait := RetryAfter(resp)
+	if c.throttle.Trip(wait) {
+		c.logger.Warn().Dur("retry_after", wait).Str("host", resp.Request.URL.Host).
+			Msg("Provider rate limit reached, pausing requests")
+	}
+	if wait > longestRetryWait {
+		return &ThrottledError{RetryAfter: wait}
+	}
+	return nil
 }
 
 // ParseProxy parses a proxy URL: http://, https://, socks5:// or socks5h://
@@ -390,6 +415,10 @@ func giveUp(resp *http.Response, err error, attempts int) (*http.Response, error
 	}
 	if err != nil {
 		return nil, fmt.Errorf("%s giving up after %d attempt(s): %w", target, attempts, err)
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		return nil, fmt.Errorf("%s giving up after %d attempt(s): %w",
+			target, attempts, &ThrottledError{RetryAfter: RetryAfter(resp)})
 	}
 	return nil, customerror.NewProviderStatusError(
 		fmt.Errorf("%s giving up after %d attempt(s): HTTP %d", target, attempts, resp.StatusCode),
