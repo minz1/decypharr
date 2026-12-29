@@ -68,11 +68,10 @@ type failoverState struct {
 	attempts     map[string]int
 	perProvider  int
 
-	missingIDs       map[string]struct{}
-	missingBackbones map[string]struct{}
-	unproven         bool
-	acquire          acquireFaults
-	transient        error
+	missingIDs map[string]struct{}
+	unproven   bool
+	acquire    acquireFaults
+	transient  error
 }
 
 func hasTimeoutNode(err error) bool { return hasNode(err, timedOut) }
@@ -92,12 +91,6 @@ func (s *failoverState) track(provider config.UsenetProvider, outcome attemptOut
 		s.missingIDs = make(map[string]struct{})
 	}
 	s.missingIDs[provider.ID()] = struct{}{}
-	if provider.Backbone != "" {
-		if s.missingBackbones == nil {
-			s.missingBackbones = make(map[string]struct{})
-		}
-		s.missingBackbones[provider.Backbone] = struct{}{}
-	}
 }
 
 func (s *failoverState) withTransient(err error) error {
@@ -113,13 +106,9 @@ func (s *failoverState) provenMissingEverywhere(providers []config.UsenetProvide
 		return false
 	}
 	for _, p := range providers {
-		if _, ok := s.missingIDs[p.ID()]; ok {
-			continue
+		if _, ok := s.missingIDs[p.ID()]; !ok {
+			return false
 		}
-		if _, ok := s.missingBackbones[p.Backbone]; p.Backbone != "" && ok {
-			continue
-		}
-		return false
 	}
 	return true
 }

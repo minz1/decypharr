@@ -260,11 +260,11 @@ func TestFailoverEveryProvider430IsNotFoundEverywhere(t *testing.T) {
 	}
 }
 
-func TestFailoverSharedBackbone430CoversTheLabel(t *testing.T) {
+func TestFailoverSharedBackbone430IsNotProof(t *testing.T) {
 	t.Parallel()
 	client := twoHosts(t, "shared", "shared")
 	seen, answer, err := runScripted(t, client, true, map[string][]scriptStep{"a": {notFound430()}})
-	if answer.Kind() != AnswerMissing || !slices.Equal(seen, []string{"a"}) {
+	if answer.Kind() == AnswerMissing || !IsArticleNotFoundError(err) || !slices.Equal(seen, []string{"a"}) {
 		t.Fatalf("err = %v, seen = %v", err, seen)
 	}
 }
@@ -298,8 +298,8 @@ func TestFailoverBackupCoverage(t *testing.T) {
 		failoverProvider("127.0.0.1", port, "b", 2, "shared", true),
 	)
 	_, answer, err = runScripted(t, labelled, true, map[string][]scriptStep{"a": {notFound430()}})
-	if answer.Kind() != AnswerMissing {
-		t.Fatalf("labelled backup not covered: %v", err)
+	if answer.Kind() == AnswerMissing {
+		t.Fatalf("unasked labelled backup counted as covered: %v", err)
 	}
 }
 
@@ -563,6 +563,16 @@ func cancelAroundBackoff(t *testing.T, port int, timerFirst bool) (Answer, int32
 	}
 	got := <-done
 	return got.answer, attempts.Load(), got.err
+}
+
+func TestFailoverEveryBackboneAskedAndMissingIsProof(t *testing.T) {
+	t.Parallel()
+	client := twoHosts(t, "one", "two")
+	script := map[string][]scriptStep{"a": {notFound430()}, "b": {notFound430()}}
+	seen, answer, err := runScripted(t, client, true, script)
+	if answer.Kind() != AnswerMissing || !slices.Equal(seen, []string{"a", "b"}) {
+		t.Fatalf("answer = %v, err = %v, seen = %v", answer, err, seen)
+	}
 }
 
 func stallingPort(t *testing.T) int {
