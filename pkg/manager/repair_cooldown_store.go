@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"time"
@@ -25,14 +26,13 @@ const (
 )
 
 type cooldownRow struct {
-	Kind     string    `json:"kind"`
-	Key      string    `json:"key"`
-	Provider string    `json:"provider"`
-	Until    time.Time `json:"until"`
+	Kind      string               `json:"kind"`
+	Key       string               `json:"key"`
+	Providers map[string]time.Time `json:"providers"`
 }
 
 func (r cooldownRow) storeKey() (string, error) {
-	data, err := json.Marshal([]string{r.Kind, r.Key, r.Provider})
+	data, err := json.Marshal([]string{r.Kind, r.Key})
 	if err != nil {
 		return "", fmt.Errorf("encode cooldown key: %w", err)
 	}
@@ -68,27 +68,31 @@ func (s *cooldownStore) load(now time.Time) ([]cooldownRow, error) {
 			s.logger.Warn().Err(err).Msg("Skipped an unreadable re-insert cooldown row")
 			return nil
 		}
-		switch {
-		case row.Kind != rowReinsertRefused:
-		case now.Before(row.Until):
-			live = append(live, row)
-		default:
-			ended = append(ended, row)
+		if row.Kind != rowReinsertRefused {
+			return nil
 		}
+		maps.DeleteFunc(row.Providers, func(_ string, until time.Time) bool { return !until.After(now) })
+		if len(row.Providers) == 0 {
+			ended = append(ended, row)
+			return nil
+		}
+		live = append(live, row)
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read cooldown store: %w", err)
 	}
-	s.remove(ended...)
+	for _, row := range ended {
+		s.remove(row)
+	}
 	return live, nil
 }
 
-func (s *cooldownStore) put(rows ...cooldownRow) {
-	if s == nil || len(rows) == 0 {
+func (s *cooldownStore) put(row cooldownRow) {
+	if s == nil {
 		return
 	}
-	err := s.apply(rows, func(key string, row cooldownRow) error {
+	err := s.write(row, func(key string) error {
 		data, err := json.Marshal(row)
 		if err != nil {
 			return fmt.Errorf("encode cooldown row: %w", err)
@@ -100,11 +104,11 @@ func (s *cooldownStore) put(rows ...cooldownRow) {
 	}
 }
 
-func (s *cooldownStore) remove(rows ...cooldownRow) {
-	if s == nil || len(rows) == 0 {
+func (s *cooldownStore) remove(row cooldownRow) {
+	if s == nil {
 		return
 	}
-	err := s.apply(rows, func(key string, _ cooldownRow) error {
+	err := s.write(row, func(key string) error {
 		if err := s.kv.Delete(key); !errors.Is(err, appendstore.ErrKeyNotFound) {
 			return err
 		}
@@ -117,17 +121,12 @@ func (s *cooldownStore) remove(rows ...cooldownRow) {
 	}
 }
 
-func (s *cooldownStore) apply(rows []cooldownRow, write func(string, cooldownRow) error) error {
-	var failed []error
-	for _, row := range rows {
-		key, err := row.storeKey()
-		if err == nil {
-			err = write(key, row)
-		}
-		failed = append(failed, err)
+func (s *cooldownStore) write(row cooldownRow, apply func(key string) error) error {
+	key, err := row.storeKey()
+	if err != nil {
+		return err
 	}
-	failed = append(failed, s.kv.Sync())
-	return errors.Join(failed...)
+	return errors.Join(apply(key), s.kv.Sync())
 }
 
 func (s *cooldownStore) close() error {

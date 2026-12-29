@@ -3,7 +3,6 @@ package manager
 import (
 	"context"
 	"maps"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +29,7 @@ type repairTable struct {
 
 	disk  sync.Mutex
 	rows  *cooldownStore
-	saved map[string]map[string]bool
+	saved map[string]map[string]time.Time
 }
 
 func (t *repairTable) open(path string, now time.Time, logger zerolog.Logger) error {
@@ -49,8 +48,10 @@ func (t *repairTable) open(path string, now time.Time, logger zerolog.Logger) er
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, row := range live {
-		t.setLocked(row.Key, row.Provider, row.Until)
-		t.noteSaved(row.Key, row.Provider)
+		for provider, until := range row.Providers {
+			t.setLocked(row.Key, provider, until)
+			t.noteSaved(row.Key, provider, until)
+		}
 	}
 	return nil
 }
@@ -63,14 +64,20 @@ func (t *repairTable) close() error {
 	return rows.close()
 }
 
-func (t *repairTable) noteSaved(key, provider string) {
+func (t *repairTable) noteSaved(key, provider string, until time.Time) {
 	if t.saved == nil {
-		t.saved = make(map[string]map[string]bool)
+		t.saved = make(map[string]map[string]time.Time)
 	}
 	if t.saved[key] == nil {
-		t.saved[key] = make(map[string]bool)
+		t.saved[key] = make(map[string]time.Time)
 	}
-	t.saved[key][provider] = true
+	t.saved[key][provider] = until
+}
+
+func (t *repairTable) savedRow(key string, now time.Time) cooldownRow {
+	providers := t.saved[key]
+	maps.DeleteFunc(providers, func(_ string, until time.Time) bool { return !until.After(now) })
+	return cooldownRow{Kind: rowReinsertRefused, Key: key, Providers: maps.Clone(providers)}
 }
 
 func (t *repairTable) entry(key string) *keyRepair {
@@ -167,30 +174,33 @@ func (t *repairTable) refuse(key, provider string, now time.Time) {
 	if t.rows == nil {
 		return
 	}
-	t.noteSaved(key, provider)
-	t.rows.put(cooldownRow{Kind: rowReinsertRefused, Key: key, Provider: provider, Until: until})
+	t.noteSaved(key, provider, until)
+	t.rows.put(t.savedRow(key, now))
 }
 
-func (t *repairTable) shorten(key string, providers []string, until time.Time) {
+func (t *repairTable) shorten(key string, providers []string, until, now time.Time) {
 	key = strings.ToLower(key)
 	t.disk.Lock()
 	defer t.disk.Unlock()
-	var rewrite []cooldownRow
+	rewrite := false
 	t.mu.Lock()
 	if k := t.keys[key]; k != nil {
 		for _, provider := range providers {
-			if current, ok := k.failedUntil[provider]; !ok || !current.After(until) {
+			current, ok := k.failedUntil[provider]
+			if !ok || !current.After(until) {
 				continue
 			}
 			k.failedUntil[provider] = until
-			if t.saved[key][provider] {
-				rewrite = append(rewrite,
-					cooldownRow{Kind: rowReinsertRefused, Key: key, Provider: provider, Until: until})
+			if saved, onDisk := t.saved[key][provider]; onDisk && saved.Equal(current) {
+				t.noteSaved(key, provider, until)
+				rewrite = true
 			}
 		}
 	}
 	t.mu.Unlock()
-	t.rows.put(rewrite...)
+	if rewrite {
+		t.rows.put(t.savedRow(key, now))
+	}
 }
 
 func (t *repairTable) postpone(key string, until time.Time) {
@@ -231,13 +241,10 @@ func (t *repairTable) reset(key string) {
 		t.prune(key, k)
 	}
 	t.mu.Unlock()
-	providers := slices.Collect(maps.Keys(t.saved[key]))
-	delete(t.saved, key)
-	rows := make([]cooldownRow, 0, len(providers))
-	for _, provider := range providers {
-		rows = append(rows, cooldownRow{Kind: rowReinsertRefused, Key: key, Provider: provider})
+	if _, onDisk := t.saved[key]; onDisk {
+		delete(t.saved, key)
+		t.rows.remove(cooldownRow{Kind: rowReinsertRefused, Key: key})
 	}
-	t.rows.remove(rows...)
 }
 
 func (t *repairTable) size() int {

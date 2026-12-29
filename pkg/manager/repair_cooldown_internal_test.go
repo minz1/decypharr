@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -388,8 +389,14 @@ func TestOpeningDropsEndedRowsAndKeepsUnknownKinds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), cooldownFileName)
 	store := cooldownFile(t, path)
 	rows := map[string]cooldownRow{
-		"ended":   {Kind: rowReinsertRefused, Key: "k", Provider: "ended", Until: time.Now().Add(-time.Minute)},
-		"unknown": {Kind: "later_kind", Key: "k", Provider: "unknown", Until: time.Now().Add(time.Hour)},
+		"ended": {
+			Kind: rowReinsertRefused, Key: "k",
+			Providers: map[string]time.Time{"ended": time.Now().Add(-time.Minute)},
+		},
+		"unknown": {
+			Kind: "later_kind", Key: "k",
+			Providers: map[string]time.Time{"unknown": time.Now().Add(time.Hour)},
+		},
 	}
 	for _, row := range rows {
 		key, err := row.storeKey()
@@ -428,7 +435,7 @@ func TestOpeningDropsEndedRowsAndKeepsUnknownKinds(t *testing.T) {
 	if err := store.ForEach(func(_ string, value []byte) error {
 		var row cooldownRow
 		if json.Unmarshal(value, &row) == nil {
-			kept = append(kept, row.Provider)
+			kept = append(kept, slices.Collect(maps.Keys(row.Providers))...)
 		}
 		return nil
 	}); err != nil {
@@ -436,6 +443,72 @@ func TestOpeningDropsEndedRowsAndKeepsUnknownKinds(t *testing.T) {
 	}
 	if !slices.Equal(kept, []string{"unknown"}) {
 		t.Fatalf("rows kept = %v, want only the unknown kind", kept)
+	}
+}
+
+func TestAResetTornByACrashClearsEveryProviderOrNone(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), cooldownFileName)
+	apply := func(change func(*repairTable)) []byte {
+		var table repairTable
+		if err := table.open(path, time.Now(), zerolog.Nop()); err != nil {
+			t.Fatal(err)
+		}
+		change(&table)
+		if err := table.close(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	before := apply(func(table *repairTable) {
+		table.refuse("k", "a", time.Now())
+		table.refuse("k", "b", time.Now())
+	})
+	after := apply(func(table *repairTable) { table.reset("k") })
+	if len(after) <= len(before) || !bytes.HasPrefix(after, before) {
+		t.Fatal("the reset was not appended to the refusals")
+	}
+
+	for cut := len(before); cut <= len(after); cut++ {
+		torn := filepath.Join(t.TempDir(), cooldownFileName)
+		if err := os.WriteFile(torn, after[:cut], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var table repairTable
+		if err := table.open(torn, time.Now(), zerolog.Nop()); err != nil {
+			t.Fatalf("cut at %d: %v", cut, err)
+		}
+		_, a := table.cooling("k", "a", time.Now())
+		_, b := table.cooling("k", "b", time.Now())
+		if err := table.close(); err != nil {
+			t.Fatal(err)
+		}
+		if a != b || (cut == len(after) && a) {
+			t.Fatalf("cut at %d of %d: a cooling = %v, b cooling = %v", cut, len(after), a, b)
+		}
+	}
+}
+
+func TestAShortenedCooldownDoesNotReviveAnExpiredRow(t *testing.T) {
+	t.Parallel()
+	h := newCooldownHarness(t, decliner("a"),
+		&scriptedProvider{name: "b", refuse: &net.OpError{Op: "dial", Err: errors.New("refused")}})
+	h.m.fixer.repairs.refuse(droppedHash, "b", time.Now().Add(-reinsertCooldown-time.Minute))
+	h.m.fixer.repairs.refuse(droppedHash, "a", time.Now().Add(-time.Hour))
+
+	_, err := h.fix(t)
+	deferredUntil(t, err)
+	h.restart(t, "a", "b")
+
+	if _, ok := h.m.fixer.repairs.cooling(droppedHash, "b", time.Now()); ok {
+		t.Fatal("a transport failure was written to disk over an expired refusal")
+	}
+	if _, ok := h.m.fixer.repairs.cooling(droppedHash, "a", time.Now()); !ok {
+		t.Fatal("the live refusal was lost")
 	}
 }
 

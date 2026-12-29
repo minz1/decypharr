@@ -247,7 +247,7 @@ func (f *Fixer) deferRepair(
 	lastErr error,
 	attempts int,
 ) (*FixResult, error) {
-	f.repairs.shorten(entry.InfoHash, refused, until)
+	f.repairs.shorten(entry.InfoHash, refused, until, time.Now())
 	f.repairs.postpone(entry.InfoHash, until)
 	err := &repair.DeferredError{Until: until, Refusal: lastErr}
 	f.manager.logger.Debug().
