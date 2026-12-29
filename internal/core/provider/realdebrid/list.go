@@ -11,70 +11,109 @@ import (
 
 const (
 	listLimit   = 5000
+	maxPages    = 500
 	totalHeader = "X-Total-Count"
+	unknown     = -1
 )
 
+type scan struct {
+	seen     map[string]bool
+	torrents []provider.ListedTorrent
+	rows     int
+	total    int
+	doubt    string
+}
+
 func (c *Client) List(ctx context.Context) provider.ListResult {
-	query := url.Values{"offset": {"0"}, "limit": {strconv.Itoa(listLimit)}}
-	reply, fault := c.Exchange(ctx, provider.Get("/torrents", query))
-	switch {
-	case fault.Failed():
-		return provider.ListFailure(c.Scope(), fault)
-	case reply.Unsettled():
-		return provider.ListResult{Reason: "the listing was redirected"}
-	case reply.NoContent():
-		return empty(reply.Header.Values(totalHeader))
+	s := &scan{seen: map[string]bool{}, total: unknown}
+	for range maxPages {
+		query := url.Values{"offset": {strconv.Itoa(s.rows)}, "limit": {strconv.Itoa(listLimit)}}
+		reply, fault := c.Exchange(ctx, provider.Get("/torrents", query))
+		switch {
+		case fault.Failed():
+			return provider.ListFailure(c.Scope(), fault)
+		case reply.Unsettled():
+			return provider.ListResult{Torrents: s.torrents, Reason: "the listing was redirected"}
+		case reply.NoContent():
+			return s.ended(reply.Header.Values(totalHeader))
+		}
+		var rows []wire.TorrentsResponse
+		if fault = classify(reply); !fault.Failed() {
+			fault = reply.Decode(&rows)
+		}
+		if fault.Failed() {
+			return provider.ListFailure(c.Scope(), fault)
+		}
+		if s.add(rows, reply.Header.Values(totalHeader)) {
+			return s.result()
+		}
 	}
-	var rows []wire.TorrentsResponse
-	if fault = classify(reply); !fault.Failed() {
-		fault = reply.Decode(&rows)
+	return provider.ListResult{Torrents: s.torrents, Reason: "too many pages"}
+}
+
+func (s *scan) add(rows []wire.TorrentsResponse, totals []string) bool {
+	if rows == nil {
+		s.distrust("no rows")
+		return true
 	}
-	if fault.Failed() {
-		return provider.ListFailure(c.Scope(), fault)
-	}
-	out := provider.ListResult{Reason: unproven(rows, reply.Header.Values(totalHeader))}
-	out.Settled = out.Reason == ""
+	s.count(totals)
+	fresh := 0
 	for _, row := range rows {
-		if !provider.Named(row.ID) {
+		if row.ID == "" || s.seen[row.ID] {
+			s.distrust("an empty or repeated id")
 			continue
 		}
-		out.Torrents = append(out.Torrents, provider.ListedTorrent{
-			ProviderTorrentID: row.ID, InfoHash: row.Hash, Name: provider.SafeName(row.Filename, row.ID),
-			Size: row.Bytes, AddedAt: row.Added,
-		})
-	}
-	return out
-}
-
-func empty(totals []string) provider.ListResult {
-	if len(totals) > 0 && totals[0] != "0" {
-		return provider.ListResult{Reason: "no content, but the total count is not zero"}
-	}
-	return provider.ListResult{Settled: true}
-}
-
-func unproven(rows []wire.TorrentsResponse, totals []string) string {
-	if rows == nil {
-		return "no rows"
-	}
-	seen := make(map[string]bool, len(rows))
-	for _, row := range rows {
-		if row.ID == "" || seen[row.ID] {
-			return "an empty or repeated id"
+		s.seen[row.ID], fresh = true, fresh+1
+		if provider.Named(row.ID) {
+			s.torrents = append(s.torrents, provider.ListedTorrent{
+				ProviderTorrentID: row.ID, InfoHash: row.Hash, Name: provider.SafeName(row.Filename, row.ID),
+				Size: row.Bytes, AddedAt: row.Added,
+			})
 		}
-		seen[row.ID] = true
 	}
+	s.rows += len(rows)
+	if fresh == 0 || (s.total == unknown && len(rows) < listLimit) {
+		return true
+	}
+	return s.total != unknown && s.rows >= s.total
+}
+
+func (s *scan) count(totals []string) {
 	if len(totals) != 1 {
-		return "the total count header is missing or repeated"
+		s.distrust("the total count header is missing or repeated")
+		return
 	}
 	total, err := strconv.Atoi(totals[0])
 	switch {
 	case err != nil || total < 0 || strconv.Itoa(total) != totals[0]:
-		return "the total count is not canonical"
-	case total != len(rows):
-		return "the total count differs from the rows"
-	case total >= listLimit:
-		return "the listing may be truncated"
+		s.distrust("the total count is not canonical")
+	case s.total != unknown && total != s.total:
+		s.distrust("the total count changed between pages")
+		s.total = total
+	default:
+		s.total = total
 	}
-	return ""
+}
+
+func (s *scan) distrust(reason string) {
+	if s.doubt == "" {
+		s.doubt = reason
+	}
+}
+
+func (s *scan) ended(totals []string) provider.ListResult {
+	if len(totals) > 0 && totals[0] != strconv.Itoa(s.rows) {
+		s.distrust("no content, but the total count says there is more")
+	}
+	if s.total == unknown {
+		s.total = s.rows
+	}
+	return s.result()
+}
+
+func (s *scan) result() provider.ListResult {
+	if s.total != s.rows {
+		s.distrust("the total count differs from the rows")
+	}
+	return provider.ListResult{Torrents: s.torrents, Settled: s.doubt == "", Reason: s.doubt}
 }

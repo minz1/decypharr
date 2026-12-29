@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,7 +52,7 @@ func NewBase(config Config, defaultName, defaultURL string) (Base, error) {
 	}
 	require(config.AccountID != "", "no account id")
 	require(config.APIKey != "", "no API key")
-	require(config.HTTP != nil, "no HTTP client")
+	require(!isNil(config.HTTP), "no HTTP client")
 	require(config.SettleWindow >= 0, "negative settle window")
 	if err := errors.Join(problems...); err != nil {
 		return Base{}, fmt.Errorf("provider %s: %w", config.Name, err)
@@ -63,7 +66,32 @@ func NewBase(config Config, defaultName, defaultURL string) (Base, error) {
 	if config.Wait == nil {
 		config.Wait = wait
 	}
+	config.HTTP = withoutRedirects(config.HTTP)
 	return Base{config: config}, nil
+}
+
+func isNil(value any) bool {
+	reflected := reflect.ValueOf(value)
+	nillable := []reflect.Kind{
+		reflect.Pointer,
+		reflect.Func,
+		reflect.Map,
+		reflect.Chan,
+		reflect.Slice,
+		reflect.Interface,
+		reflect.UnsafePointer,
+	}
+	return !reflected.IsValid() || slices.Contains(nillable, reflected.Kind()) && reflected.IsNil()
+}
+
+func withoutRedirects(doer Doer) Doer {
+	client, ok := doer.(*http.Client)
+	if !ok {
+		return doer
+	}
+	clone := *client
+	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &clone
 }
 
 func wait(ctx context.Context, d time.Duration) error {

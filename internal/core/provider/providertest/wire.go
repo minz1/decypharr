@@ -134,6 +134,12 @@ func (w *Wire) Requests(route string) []Received {
 	})
 }
 
+func (w *Wire) requestsSeen() []Received {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.requests)
+}
+
 func (w *Wire) Total() int {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -51,7 +51,7 @@ func (c *Client) classify(reply provider.Reply) provider.Fault {
 	unread := reply.Decode(&body)
 	switch {
 	case !unread.Failed() && body.Error != "":
-		return c.refusal(body.Error, fault)
+		return c.refusal(body.Error, reply)
 	case fault.Failed() || reply.NoContent():
 		return fault
 	case unread.Failed():
@@ -62,23 +62,23 @@ func (c *Client) classify(reply provider.Reply) provider.Fault {
 	return provider.Fault{}
 }
 
-func (c *Client) refusal(code string, fault provider.Fault) provider.Fault {
-	if !fault.Failed() {
-		fault = provider.TransientFault("")
+func (c *Client) refusal(code string, reply provider.Reply) provider.Fault {
+	if code == "floodDetected" {
+		c.Cooldown(floodPause)
 	}
-	fault.Reason = "Debrid-Link: " + code
+	return reply.Explain(kindOf(code), "Debrid-Link: "+code)
+}
+
+func kindOf(code string) provider.FaultKind {
 	switch code {
 	case "badId":
-		fault.Kind = provider.FaultMissing
+		return provider.FaultMissing
 	case "fileNotAvailable":
-		fault.Kind = provider.FaultRejected
+		return provider.FaultRejected
 	case "badToken", "badSign", "expired_token", "notPremium":
-		fault.Kind = provider.FaultAccount
-	case "floodDetected":
-		c.Cooldown(floodPause)
-		fault.Kind = provider.FaultTransient
+		return provider.FaultAccount
 	}
-	return fault
+	return provider.FaultTransient
 }
 
 func (c *Client) Poll(ctx context.Context, placement outcome.PlacementContext) provider.PollResult {
@@ -99,11 +99,11 @@ func (c *Client) ResolveLink(
 	return c.Resolved(placement, fileLink, provider.Fault{})
 }
 
-func (c *Client) DeleteTorrent(ctx context.Context, providerTorrentID string) outcome.Observation {
-	return c.Delete(ctx, providerTorrentID, func(ctx context.Context) provider.Fault {
-		_, fault := c.call(ctx, provider.Call{
-			Method: http.MethodDelete, Path: "/seedbox/" + url.PathEscape(providerTorrentID) + "/remove", Once: true,
-		})
+func (c *Client) DeleteTorrent(ctx context.Context, placement outcome.PlacementContext) outcome.Observation {
+	path := "/seedbox/" + url.PathEscape(placement.ProviderTorrentID) + "/remove"
+	remove := func(ctx context.Context) provider.Fault {
+		_, fault := c.call(ctx, provider.Call{Method: http.MethodDelete, Path: path, Once: true})
 		return fault
-	})
+	}
+	return c.Delete(ctx, placement, remove, c.List)
 }

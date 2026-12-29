@@ -22,6 +22,9 @@ const (
 
 func (c *Client) read(ctx context.Context, id string) (provider.Reading, provider.Fault) {
 	reply, fault := c.call(ctx, provider.Get(statusPath, url.Values{"id": {id}}))
+	if fault.Kind == provider.FaultMissing {
+		c.restarts.forget(id)
+	}
 	if fault.Failed() {
 		return provider.Reading{}, fault
 	}
@@ -33,21 +36,26 @@ func (c *Client) read(ctx context.Context, id string) (provider.Reading, provide
 		if strconv.Itoa(magnet.ID) != id {
 			continue
 		}
+		tree := magnet.Files
 		out := provider.Reading{
 			Progress: provider.Fraction(float64(magnet.Downloaded), float64(magnet.Size)),
-			Files:    flatten(magnet.Files),
+			Files:    flatten(tree),
 		}
-		switch code := magnet.StatusCode; {
+		code := magnet.StatusCode
+		if code == codeNoPeer || code == codeNoPeerFinal {
+			return c.nudge(ctx, id, out)
+		}
+		c.restarts.forget(id)
+		switch {
 		case code == codeQueued:
 			out.State = provider.StateQueued
 		case code == codeReady:
 			out.State = provider.StateDownloaded
 			if len(out.Files) == 0 {
-				out.Files, fault = c.files(ctx, id)
+				tree, fault = c.files(ctx, id)
+				out.Files = flatten(tree)
 			}
-		case code == codeNoPeer || code == codeNoPeerFinal:
-			out.State = provider.StateDownloading
-			c.restart(ctx, id)
+			out.Incomplete = !linked(tree)
 		case code > codeReady:
 			out.State, out.Reason = provider.StateRejected, "AllDebrid reports status code "+strconv.Itoa(code)
 		default:
@@ -55,14 +63,11 @@ func (c *Client) read(ctx context.Context, id string) (provider.Reading, provide
 		}
 		return out, fault
 	}
+	c.restarts.forget(id)
 	return provider.Reading{}, provider.Fault{Kind: provider.FaultMissing, Reason: "AllDebrid lists no such magnet"}
 }
 
-func (c *Client) restart(ctx context.Context, id string) {
-	c.call(ctx, provider.PostForm("/v4/magnet/restart", url.Values{"id": {id}}))
-}
-
-func (c *Client) files(ctx context.Context, id string) ([]provider.File, provider.Fault) {
+func (c *Client) files(ctx context.Context, id string) ([]wire.MagnetFile, provider.Fault) {
 	reply, fault := c.call(ctx, provider.PostForm("/v4/magnet/files", url.Values{"id[]": {id}}))
 	if fault.Failed() {
 		return nil, fault
@@ -85,10 +90,28 @@ func (c *Client) files(ctx context.Context, id string) ([]provider.File, provide
 		case magnet.Error != nil:
 			return nil, magnet.Error.fault()
 		default:
-			return flatten(magnet.Files), provider.Fault{}
+			return magnet.Files, provider.Fault{}
 		}
 	}
 	return nil, provider.TransientFault("AllDebrid returned no file list")
+}
+
+func linked(tree []wire.MagnetFile) bool {
+	if len(tree) == 0 {
+		return false
+	}
+	for _, node := range tree {
+		if node.Elements != nil {
+			if !linked(node.Elements) {
+				return false
+			}
+			continue
+		}
+		if node.Link == "" {
+			return false
+		}
+	}
+	return true
 }
 
 func flatten(tree []wire.MagnetFile) []provider.File {

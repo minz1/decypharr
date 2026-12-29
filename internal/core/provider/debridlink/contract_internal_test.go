@@ -82,7 +82,12 @@ func contract() providertest.Contract {
 		ListRoute:   listRoute,
 		Remove:      provider.Client.DeleteTorrent,
 		DeleteRoute: "DELETE /seedbox/DL1/remove",
-		Deleted:     value(`["DL1"]`),
+		Blamed: []string{
+			`{"success":false,"error":"fileNotAvailable"}`,
+			`{"success":false,"error":"maxTorrent"}`,
+			`{"success":false,"error":"badId"}`,
+		},
+		Deleted: value(`["DL1"]`),
 	}
 }
 

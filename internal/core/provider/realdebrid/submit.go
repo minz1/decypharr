@@ -75,11 +75,7 @@ func (s *submission) choose(ctx context.Context, info torrentInfo) (provider.Sub
 		result.NoAllowedFiles = true
 		return result, true
 	}
-	fault := s.client.selectFiles(ctx, s.placement.ProviderTorrentID, wanted)
-	switch {
-	case fault.Kind == provider.FaultThrottled:
-		return s.client.Abandon(s.placement, fault), true
-	case fault.Failed():
+	if fault := s.client.selectFiles(ctx, s.placement.ProviderTorrentID, wanted); fault.Failed() {
 		return s.unreadable(fault)
 	}
 	s.selected = true
@@ -94,13 +90,11 @@ func (s *submission) pending(fault provider.Fault) (provider.SubmitResult, bool)
 }
 
 func (s *submission) unreadable(fault provider.Fault) (provider.SubmitResult, bool) {
+	abandoned := s.client.Abandon(s.placement, fault)
 	switch fault.Kind {
-	case provider.FaultRejected:
-		return s.client.Abandon(s.placement, fault), true
-	case provider.FaultAccount:
-		result, _ := s.pending(fault)
-		return result, true
-	case provider.FaultNone, provider.FaultTransient, provider.FaultThrottled, provider.FaultMissing:
+	case provider.FaultAccount, provider.FaultRejected, provider.FaultThrottled:
+		return abandoned, true
+	case provider.FaultNone, provider.FaultTransient, provider.FaultMissing:
 	}
-	return s.pending(fault)
+	return abandoned, false
 }

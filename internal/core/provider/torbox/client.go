@@ -13,16 +13,17 @@ import (
 )
 
 const (
-	defaultName  = "torbox"
-	defaultURL   = "https://api.torbox.app/v1"
-	queuedPrefix = "queued:"
-	linkScheme   = "torbox://"
-	queryTrue    = "true"
-	bypassCache  = "bypass_cache"
+	defaultName = "torbox"
+	defaultURL  = "https://api.torbox.app/v1"
+	linkScheme  = "torbox://"
+	queryTrue   = "true"
+	bypassCache = "bypass_cache"
 )
 
 type Client struct {
 	provider.Base
+
+	queued queuedAdds
 }
 
 func New(config provider.Config) (*Client, error) {
@@ -30,7 +31,7 @@ func New(config provider.Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Base: base}, nil
+	return &Client{Base: base, queued: queuedAdds{held: map[string]outcome.PlacementContext{}}}, nil
 }
 
 func (c *Client) Poll(ctx context.Context, placement outcome.PlacementContext) provider.PollResult {
@@ -66,28 +67,6 @@ func (c *Client) ResolveLink(
 	return c.Resolved(placement, link, fault)
 }
 
-func (c *Client) DeleteTorrent(ctx context.Context, providerTorrentID string) outcome.Observation {
-	path, operation := "/api/torrents/controltorrent", map[string]any{"operation": "delete", "all": false}
-	raw, queued := strings.CutPrefix(providerTorrentID, queuedPrefix)
-	id, ok := number(raw)
-	switch {
-	case !ok:
-		return outcome.Observation{}
-	case queued:
-		path = "/api/queued/controlqueued"
-		operation = map[string]any{"operation": "delete", "type": "torrent", "queued_id": id}
-	default:
-		operation["torrent_id"] = id
-	}
-	return c.Delete(ctx, providerTorrentID, func(ctx context.Context) provider.Fault {
-		request, fault := provider.PostJSON(path, operation)
-		if !fault.Failed() {
-			_, fault = c.call(ctx, request)
-		}
-		return fault
-	})
-}
-
 func (c *Client) call(ctx context.Context, request provider.Call) (provider.Reply, provider.Fault) {
 	reply, fault := c.Exchange(ctx, request)
 	if fault.Failed() {
@@ -98,39 +77,34 @@ func (c *Client) call(ctx context.Context, request provider.Call) (provider.Repl
 
 func classify(reply provider.Reply) provider.Fault {
 	fault := reply.Fault()
-	if reply.Redirected {
-		return fault
-	}
 	var envelope wire.APIResponse[json.RawMessage]
 	unread := reply.Decode(&envelope)
 	switch {
 	case !unread.Failed() && !envelope.Success:
-		return envelopeFault(envelope, fault)
+		return envelopeFault(reply, envelope)
 	case fault.Failed() || reply.NoContent():
 		return fault
 	}
 	return unread
 }
 
-func envelopeFault(envelope wire.APIResponse[json.RawMessage], fault provider.Fault) provider.Fault {
+func envelopeFault(reply provider.Reply, envelope wire.APIResponse[json.RawMessage]) provider.Fault {
 	code, _ := envelope.Error.(string)
-	if !fault.Failed() {
-		fault = provider.TransientFault("TorBox reported a failure")
-	}
-	if code != "" {
-		fault.Reason = "TorBox: " + code + " " + envelope.Detail
-	}
+	return reply.Explain(kindOf(code), "TorBox: "+code+" "+envelope.Detail)
+}
+
+func kindOf(code string) provider.FaultKind {
 	switch code {
 	case "ACTIVE_LIMIT", "MONTHLY_LIMIT":
-		fault.Kind = provider.FaultThrottled
+		return provider.FaultThrottled
 	case "DOWNLOAD_TOO_LARGE", "BOZO_TORRENT":
-		fault.Kind = provider.FaultRejected
+		return provider.FaultRejected
 	case "BAD_TOKEN", "AUTH_ERROR", "NO_AUTH", "PLAN_RESTRICTED_FEATURE":
-		fault.Kind = provider.FaultAccount
+		return provider.FaultAccount
 	case "ITEM_NOT_FOUND":
-		fault.Kind = provider.FaultMissing
+		return provider.FaultMissing
 	}
-	return fault
+	return provider.FaultTransient
 }
 
 func number(id string) (int, bool) {

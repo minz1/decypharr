@@ -1,10 +1,12 @@
 package premiumize
 
 import (
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 	"github.com/sirrobot01/decypharr/internal/core/provider/providertest"
@@ -120,7 +122,9 @@ func TestTransferStates(t *testing.T) {
 				listRoute:   {transfers(entry("TR1", status, tc.reported))},
 				folderRoute: {folder("https://pm.example/a.mkv")},
 			})
-			got := c.Poll(t.Context(), held()).Observation
+			placement := held()
+			placement.AddedAt = providertest.Epoch().Add(-time.Hour)
+			got := c.Poll(t.Context(), placement).Observation
 			providertest.Kind(t, got, tc.want)
 			if got.Progress() != tc.progress {
 				t.Errorf("progress = %v, want %v", got.Progress(), tc.progress)
@@ -227,5 +231,66 @@ func TestAnItemReplyAboutAnotherItemResolvesNothing(t *testing.T) {
 	providertest.Kind(t, got, outcome.ObsTransientError)
 	if link != "" {
 		t.Fatalf("link = %q", link)
+	}
+}
+
+type following struct{ *http.Client }
+
+func settled() outcome.PlacementContext {
+	placement := held()
+	placement.AddedAt = providertest.Epoch().Add(-time.Hour)
+	return placement
+}
+
+func TestARedirectedListingDecidesNothing(t *testing.T) {
+	t.Parallel()
+	banned := transfers(entry("TR1", "banned", "0"))
+	for name, follows := range map[string]bool{"followed": true, "raw": false} {
+		for status, reply := range map[string]providertest.Reply{
+			"banned": banned, "deleted": transfers(entry("TR1", "deleted", "0")), "empty": transfers(),
+		} {
+			t.Run(name+" "+status, func(t *testing.T) {
+				t.Parallel()
+				wire := providertest.Serve(t, providertest.Routes{
+					listRoute: {providertest.Redirect("/moved")}, "GET /moved": {reply},
+				})
+				config := wire.Config()
+				if follows {
+					config.HTTP = following{&http.Client{}}
+				}
+				c, err := New(config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				providertest.Kind(t, c.Poll(t.Context(), settled()).Observation, outcome.ObsNotYetVisible)
+				listed := c.List(t.Context())
+				if listed.Settled || len(listed.Torrents) != 0 || listed.Failure.Kind() != outcome.ObsInvalid {
+					t.Fatalf("listing = %+v", listed)
+				}
+			})
+		}
+	}
+}
+
+func TestADeletedRowNeedsTimeAndASettledListing(t *testing.T) {
+	t.Parallel()
+	deleted := entry("TR1", "deleted", "0")
+	for name, tc := range map[string]struct {
+		rows []string
+		age  time.Duration
+		want outcome.ObservationKind
+	}{
+		"fresh":              {[]string{deleted}, time.Second, outcome.ObsNotYetVisible},
+		"past the window":    {[]string{deleted}, time.Hour, outcome.ObsConfirmedAbsent},
+		"an unproven list":   {[]string{deleted, deleted}, time.Hour, outcome.ObsNotYetVisible},
+		"unproven and fresh": {[]string{deleted, deleted}, time.Second, outcome.ObsNotYetVisible},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, c := client(t, providertest.Routes{listRoute: {transfers(tc.rows...)}})
+			placement := held()
+			placement.AddedAt = providertest.Epoch().Add(-tc.age)
+			providertest.Kind(t, c.Poll(t.Context(), placement).Observation, tc.want)
+		})
 	}
 }

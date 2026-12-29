@@ -62,6 +62,8 @@ func (c *Client) transfers(ctx context.Context) listing {
 	switch {
 	case fault.Failed():
 		return listing{fault: fault}
+	case reply.Unsettled():
+		return listing{reason: "the listing was redirected"}
 	case reply.NoContent():
 		return listing{settled: true}
 	}
@@ -70,12 +72,6 @@ func (c *Client) transfers(ctx context.Context) listing {
 		Transfers []transfer `json:"transfers"`
 	}
 	unread := reply.Decode(&body)
-	if reply.Redirected {
-		return listing{transfers: body.Transfers, reason: "the listing was redirected"}
-	}
-	if reply.Unsettled() {
-		return listing{reason: "the listing was redirected", fault: reply.Fault()}
-	}
 	if fault = classify(reply); !fault.Failed() {
 		fault = unread
 	}
@@ -122,6 +118,9 @@ func (c *Client) read(ctx context.Context, id string) (provider.Reading, provide
 		}
 		out := provider.Reading{Progress: progress(row.Progress)}
 		out.State, out.Reason = state(row.Status)
+		if out.State == provider.StateGone && !got.settled {
+			break
+		}
 		if out.State != provider.StateDownloaded {
 			return out, provider.Fault{}
 		}

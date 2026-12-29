@@ -57,14 +57,14 @@ func (c *Client) add(ctx context.Context, request provider.SubmitRequest) (torre
 
 func submitFault(reply provider.Reply, fault provider.Fault) provider.Fault {
 	var body envelope
-	if reply.Redirected || reply.Decode(&body).Failed() {
+	if reply.Decode(&body).Failed() {
 		return fault
 	}
 	switch body.Error {
 	case "maxTorrent", "maxTransfer", "maxData", "maxDataHost":
-		fault.Kind = provider.FaultThrottled
+		return reply.Explain(provider.FaultThrottled, "Debrid-Link: "+body.Error)
 	case "torrentTooBig", "notAddTorrent":
-		fault.Kind = provider.FaultRejected
+		return reply.Explain(provider.FaultRejected, "Debrid-Link: "+body.Error)
 	}
 	return fault
 }

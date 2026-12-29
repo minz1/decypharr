@@ -29,24 +29,6 @@ func held() outcome.PlacementContext {
 	return outcome.PlacementContext{Provider: defaultName, AccountID: providertest.AccountID, ProviderTorrentID: "42"}
 }
 
-func TestAQuietMagnetIsRestarted(t *testing.T) {
-	t.Parallel()
-	for name, restart := range map[int]providertest.Reply{
-		codeNoPeer:      success(`{"message":"restarted"}`),
-		codeNoPeerFinal: failure("MAGNET_INVALID_ID"),
-	} {
-		t.Run(providertest.Number(name), func(t *testing.T) {
-			t.Parallel()
-			wire, c := client(t, providertest.Routes{infoRoute: {magnet(name, 5, "[]")}, restartRoute: {restart}})
-			providertest.Kind(t, c.Poll(t.Context(), held()).Observation, outcome.ObsDownloading)
-			sent := wire.Requests(restartRoute)
-			if len(sent) != 1 || sent[0].Body != "id=42" {
-				t.Fatalf("restarts = %+v", sent)
-			}
-		})
-	}
-}
-
 func TestStatusCodes(t *testing.T) {
 	t.Parallel()
 	for code, want := range map[int]outcome.ObservationKind{
@@ -203,5 +185,128 @@ func TestResolveLink(t *testing.T) {
 	want := url.Values{"link": {"https://ad.example/f/1"}}.Encode()
 	if link != "https://ad.example/d" || len(sent) != 1 || sent[0].Query != want {
 		t.Fatalf("link = %q after %+v", link, sent)
+	}
+}
+
+func restarted() providertest.Reply { return success(`{"message":"restarted"}`) }
+
+func poll(t *testing.T, c *Client, want outcome.ObservationKind) {
+	t.Helper()
+	providertest.Kind(t, c.Poll(t.Context(), held()).Observation, want)
+}
+
+func TestAQuietMagnetIsRestartedThreeTimesThenRejected(t *testing.T) {
+	t.Parallel()
+	for _, code := range []int{codeNoPeer, codeNoPeerFinal} {
+		t.Run(providertest.Number(code), func(t *testing.T) {
+			t.Parallel()
+			wire, c := client(t, providertest.Routes{
+				infoRoute: {magnet(code, 5, "[]")}, restartRoute: {restarted()},
+			})
+			for range maxRestarts {
+				poll(t, c, outcome.ObsDownloading)
+			}
+			poll(t, c, outcome.ObsProviderRejected)
+			poll(t, c, outcome.ObsProviderRejected)
+			sent := wire.Requests(restartRoute)
+			if len(sent) != maxRestarts || sent[0].Body != "id=42" {
+				t.Fatalf("restarts = %+v", sent)
+			}
+		})
+	}
+}
+
+func TestAFailedRestartIsReportedAndCostsNothing(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		reply providertest.Reply
+		want  outcome.ObservationKind
+	}{
+		"unauthorized":       {providertest.Status(401, ""), outcome.ObsAccountError},
+		"forbidden":          {providertest.Status(403, ""), outcome.ObsAccountError},
+		"bad key":            {failure("AUTH_BAD_APIKEY"), outcome.ObsAccountError},
+		"rate limited":       {providertest.Status(429, ""), outcome.ObsTransientError},
+		"server error":       {providertest.Status(503, ""), outcome.ObsTransientError},
+		"reset":              {providertest.Reset(), outcome.ObsTransientError},
+		"slot cap":           {failure("MAGNET_TOO_MANY_ACTIVE"), outcome.ObsTransientError},
+		"still processing":   {failure("MAGNET_PROCESSING"), outcome.ObsTransientError},
+		"permanent refusal":  {failure("MAGNET_INVALID_URI"), outcome.ObsProviderRejected},
+		"the magnet is gone": {failure("MAGNET_INVALID_ID"), outcome.ObsNotYetVisible},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wire, c := client(t, providertest.Routes{
+				infoRoute:    {magnet(codeNoPeer, 5, "[]")},
+				restartRoute: {tc.reply, tc.reply, tc.reply, tc.reply, restarted()},
+			})
+			for range maxRestarts + 1 {
+				poll(t, c, tc.want)
+			}
+			for range maxRestarts {
+				poll(t, c, outcome.ObsDownloading)
+			}
+			poll(t, c, outcome.ObsProviderRejected)
+			if sent := wire.Requests(restartRoute); len(sent) != 2*maxRestarts+1 {
+				t.Fatalf("restarts = %d", len(sent))
+			}
+		})
+	}
+}
+
+func TestTheRestartBudgetResetsWhenTheMagnetMovesOnOrIsDeleted(t *testing.T) {
+	t.Parallel()
+	quiet, moving := magnet(codeNoPeer, 5, "[]"), magnet(1, 5, "[]")
+	t.Run("moved on", func(t *testing.T) {
+		t.Parallel()
+		wire, c := client(t, providertest.Routes{
+			infoRoute: {quiet, quiet, quiet, moving, quiet}, restartRoute: {restarted()},
+		})
+		for range 2*maxRestarts + 1 {
+			poll(t, c, outcome.ObsDownloading)
+		}
+		poll(t, c, outcome.ObsProviderRejected)
+		if sent := wire.Requests(restartRoute); len(sent) != 2*maxRestarts {
+			t.Fatalf("restarts = %d", len(sent))
+		}
+	})
+	t.Run("deleted", func(t *testing.T) {
+		t.Parallel()
+		wire, c := client(t, providertest.Routes{
+			infoRoute: {quiet}, restartRoute: {restarted()},
+			"GET /v4/magnet/delete": {success(`{"message":"deleted"}`)},
+		})
+		for range maxRestarts {
+			poll(t, c, outcome.ObsDownloading)
+		}
+		providertest.Kind(t, c.DeleteTorrent(t.Context(), held()), outcome.ObsConfirmedAbsent)
+		poll(t, c, outcome.ObsDownloading)
+		if sent := wire.Requests(restartRoute); len(sent) != maxRestarts+1 {
+			t.Fatalf("restarts = %d", len(sent))
+		}
+	})
+}
+
+func TestAnIncompleteTreeIsStillFinalizing(t *testing.T) {
+	t.Parallel()
+	const linkedFile = `{"n":"a.mkv","s":10,"l":"https://ad.example/f/1"}`
+	for name, tree := range map[string]string{
+		"an empty directory beside a file": `[` + linkedFile + `,{"n":"Extras","e":[]}]`,
+		"a nested empty directory":         `[{"n":"Show","e":[` + linkedFile + `,{"n":"S02","e":[{"n":"x","e":[]}]}]}]`,
+		"an unlinked file":                 `[` + linkedFile + `,{"n":"b.mkv","s":10}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, c := client(t, providertest.Routes{infoRoute: {magnet(codeReady, 10, tree)}})
+			got := c.Poll(t.Context(), held())
+			providertest.Kind(t, got.Observation, outcome.ObsFinalizingNoLinks)
+		})
+		t.Run(name+" from the files endpoint", func(t *testing.T) {
+			t.Parallel()
+			_, c := client(t, providertest.Routes{
+				infoRoute:  {magnet(codeReady, 10, "[]")},
+				filesRoute: {success(`{"magnets":[{"id":"42","files":` + tree + `}]}`)},
+			})
+			poll(t, c, outcome.ObsFinalizingNoLinks)
+		})
 	}
 }

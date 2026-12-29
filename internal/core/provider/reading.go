@@ -27,6 +27,7 @@ type Reading struct {
 	Files          []File
 	Reason         string
 	NoAllowedFiles bool
+	Incomplete     bool
 }
 
 type Lister func(context.Context) ListResult
@@ -65,24 +66,29 @@ func (b *Base) Observe(
 }
 
 func (b *Base) absent(ctx context.Context, placement outcome.PlacementContext, list Lister) PollResult {
-	notYet := func(reason string) PollResult {
-		return PollResult{Observation: outcome.NotYetVisible(placement, reason)}
+	if placement.AddedAt.IsZero() || b.fresh(placement) {
+		return PollResult{Observation: outcome.NotYetVisible(placement, "not found within the settle window")}
 	}
-	if placement.AddedAt.IsZero() || b.config.Now().Sub(placement.AddedAt) < b.config.SettleWindow {
-		return notYet("not found within the settle window")
-	}
-	listing := list(ctx)
+	listed := outcome.NotYetVisible(placement, "not found, but still listed")
+	return PollResult{Observation: unlisted(placement, list(ctx), listed)}
+}
+
+func (b *Base) fresh(placement outcome.PlacementContext) bool {
+	return !placement.AddedAt.IsZero() && b.config.Now().Sub(placement.AddedAt) < b.config.SettleWindow
+}
+
+func unlisted(placement outcome.PlacementContext, listing ListResult, listed outcome.Observation) outcome.Observation {
 	switch {
 	case listing.Failure.Kind() == outcome.ObsAccountError:
-		return PollResult{Observation: outcome.AccountError(placement, listing.Reason)}
+		return outcome.AccountError(placement, listing.Reason)
 	case listing.Failure.Kind() != outcome.ObsInvalid:
-		return PollResult{Observation: outcome.TransientError(placement, "listing unreadable: "+listing.Reason)}
+		return outcome.TransientError(placement, "listing unreadable: "+listing.Reason)
 	case listing.Holds(placement.ProviderTorrentID):
-		return notYet("not found, but still listed")
+		return listed
 	case !listing.Settled:
-		return notYet("listing unproven: " + listing.Reason)
+		return outcome.NotYetVisible(placement, "listing unproven: "+listing.Reason)
 	}
-	return PollResult{Observation: outcome.ConfirmedAbsent(placement, "not in the settled, complete listing")}
+	return outcome.ConfirmedAbsent(placement, "not in the settled, complete listing")
 }
 
 func (b *Base) Report(placement outcome.PlacementContext, reading Reading) PollResult {
@@ -98,7 +104,7 @@ func (b *Base) Report(placement outcome.PlacementContext, reading Reading) PollR
 		result.ProviderPhase = grab.ProviderDownloading
 	case StateDownloaded:
 		result.DownloadLinks = slices.DeleteFunc(slices.Clone(kept), func(f File) bool { return f.Link == "" })
-		if len(reading.Files) == 0 || len(result.DownloadLinks) != len(kept) {
+		if reading.Incomplete || len(reading.Files) == 0 || len(result.DownloadLinks) != len(kept) {
 			result.Observation = outcome.FinalizingNoLinks(placement)
 			result.ProviderPhase = grab.ProviderFinalizing
 			break
@@ -109,6 +115,9 @@ func (b *Base) Report(placement outcome.PlacementContext, reading Reading) PollR
 	case StateRejected:
 		return PollResult{Observation: outcome.ProviderRejected(placement, reading.Reason)}
 	case StateGone:
+		if placement.AddedAt.IsZero() || b.fresh(placement) {
+			return PollResult{Observation: outcome.NotYetVisible(placement, reading.Reason)}
+		}
 		return PollResult{Observation: outcome.ConfirmedAbsent(placement, reading.Reason)}
 	case StateUnknown:
 		return PollResult{Observation: outcome.TransientError(placement, "the provider's state is unreadable")}

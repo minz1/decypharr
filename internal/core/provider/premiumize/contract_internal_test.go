@@ -82,7 +82,12 @@ func contract() providertest.Contract {
 		ListRoute: listRoute, ListingIsInfo: true,
 		Remove:      provider.Client.DeleteTorrent,
 		DeleteRoute: "POST /api/transfer/delete",
-		Deleted:     success(""),
+		Blamed: []string{
+			`{"status":"error","code":"permanent_error"}`,
+			`{"status":"error","code":"account_limit_reached"}`,
+			`{"status":"error","code":"not_found"}`,
+		},
+		Deleted: success(""),
 	}
 }
 

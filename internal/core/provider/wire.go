@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,11 +100,34 @@ func (r Reply) Fault() Fault {
 	return Fault{}
 }
 
+func (r Reply) Explain(code FaultKind, reason string) Fault {
+	fault := r.Fault()
+	if !r.Protected() {
+		fault.Kind = cmp.Or(code, FaultTransient)
+	}
+	if fault.Reason != "" {
+		reason = fault.Reason + ": " + reason
+	}
+	fault.Reason = reason
+	return fault
+}
+
+func (r Reply) Protected() bool {
+	switch r.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusRequestTimeout,
+		http.StatusTooManyRequests, http.StatusUnavailableForLegalReasons:
+		return true
+	}
+	return r.Redirected || r.redirection() || r.Status >= http.StatusInternalServerError
+}
+
+func (r Reply) redirection() bool {
+	return r.Status >= http.StatusMultipleChoices && r.Status < http.StatusBadRequest
+}
+
 func (r Reply) NoContent() bool { return !r.Redirected && r.Status == http.StatusNoContent }
 
-func (r Reply) Unsettled() bool {
-	return r.Redirected || (r.Status >= http.StatusMultipleChoices && r.Status < http.StatusBadRequest)
-}
+func (r Reply) Unsettled() bool { return r.Redirected || r.redirection() }
 
 func (r Reply) Decode(out any) Fault {
 	if err := json.Unmarshal(r.Body, out); err != nil {
@@ -120,6 +144,9 @@ func (b *Base) Exchange(ctx context.Context, call Call) (Reply, Fault) {
 	request, err := http.NewRequestWithContext(ctx, call.Method, target, bytes.NewReader(call.Body))
 	if err != nil {
 		return Reply{}, b.transportFault(err)
+	}
+	if call.Once {
+		request.GetBody = nil
 	}
 	request.Header.Set("Authorization", "Bearer "+b.config.APIKey)
 	if b.config.UserAgent != "" {

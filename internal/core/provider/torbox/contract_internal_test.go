@@ -92,7 +92,12 @@ func contract() providertest.Contract {
 		ListRoute:   listRoute,
 		Remove:      provider.Client.DeleteTorrent,
 		DeleteRoute: "POST /api/torrents/controltorrent",
-		Deleted:     data("null"),
+		Blamed: []string{
+			`{"success":false,"error":"BOZO_TORRENT","data":{"torrent_id":42,"queued_id":5}}`,
+			`{"success":false,"error":"ACTIVE_LIMIT"}`,
+			`{"success":false,"error":"ITEM_NOT_FOUND"}`,
+		},
+		Deleted: data("null"),
 	}
 }
 

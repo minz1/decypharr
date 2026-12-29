@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 	"github.com/sirrobot01/decypharr/internal/core/provider"
@@ -27,8 +28,8 @@ func client(t *testing.T, routes providertest.Routes) (*providertest.Wire, *Clie
 	return wire, out
 }
 
-func held() outcome.PlacementContext {
-	return outcome.PlacementContext{Provider: defaultName, AccountID: providertest.AccountID, ProviderTorrentID: "42"}
+func held(id string) outcome.PlacementContext {
+	return outcome.PlacementContext{Provider: defaultName, AccountID: providertest.AccountID, ProviderTorrentID: id}
 }
 
 func cachedOnly() provider.SubmitRequest {
@@ -76,7 +77,7 @@ func TestDeleteUsesTheControlThatMatchesTheID(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
 			wire, c := client(t, providertest.Routes{tc.route: {data("null")}})
-			providertest.Kind(t, c.DeleteTorrent(t.Context(), id), outcome.ObsConfirmedAbsent)
+			providertest.Kind(t, c.DeleteTorrent(t.Context(), held(id)), outcome.ObsConfirmedAbsent)
 			if sent := wire.Requests(tc.route); len(sent) != 1 || sent[0].Body != tc.body {
 				t.Fatalf("delete requests = %+v", sent)
 			}
@@ -160,7 +161,7 @@ func TestAMissingItemCodeGoesThroughTheAbsenceCheck(t *testing.T) {
 		infoRoute: {providertest.OK(`{"success":false,"error":"ITEM_NOT_FOUND","detail":"x","data":null}`)},
 		listRoute: {providertest.Status(http.StatusNoContent, "")},
 	})
-	providertest.Kind(t, c.Poll(t.Context(), held()).Observation, outcome.ObsNotYetVisible)
+	providertest.Kind(t, c.Poll(t.Context(), held("42")).Observation, outcome.ObsNotYetVisible)
 }
 
 func TestDownloadStates(t *testing.T) {
@@ -184,7 +185,7 @@ func TestDownloadStates(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, c := client(t, providertest.Routes{infoRoute: {info(name, "0.5", tc.finished, oneFile)}})
-			providertest.Kind(t, c.Poll(t.Context(), held()).Observation, tc.want)
+			providertest.Kind(t, c.Poll(t.Context(), held("42")).Observation, tc.want)
 		})
 	}
 }
@@ -192,7 +193,7 @@ func TestDownloadStates(t *testing.T) {
 func TestResolveLink(t *testing.T) {
 	t.Parallel()
 	wire, c := client(t, providertest.Routes{linkRoute: {data(`"https://torbox.example/d"`)}})
-	link, got := c.ResolveLink(t.Context(), held(), "torbox://42/3")
+	link, got := c.ResolveLink(t.Context(), held("42"), "torbox://42/3")
 	providertest.Kind(t, got, outcome.ObsReady)
 	sent := wire.Requests(linkRoute)
 	if link != "https://torbox.example/d" || len(sent) != 1 {
@@ -203,7 +204,7 @@ func TestResolveLink(t *testing.T) {
 		query.Get("token") != providertest.APIKey {
 		t.Fatalf("query = %q, %v", sent[0].Query, err)
 	}
-	if link, got = c.ResolveLink(t.Context(), held(), "torbox://43/3"); link != "" {
+	if link, got = c.ResolveLink(t.Context(), held("42"), "torbox://43/3"); link != "" {
 		t.Fatalf("another torrent's link resolved to %q, %v", link, got)
 	}
 	if len(wire.Requests(linkRoute)) != 1 {
@@ -228,7 +229,7 @@ func TestATransportErrorNeverCarriesTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, got := c.ResolveLink(t.Context(), held(), "torbox://42/3")
+	_, got := c.ResolveLink(t.Context(), held("42"), "torbox://42/3")
 	providertest.Kind(t, got, outcome.ObsTransientError)
 	if strings.Contains(got.Reason(), awkwardKey) || strings.Contains(got.Reason(), url.QueryEscape(awkwardKey)) {
 		t.Fatalf("reason leaks the key: %s", got.Reason())
@@ -264,5 +265,135 @@ func TestAReplyAboutAnotherTorrentProvesNothing(t *testing.T) {
 	_, c := client(t, providertest.Routes{
 		infoRoute: {data(`{"id":43,"download_state":"failed","files":[]}`)},
 	})
-	providertest.Kind(t, c.Poll(t.Context(), held()).Observation, outcome.ObsTransientError)
+	providertest.Kind(t, c.Poll(t.Context(), held("42")).Observation, outcome.ObsTransientError)
 }
+
+const hash = "0123456789abcdef0123456789abcdef01234567"
+
+func waiting() providertest.Reply { return data(`[{"id":55,"hash":"` + hash + `"}]`) }
+
+func TestAFailedQueueLookupIsNotAnAbsentQueuedAdd(t *testing.T) {
+	t.Parallel()
+	limited := providertest.Status(http.StatusTooManyRequests, "")
+	wire, c := client(t, providertest.Routes{
+		addRoute:     {data(`{"hash":"` + hash + `"}`), data(`{"torrent_id":17}`)},
+		queueRoute:   {limited, waiting(), data("[]")},
+		queuedDelete: {data("null")},
+	})
+
+	first := c.Submit(t.Context(), providertest.Request())
+	providertest.Kind(t, first.Observation, outcome.ObsTransientError)
+	if first.Accepted() || first.Leftover.ProviderTorrentID != "queued-hash:"+hash {
+		t.Fatalf("result = %+v", first)
+	}
+	retry := c.Submit(t.Context(), providertest.Request())
+	providertest.Kind(t, retry.Observation, outcome.ObsThrottled)
+	if retry.Leftover.ProviderTorrentID != "queued:55" || len(wire.Requests(addRoute)) != 1 {
+		t.Fatalf("result = %+v after %d adds", retry, len(wire.Requests(addRoute)))
+	}
+	providertest.Kind(t, c.DeleteTorrent(t.Context(), retry.Leftover), outcome.ObsConfirmedAbsent)
+	added := c.Submit(t.Context(), providertest.Request())
+	if added.Placement.ProviderTorrentID != "17" || len(wire.Requests(addRoute)) != 2 {
+		t.Fatalf("result = %+v", added)
+	}
+	lookups := len(wire.Requests(queueRoute))
+	c.Submit(t.Context(), providertest.Request())
+	if len(wire.Requests(queueRoute)) != lookups || len(wire.Requests(addRoute)) != 3 {
+		t.Fatal("a cleared queue entry still holds the release back")
+	}
+}
+
+func TestNoSecondAddWhileTheQueueMayStillHoldTheFirst(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		lookup providertest.Reply
+		want   outcome.ObservationKind
+		left   string
+	}{
+		"still queued":     {waiting(), outcome.ObsThrottled, "queued:55"},
+		"lookup failing":   {providertest.Status(502, ""), outcome.ObsTransientError, "queued:55"},
+		"lookup forbidden": {providertest.Status(403, ""), outcome.ObsAccountError, "queued:55"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wire, c := client(t, providertest.Routes{
+				addRoute: {data(`{"queued_id":55,"hash":"` + hash + `"}`)}, queueRoute: {tc.lookup},
+			})
+			providertest.Kind(t, c.Submit(t.Context(), providertest.Request()).Observation, outcome.ObsThrottled)
+			got := c.Submit(t.Context(), providertest.Request())
+			providertest.Kind(t, got.Observation, tc.want)
+			if got.Leftover.ProviderTorrentID != tc.left || len(wire.Requests(addRoute)) != 1 {
+				t.Fatalf("result = %+v after %d adds", got, len(wire.Requests(addRoute)))
+			}
+		})
+	}
+}
+
+func TestAnErrorEnvelopeKeepsTheIDsItNames(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		status int
+		body   string
+		want   outcome.ObservationKind
+		left   string
+	}{
+		"a torrent id": {200, `"ACTIVE_LIMIT","data":{"torrent_id":42}`, outcome.ObsThrottled, "42"},
+		"a queued id":  {400, `"ACTIVE_LIMIT","data":{"queued_id":5}`, outcome.ObsThrottled, "queued:5"},
+		"in an array":  {400, `"BOZO_TORRENT","data":[{"torrent_id":42}]`, rejected, "42"},
+		"a bare id":    {400, `"BOZO_TORRENT","data":{"id":42}`, rejected, ""},
+		"protected":    {503, `"BOZO_TORRENT","data":{"torrent_id":42}`, outcome.ObsTransientError, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body := `{"success":false,"detail":"x","error":` + tc.body + `}`
+			_, c := client(t, providertest.Routes{addRoute: {providertest.Status(tc.status, body)}})
+			got := c.Submit(t.Context(), providertest.Request())
+			providertest.Kind(t, got.Observation, tc.want)
+			if got.Accepted() || got.Leftover.ProviderTorrentID != tc.left {
+				t.Fatalf("result = %+v", got)
+			}
+		})
+	}
+}
+
+func TestDeletingAQueuedAdd(t *testing.T) {
+	t.Parallel()
+	missing := providertest.Status(http.StatusNotFound, "")
+	for name, tc := range map[string]struct {
+		id        string
+		queue     providertest.Reply
+		control   providertest.Reply
+		age       time.Duration
+		want      outcome.ObservationKind
+		withdrawn int
+	}{
+		"by hash":          {"queued-hash:" + hash, waiting(), data("null"), time.Hour, absent, 1},
+		"by hash, gone":    {"queued-hash:" + hash, data("[]"), data("null"), time.Hour, absent, 0},
+		"by hash, no data": {"queued-hash:" + hash, data("null"), data("null"), time.Hour, absent, 0},
+		"by hash, fresh": {
+			"queued-hash:" + hash, data("[]"), data("null"), time.Second, outcome.ObsNotYetVisible, 0,
+		},
+		"by hash, lookup failing": {
+			"queued-hash:" + hash, providertest.Status(502, ""), data("null"), time.Hour,
+			outcome.ObsTransientError, 0,
+		},
+		"by id, not in the queue": {"queued:55", data("[]"), missing, time.Hour, absent, 1},
+		"by id, still in the queue": {
+			"queued:55", waiting(), missing, time.Hour, outcome.ObsTransientError, 1,
+		},
+		"by id, fresh": {"queued:55", data("[]"), missing, time.Second, outcome.ObsNotYetVisible, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			wire, c := client(t, providertest.Routes{queueRoute: {tc.queue}, queuedDelete: {tc.control}})
+			placement := held(tc.id)
+			placement.AddedAt = providertest.Epoch().Add(-tc.age)
+			providertest.Kind(t, c.DeleteTorrent(t.Context(), placement), tc.want)
+			if sent := wire.Requests(queuedDelete); len(sent) != tc.withdrawn {
+				t.Fatalf("withdrawals = %+v", sent)
+			}
+		})
+	}
+}
+
+const absent = outcome.ObsConfirmedAbsent

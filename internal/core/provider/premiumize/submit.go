@@ -81,14 +81,14 @@ func (c *Client) create(ctx context.Context, request provider.SubmitRequest) (st
 
 func submitFault(reply provider.Reply, fault provider.Fault) provider.Fault {
 	var body envelope
-	if reply.Redirected || reply.Decode(&body).Failed() {
+	if reply.Decode(&body).Failed() {
 		return fault
 	}
 	switch body.Code {
 	case "account_limit_reached", "service_limit_reached":
-		fault.Kind = provider.FaultThrottled
+		return reply.Explain(provider.FaultThrottled, reason(body))
 	case "invalid_request", "service_unsupported", "permanent_error":
-		fault.Kind = provider.FaultRejected
+		return reply.Explain(provider.FaultRejected, reason(body))
 	}
 	return fault
 }

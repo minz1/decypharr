@@ -43,9 +43,11 @@ type Contract struct {
 	ListRoute     string
 	ListingIsInfo bool
 
-	Remove      func(provider.Client, context.Context, string) outcome.Observation
+	Remove      func(provider.Client, context.Context, outcome.PlacementContext) outcome.Observation
 	DeleteRoute string
 	Deleted     Reply
+
+	Blamed []string
 }
 
 func Request() provider.SubmitRequest {
@@ -69,8 +71,11 @@ func Client(
 }
 
 const (
-	halfway   = 0.5
-	tolerance = 1e-9
+	halfway    = 0.5
+	tolerance  = 1e-9
+	transient  = outcome.ObsTransientError
+	elsewhere  = "/elsewhere"
+	unknownAge = -1
 )
 
 func Run(t *testing.T, c Contract) {
@@ -82,6 +87,8 @@ func Run(t *testing.T, c Contract) {
 	t.Run("faults", c.faults)
 	t.Run("list", c.lists)
 	t.Run("delete", c.deletes)
+	t.Run("blame", c.blames)
+	t.Run("redirects", c.redirects)
 }
 
 func (c Contract) requireComplete(t *testing.T) {
@@ -97,6 +104,7 @@ func (c Contract) requireComplete(t *testing.T) {
 		}
 	}
 	if c.ID == "" || c.Remove == nil || c.DeleteRoute == "" || c.ListRoute == "" || len(c.ReadyLinks) == 0 ||
+		len(c.Blamed) == 0 ||
 		len(c.ListIDs) == 0 {
 		t.Fatalf("the %s contract is missing an id, a route, ready links or listed ids", c.Name)
 	}
@@ -227,6 +235,13 @@ func (c Contract) failingList(status int) Routes {
 	return c.Gone.With(Routes{c.ListRoute: replies})
 }
 
+func (c Contract) listingOnly(routes Routes) Routes {
+	if !c.ListingIsInfo || len(routes[c.ListRoute]) < 2 {
+		return routes
+	}
+	return routes.With(Routes{c.ListRoute: routes[c.ListRoute][1:]})
+}
+
 func (c Contract) submits(t *testing.T) {
 	t.Parallel()
 	t.Run("accepted", func(t *testing.T) {
@@ -322,7 +337,7 @@ func (c Contract) fault(t *testing.T, reply Reply, want outcome.ObservationKind)
 	}
 
 	if reply.Body != "<html>" {
-		Kind(t, c.Remove(client, ctx, c.ID), want)
+		Kind(t, c.Remove(client, ctx, c.placement(time.Hour)), want)
 	}
 
 	link, resolved := client.ResolveLink(ctx, c.placement(time.Hour), c.ReadyLinks[0])
@@ -373,35 +388,147 @@ func (c Contract) deletes(t *testing.T) {
 	}{
 		"deleted":      {c.Deleted, outcome.ObsConfirmedAbsent},
 		"no content":   {Status(http.StatusNoContent, ""), outcome.ObsConfirmedAbsent},
-		"already gone": {Status(http.StatusNotFound, ""), outcome.ObsConfirmedAbsent},
 		"rate limited": {Status(http.StatusTooManyRequests, ""), outcome.ObsTransientError},
 		"server error": {Status(http.StatusInternalServerError, ""), outcome.ObsTransientError},
 		"legal block":  {Status(http.StatusUnavailableForLegalReasons, ""), outcome.ObsTransientError},
 		"refused":      {Status(http.StatusForbidden, ""), outcome.ObsAccountError},
-		"redirected":   {Redirect("/elsewhere"), outcome.ObsTransientError},
+		"redirected":   {Redirect(elsewhere), outcome.ObsTransientError},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			wire := Serve(t, Routes{c.DeleteRoute: {tc.reply}, "GET /elsewhere": {OK("{}")}})
-			client := Client(t, c.New, wire.Config())
-			got := c.Remove(client, t.Context(), c.ID)
-			Kind(t, got, tc.want)
-			if sent := wire.Requests(c.DeleteRoute); len(sent) != 1 {
-				t.Errorf("delete requests = %d, want 1", len(sent))
-			}
-			if got.Placement().ProviderTorrentID != c.ID {
-				t.Errorf("observation is about %+v", got.Placement())
-			}
+			c.deletion(t, Routes{c.DeleteRoute: {tc.reply}}, 0, tc.want)
 		})
 	}
-	for _, id := range []string{"", "0"} {
-		t.Run("unnamed "+strconv.Quote(id), func(t *testing.T) {
+	t.Run("nothing to delete", c.missingDeletes)
+	t.Run("not ours", c.foreignDeletes)
+}
+
+func (c Contract) missingDeletes(t *testing.T) {
+	t.Parallel()
+	window := provider.DefaultSettleWindow
+	for name, tc := range map[string]struct {
+		listing Routes
+		age     time.Duration
+		want    outcome.ObservationKind
+	}{
+		"fresh":                    {nil, time.Second, outcome.ObsNotYetVisible},
+		"just inside the window":   {nil, window - time.Nanosecond, outcome.ObsNotYetVisible},
+		"settled and unlisted":     {c.listingOnly(c.Gone), window, outcome.ObsConfirmedAbsent},
+		"settled and empty":        {c.listingOnly(c.Empty), time.Hour, outcome.ObsConfirmedAbsent},
+		"settled but still listed": {c.listingOnly(c.Listed), time.Hour, outcome.ObsTransientError},
+		"listing redirected":       {c.listingOnly(c.Redirected), time.Hour, outcome.ObsNotYetVisible},
+		"listing failing":          {c.listingOnly(c.failingList(http.StatusBadGateway)), time.Hour, transient},
+		"listing refused": {
+			c.listingOnly(c.failingList(http.StatusUnauthorized)), time.Hour, outcome.ObsAccountError,
+		},
+		"no add time and unlisted": {c.listingOnly(c.Gone), unknownAge, outcome.ObsConfirmedAbsent},
+		"no add time but listed":   {c.listingOnly(c.Listed), unknownAge, outcome.ObsTransientError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			missing := Routes{c.DeleteRoute: {Status(http.StatusNotFound, "")}}
+			c.deletion(t, tc.listing.With(missing), tc.age, tc.want)
+		})
+	}
+}
+
+func (c Contract) deletion(t *testing.T, routes Routes, age time.Duration, want outcome.ObservationKind) {
+	t.Helper()
+	wire := Serve(t, routes)
+	client := Client(t, c.New, wire.Config())
+	placement := c.placement(age)
+	if age == unknownAge {
+		placement.AddedAt = time.Time{}
+	}
+	got := c.Remove(client, t.Context(), placement)
+	Kind(t, got, want)
+	if sent := wire.Requests(c.DeleteRoute); len(sent) != 1 {
+		t.Errorf("delete requests = %d, want 1", len(sent))
+	}
+	if got.Placement().ProviderTorrentID != c.ID {
+		t.Errorf("observation is about %+v", got.Placement())
+	}
+}
+
+func (c Contract) foreignDeletes(t *testing.T) {
+	t.Parallel()
+	for name, spoil := range map[string]func(*outcome.PlacementContext){
+		"unnamed":         func(p *outcome.PlacementContext) { p.ProviderTorrentID = "" },
+		"zero":            func(p *outcome.PlacementContext) { p.ProviderTorrentID = "0" },
+		"another account": func(p *outcome.PlacementContext) { p.AccountID = "account-2" },
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			wire := Serve(t, nil)
 			client := Client(t, c.New, wire.Config())
-			Kind(t, c.Remove(client, t.Context(), id), outcome.ObsInvalid)
+			placement := c.placement(time.Hour)
+			spoil(&placement)
+			Kind(t, c.Remove(client, t.Context(), placement), outcome.ObsInvalid)
 			if wire.Total() != 0 {
-				t.Errorf("%d requests sent for an unnamed torrent", wire.Total())
+				t.Errorf("%d requests sent for a torrent that is not ours", wire.Total())
+			}
+		})
+	}
+}
+
+func (c Contract) blames(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{401, 403, 408, 429, 500, 503, 509, 522} {
+		want := transient
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			want = outcome.ObsAccountError
+		}
+		for i, body := range c.Blamed {
+			t.Run(strconv.Itoa(status)+"/"+strconv.Itoa(i), func(t *testing.T) {
+				t.Parallel()
+				c.fault(t, Status(status, body), want)
+			})
+		}
+	}
+	for i, body := range c.Blamed {
+		t.Run("404/"+strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			wire := Serve(t, Routes{anyRoute: {Status(http.StatusNotFound, body)}})
+			client := Client(t, c.New, wire.Config())
+			ctx := t.Context()
+			for _, got := range []outcome.Observation{
+				client.Submit(ctx, Request()).Observation,
+				client.Poll(ctx, c.placement(time.Hour)).Observation,
+				c.Remove(client, ctx, c.placement(time.Hour)),
+			} {
+				if got.Kind() == outcome.ObsProviderRejected || got.Kind() == outcome.ObsThrottled ||
+					got.Kind() == outcome.ObsConfirmedAbsent {
+					t.Errorf("a 404 body decided %v", got)
+				}
+			}
+		})
+	}
+}
+
+func (c Contract) redirects(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{301, 302, 303, 307, 308} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			reply := Redirect(elsewhere)
+			reply.Status = status
+			wire := Serve(t, Routes{anyRoute: {reply}})
+			client := Client(t, c.New, wire.Config())
+			ctx := t.Context()
+			submitted := client.Submit(ctx, Request())
+			Kind(t, submitted.Observation, transient)
+			if listed := client.List(ctx); listed.Settled || len(listed.Torrents) != 0 {
+				t.Errorf("a redirected listing = %+v", listed)
+			}
+			polled := client.Poll(ctx, c.placement(time.Hour)).Observation.Kind()
+			if polled != transient && polled != outcome.ObsNotYetVisible {
+				t.Errorf("poll = %v", polled)
+			}
+			Kind(t, c.Remove(client, ctx, c.placement(time.Hour)), transient)
+			for _, sent := range wire.requestsSeen() {
+				if sent.Path == elsewhere {
+					t.Fatalf("followed a redirect: %s %s", sent.Method, sent.Path)
+				}
 			}
 		})
 	}

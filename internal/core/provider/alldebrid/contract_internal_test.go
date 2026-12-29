@@ -73,7 +73,12 @@ func contract() providertest.Contract {
 		ListRoute:   listRoute,
 		Remove:      provider.Client.DeleteTorrent,
 		DeleteRoute: "GET /v4/magnet/delete",
-		Deleted:     success(`{"message":"deleted"}`),
+		Blamed: []string{
+			`{"status":"error","error":{"code":"MAGNET_INVALID_URI","message":"x"}}`,
+			`{"status":"error","error":{"code":"MAGNET_TOO_MANY_ACTIVE","message":"x"}}`,
+			`{"status":"error","error":{"code":"MAGNET_INVALID_ID","message":"x"}}`,
+		},
+		Deleted: success(`{"message":"deleted"}`),
 	}
 }
 

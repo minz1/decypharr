@@ -17,7 +17,7 @@ type Client interface {
 	Poll(ctx context.Context, placement outcome.PlacementContext) PollResult
 	List(ctx context.Context) ListResult
 	ResolveLink(ctx context.Context, placement outcome.PlacementContext, fileLink string) (string, outcome.Observation)
-	DeleteTorrent(ctx context.Context, providerTorrentID string) outcome.Observation
+	DeleteTorrent(ctx context.Context, placement outcome.PlacementContext) outcome.Observation
 }
 
 type SubmitRequest struct {

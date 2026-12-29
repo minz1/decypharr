@@ -4,6 +4,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,5 +172,53 @@ func TestResolvedNeedsALink(t *testing.T) {
 		if got.Kind() != tc.want || (link != "") != (tc.want == outcome.ObsReady) {
 			t.Errorf("%s: %q, %v", name, link, got)
 		}
+	}
+}
+
+type pointerDoer struct{}
+
+func (*pointerDoer) Do(*http.Request) (*http.Response, error) { return nil, http.ErrHandlerTimeout }
+
+type funcDoer func(*http.Request) (*http.Response, error)
+
+func (f funcDoer) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestNewBaseRefusesATypedNilDoer(t *testing.T) {
+	t.Parallel()
+	for name, doer := range map[string]Doer{
+		"client":  (*http.Client)(nil),
+		"pointer": (*pointerDoer)(nil),
+		"func":    funcDoer(nil),
+		"nothing": nil,
+	} {
+		config := valid()
+		config.HTTP = doer
+		if _, err := NewBase(config, "provider", "https://example.invalid"); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}
+
+func TestOnlyAnOpenStatusLetsTheBodyDecide(t *testing.T) {
+	t.Parallel()
+	for status, want := range map[int]FaultKind{
+		200: FaultRejected, 400: FaultRejected, 409: FaultRejected, 422: FaultRejected,
+		302: FaultTransient, 307: FaultTransient, 408: FaultTransient, 429: FaultTransient, 500: FaultTransient,
+		503: FaultTransient, 509: FaultTransient, 525: FaultTransient,
+		401: FaultAccount, 403: FaultAccount, 404: FaultMissing, 451: FaultRejected,
+	} {
+		got := Reply{Status: status}.Explain(FaultRejected, "why")
+		if got.Kind != want || !strings.HasSuffix(got.Reason, "why") {
+			t.Errorf("status %d: %+v, want kind %v", status, got, want)
+		}
+	}
+	if got := (Reply{Status: 451}).Explain(FaultMissing, "why"); got.Kind != FaultRejected {
+		t.Errorf("451: %+v", got)
+	}
+	if got := (Reply{Status: 200, Redirected: true}).Explain(FaultRejected, "why"); got.Kind != FaultTransient {
+		t.Errorf("redirected: %+v", got)
+	}
+	if got := (Reply{Status: 200}).Explain(FaultNone, "why"); got.Kind != FaultTransient {
+		t.Errorf("an unnamed envelope error: %+v", got)
 	}
 }

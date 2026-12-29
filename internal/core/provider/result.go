@@ -2,7 +2,6 @@ package provider
 
 import (
 	"context"
-	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 )
@@ -60,17 +59,23 @@ func (b *Base) Judge(request SubmitRequest, placement outcome.PlacementContext, 
 
 func (b *Base) Delete(
 	ctx context.Context,
-	providerTorrentID string,
+	placement outcome.PlacementContext,
 	remove func(context.Context) Fault,
+	list Lister,
 ) outcome.Observation {
-	placement := b.Placement(providerTorrentID, time.Time{})
-	if !placement.Named() {
+	if !b.Owns(placement) {
 		return outcome.Observation{}
 	}
 	fault := remove(ctx)
 	switch fault.Kind {
-	case FaultNone, FaultMissing:
-		return outcome.ConfirmedAbsent(placement, "the provider no longer holds the torrent")
+	case FaultNone:
+		return outcome.ConfirmedAbsent(placement, "the provider deleted the torrent")
+	case FaultMissing:
+		if b.fresh(placement) {
+			return outcome.NotYetVisible(placement, "nothing to delete yet within the settle window")
+		}
+		listed := outcome.TransientError(placement, "the delete found nothing, but the torrent is still listed")
+		return unlisted(placement, list(ctx), listed)
 	case FaultRejected, FaultThrottled:
 		fault.Kind = FaultTransient
 	case FaultTransient, FaultAccount:

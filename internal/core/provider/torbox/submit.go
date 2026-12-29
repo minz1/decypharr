@@ -20,6 +20,9 @@ func (c *Client) Submit(ctx context.Context, request provider.SubmitRequest) pro
 	if !request.Submittable() {
 		return provider.SubmitResult{}
 	}
+	if held, blocked := c.stillQueued(ctx, request.InfoHash); blocked {
+		return held
+	}
 	if !request.DownloadUncached && request.InfoHash != "" {
 		cached, fault := c.cached(ctx, request.InfoHash)
 		switch {
@@ -30,31 +33,60 @@ func (c *Client) Submit(ctx context.Context, request provider.SubmitRequest) pro
 		}
 	}
 	data, fault := c.create(ctx, request)
+	item := pick(data, request.InfoHash)
 	if fault.Failed() {
-		return c.Refused(fault)
+		return c.refusedAdd(item, fault)
 	}
-	var id, queuedID int
-	var reportedQueued bool
-	for _, item := range data.Data {
-		if len(data.Data) == 1 || strings.EqualFold(item.Hash, request.InfoHash) {
-			id, queuedID, reportedQueued = cmp.Or(item.TorrentID, item.ID), item.QueuedID, true
-			break
+	return c.startedAdd(ctx, item)
+}
+
+type addedItem struct {
+	torrentID, id, queuedID int
+	hash                    string
+	found                   bool
+}
+
+func pick(data wire.AddMagnetResponse, hash string) addedItem {
+	for _, listed := range data.Data {
+		if len(data.Data) == 1 || strings.EqualFold(listed.Hash, hash) {
+			return addedItem{
+				torrentID: listed.TorrentID, id: listed.ID, queuedID: listed.QueuedID,
+				hash: cmp.Or(hash, listed.Hash), found: true,
+			}
 		}
 	}
-	if id > 0 {
+	return addedItem{}
+}
+
+func (c *Client) refusedAdd(item addedItem, fault provider.Fault) provider.SubmitResult {
+	switch {
+	case item.torrentID > 0:
+		return c.Abandon(c.Added(strconv.Itoa(item.torrentID)), fault)
+	case item.queuedID > 0:
+		return c.hold(item.hash, c.Added(queuedPrefix+strconv.Itoa(item.queuedID)), fault)
+	}
+	return c.Refused(fault)
+}
+
+func (c *Client) startedAdd(ctx context.Context, item addedItem) provider.SubmitResult {
+	if id := cmp.Or(item.torrentID, item.id); id > 0 {
 		return c.Accept(c.Added(strconv.Itoa(id)), provider.Reading{State: provider.StateQueued})
 	}
-	if reportedQueued && queuedID == 0 {
-		if queuedID, fault = c.findQueued(ctx, request.InfoHash); fault.Failed() {
+	queuedID := item.queuedID
+	if item.found && queuedID == 0 {
+		found, fault := c.findQueued(ctx, item.hash)
+		if fault.Failed() && item.hash != "" {
+			return c.hold(item.hash, c.Added(queuedHashPrefix+strings.ToLower(item.hash)), fault)
+		}
+		if fault.Failed() {
 			return c.Refused(fault)
 		}
+		queuedID = found
 	}
 	if queuedID <= 0 {
 		return c.Unnamed()
 	}
-	return c.Abandon(c.Added(queuedPrefix+strconv.Itoa(queuedID)), provider.Fault{
-		Kind: provider.FaultThrottled, Reason: "TorBox queued the add at the active download limit",
-	})
+	return c.hold(item.hash, c.Added(queuedPrefix+strconv.Itoa(queuedID)), queuedFault())
 }
 
 func (c *Client) cached(ctx context.Context, hash string) (bool, provider.Fault) {
@@ -102,28 +134,10 @@ func (c *Client) create(
 	}
 	reply, fault := c.call(ctx, call)
 	if fault.Failed() {
+		if !reply.Protected() {
+			reply.Decode(&data)
+		}
 		return data, fault
 	}
 	return data, reply.Decode(&data)
-}
-
-func (c *Client) findQueued(ctx context.Context, hash string) (int, provider.Fault) {
-	query := url.Values{"type": {"torrent"}, bypassCache: {queryTrue}}
-	reply, fault := c.call(ctx, provider.Get("/api/queued/getqueued", query))
-	if fault.Failed() {
-		return 0, fault
-	}
-	var queued wire.APIResponse[[]struct {
-		ID   int    `json:"id"`
-		Hash string `json:"hash"`
-	}]
-	if fault = reply.Decode(&queued); fault.Failed() || queued.Data == nil || hash == "" {
-		return 0, fault
-	}
-	for _, item := range *queued.Data {
-		if strings.EqualFold(item.Hash, hash) {
-			return item.ID, provider.Fault{}
-		}
-	}
-	return 0, provider.Fault{}
 }

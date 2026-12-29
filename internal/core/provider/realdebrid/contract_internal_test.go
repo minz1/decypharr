@@ -68,7 +68,7 @@ func contract() providertest.Contract {
 		}),
 		Empty:     absent(providertest.Status(http.StatusNoContent, "")),
 		Accepted:  accepted.With(at(info("downloading", 0, `[]`))),
-		Throttled: refusal(509, "21"),
+		Throttled: refusal(http.StatusBadRequest, "21"),
 		Blocked:   refusal(http.StatusUnavailableForLegalReasons, "35"),
 		NotCached: accepted.With(providertest.Routes{
 			infoRoute:   {info("waiting_files_selection", 0, `[]`), info("downloading", 0, `[]`)},
@@ -81,7 +81,12 @@ func contract() providertest.Contract {
 		ListRoute:   listRoute,
 		Remove:      provider.Client.DeleteTorrent,
 		DeleteRoute: "DELETE /torrents/delete/AB1",
-		Deleted:     providertest.Status(http.StatusNoContent, ""),
+		Blamed: []string{
+			`{"error":"infringing_file","error_code":35}`,
+			`{"error":"too_many_active_downloads","error_code":21}`,
+			`{"error":"unknown_ressource","error_code":7}`,
+		},
+		Deleted: providertest.Status(http.StatusNoContent, ""),
 	}
 }
 

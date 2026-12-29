@@ -2,7 +2,6 @@ package realdebrid
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"time"
@@ -15,8 +14,6 @@ import (
 const (
 	defaultName = "realdebrid"
 	defaultURL  = "https://api.real-debrid.com/rest/1.0"
-
-	statusTooManyActive = 509
 
 	codeUnknownResource = 7
 	codeBadToken        = 8
@@ -65,13 +62,13 @@ func (c *Client) ResolveLink(
 	return c.Resolved(placement, unrestricted.Download, fault)
 }
 
-func (c *Client) DeleteTorrent(ctx context.Context, providerTorrentID string) outcome.Observation {
-	return c.Delete(ctx, providerTorrentID, func(ctx context.Context) provider.Fault {
-		_, fault := c.call(ctx, provider.Call{
-			Method: http.MethodDelete, Path: "/torrents/delete/" + url.PathEscape(providerTorrentID), Once: true,
-		})
+func (c *Client) DeleteTorrent(ctx context.Context, placement outcome.PlacementContext) outcome.Observation {
+	path := "/torrents/delete/" + url.PathEscape(placement.ProviderTorrentID)
+	remove := func(ctx context.Context) provider.Fault {
+		_, fault := c.call(ctx, provider.Call{Method: http.MethodDelete, Path: path, Once: true})
 		return fault
-	})
+	}
+	return c.Delete(ctx, placement, remove, c.List)
 }
 
 func (c *Client) call(ctx context.Context, request provider.Call) (provider.Reply, provider.Fault) {
@@ -84,31 +81,26 @@ func (c *Client) call(ctx context.Context, request provider.Call) (provider.Repl
 
 func classify(reply provider.Reply) provider.Fault {
 	fault := reply.Fault()
-	if !fault.Failed() || reply.Redirected {
+	var refusal wire.ErrorResponse
+	if !fault.Failed() || reply.Decode(&refusal).Failed() {
 		return fault
 	}
-	var refusal wire.ErrorResponse
-	if reply.Decode(&refusal).Failed() {
-		refusal = wire.ErrorResponse{}
-	}
-	if refusal.Error != "" {
-		fault.Reason = fmt.Sprintf("HTTP %d: %s", reply.Status, refusal.Error)
-	}
-	switch refusal.ErrorCode {
+	return reply.Explain(kindOf(refusal.ErrorCode), refusal.Error)
+}
+
+func kindOf(code int) provider.FaultKind {
+	switch code {
 	case codeTooManyActive:
-		fault.Kind = provider.FaultThrottled
+		return provider.FaultThrottled
 	case codeInfringing:
-		fault.Kind = provider.FaultRejected
-	case codeBadToken, codePermission, codeAccountLocked, codeNotActivated, codeIPNotAllowed,
-		codeTrafficUsedUp, codeFairUsage:
-		fault.Kind = provider.FaultAccount
+		return provider.FaultRejected
+	case codeBadToken, codePermission, codeAccountLocked, codeNotActivated, codeIPNotAllowed, codeTrafficUsedUp,
+		codeFairUsage:
+		return provider.FaultAccount
 	case codeUnknownResource:
-		fault.Kind = provider.FaultMissing
+		return provider.FaultMissing
 	}
-	if reply.Status == statusTooManyActive {
-		fault.Kind = provider.FaultThrottled
-	}
-	return fault
+	return provider.FaultTransient
 }
 
 func (c *Client) pause(ctx context.Context) error {

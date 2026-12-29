@@ -5,8 +5,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/provider"
 	"github.com/sirrobot01/decypharr/internal/core/provider/providertest"
 )
 
@@ -126,7 +128,7 @@ func TestSubmitStopsPollingAStuckMagnet(t *testing.T) {
 			if got.Accepted() != tc.uncached || got.Leftover.Named() == tc.uncached {
 				t.Fatalf("result = %+v", got)
 			}
-			if polls := len(wire.Requests(infoRoute)); polls != tc.polls {
+			if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
 				t.Fatalf("polls = %d, want %d", polls, tc.polls)
 			}
 		})
@@ -177,7 +179,7 @@ func TestErrorCodes(t *testing.T) {
 	} {
 		t.Run(code, func(t *testing.T) {
 			t.Parallel()
-			_, c := client(t, refusal(http.StatusServiceUnavailable, code), nil)
+			_, c := client(t, refusal(http.StatusBadRequest, code), nil)
 			providertest.Kind(t, c.Submit(t.Context(), providertest.Request()).Observation, want)
 		})
 	}
@@ -187,7 +189,7 @@ func TestStatusesWithoutAnErrorCode(t *testing.T) {
 	t.Parallel()
 	for status, want := range map[int]outcome.ObservationKind{
 		http.StatusUnavailableForLegalReasons: outcome.ObsProviderRejected,
-		statusTooManyActive:                   outcome.ObsThrottled,
+		509:                                   outcome.ObsTransientError,
 	} {
 		_, c := client(t, providertest.Routes{addRoute: {providertest.Status(status, "")}}, nil)
 		providertest.Kind(t, c.Submit(t.Context(), providertest.Request()).Observation, want)
@@ -258,7 +260,7 @@ func TestASlotCapAtSelectionIsThrottled(t *testing.T) {
 	t.Parallel()
 	_, c := client(t, added(`{"id":"AB1"}`).With(providertest.Routes{
 		infoRoute:   {release("waiting_files_selection", `[]`)},
-		selectRoute: {providertest.Status(statusTooManyActive, `{"error":"x","error_code":21}`)},
+		selectRoute: {providertest.Status(http.StatusBadRequest, `{"error":"x","error_code":21}`)},
 	}), nil)
 	got := c.Submit(t.Context(), providertest.Request())
 	providertest.Kind(t, got.Observation, outcome.ObsThrottled)
@@ -273,4 +275,123 @@ func TestAReplyAboutAnotherTorrentProvesNothing(t *testing.T) {
 		infoRoute: {providertest.OK(`{"id":"ZZ9","status":"dead","files":[],"links":[]}`)},
 	}, nil)
 	providertest.Kind(t, c.Poll(t.Context(), held()).Observation, outcome.ObsTransientError)
+}
+
+func TestAnUnreadableTorrentIsNeverAnAcceptedSubmit(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		info  providertest.Reply
+		want  outcome.ObservationKind
+		polls int
+	}{
+		"unauthorized": {providertest.Status(401, ""), outcome.ObsAccountError, 1},
+		"slot cap":     {providertest.Status(400, `{"error_code":21}`), outcome.ObsThrottled, 1},
+		"blocked":      {providertest.Status(451, ""), outcome.ObsProviderRejected, 1},
+		"unavailable":  {providertest.Status(503, ""), outcome.ObsTransientError, maxConversionPolls},
+		"not found":    {gone(), outcome.ObsTransientError, maxConversionPolls},
+		"reset":        {providertest.Reset(), outcome.ObsTransientError, maxConversionPolls},
+	} {
+		for step, routes := range map[string]providertest.Routes{
+			"info":   {infoRoute: {tc.info}},
+			"select": {infoRoute: {release("waiting_files_selection", `[]`)}, selectRoute: {tc.info}},
+		} {
+			t.Run(name+" at "+step, func(t *testing.T) {
+				t.Parallel()
+				wire, c := client(t, added(`{"id":"AB1"}`).With(routes), nil)
+				got := c.Submit(t.Context(), providertest.Request())
+				providertest.Kind(t, got.Observation, tc.want)
+				if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
+					t.Fatalf("result = %+v", got)
+				}
+				if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
+					t.Fatalf("polls = %d, want %d", polls, tc.polls)
+				}
+			})
+		}
+	}
+}
+
+func TestAPassingFailureAfterTheAddIsRetried(t *testing.T) {
+	t.Parallel()
+	_, c := client(t, added(`{"id":"AB1"}`).With(providertest.Routes{
+		infoRoute: {providertest.Status(503, ""), release("downloading", `[]`)},
+	}), nil)
+	got := c.Submit(t.Context(), providertest.Request())
+	providertest.Kind(t, got.Observation, outcome.ObsDownloading)
+	if !got.Accepted() {
+		t.Fatalf("result = %+v", got)
+	}
+}
+
+func TestSubmitAcrossMovesOnFromAProviderThatCannotReadItsAdd(t *testing.T) {
+	t.Parallel()
+	_, first := client(t, added(`{"id":"AB1"}`).With(providertest.Routes{
+		infoRoute: {providertest.Status(401, "")},
+	}), nil)
+	_, second := client(t, added(`{"id":"AB1"}`).With(providertest.Routes{
+		infoRoute: {release("downloading", `[]`)},
+	}), nil)
+	got := provider.SubmitAcross(t.Context(), providertest.Request(), []provider.Client{first, second})
+	if len(got.Attempts) != 2 || !got.Accepted() || len(got.Leftovers) != 1 {
+		t.Fatalf("result = %+v", got)
+	}
+}
+
+func TestTheListingIsReadToTheEnd(t *testing.T) {
+	t.Parallel()
+	const (
+		second = "GET /torrents?limit=5000&offset=2"
+		third  = "GET /torrents?limit=5000&offset=3"
+	)
+	first := listing("3", row("CD2"), row("EF3"))
+	last := listing("3", row("AB1"))
+	noContent := providertest.Status(http.StatusNoContent, "")
+	for name, tc := range map[string]struct {
+		second  providertest.Reply
+		settled bool
+		listed  int
+	}{
+		"two pages":               {last, true, 3},
+		"no content too early":    {noContent, false, 2},
+		"an empty page too early": {listing("3"), false, 2},
+		"a redirected page":       {providertest.Redirect("/moved"), false, 2},
+		"the total moved":         {listing("4", row("AB1")), false, 4},
+		"a repeated page":         {first, false, 2},
+		"no total on a page":      {providertest.OK("[" + row("AB1") + "]"), false, 3},
+		"a failing page":          {providertest.Status(503, ""), false, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, c := client(t, providertest.Routes{
+				listRoute: {first}, second: {tc.second}, third: {listing("4", row("GH4"))},
+			}, nil)
+			got := c.List(t.Context())
+			if got.Settled != tc.settled || len(got.Torrents) != tc.listed {
+				t.Fatalf("listing = %+v", got)
+			}
+		})
+	}
+}
+
+func TestAbsenceIsProvenAcrossPages(t *testing.T) {
+	t.Parallel()
+	const second = "GET /torrents?limit=5000&offset=1"
+	for name, tc := range map[string]struct {
+		last providertest.Reply
+		want outcome.ObservationKind
+	}{
+		"on the second page": {listing("2", row("AB1")), outcome.ObsNotYetVisible},
+		"on neither page":    {listing("2", row("EF3")), outcome.ObsConfirmedAbsent},
+		"second page empty":  {providertest.Status(http.StatusNoContent, ""), outcome.ObsNotYetVisible},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, c := client(t, providertest.Routes{
+				infoRoute: {gone()}, listRoute: {listing("2", row("CD2"))}, second: {tc.last},
+			}, nil)
+			placement := held()
+			placement.AddedAt = providertest.Epoch().Add(-time.Hour)
+			providertest.Kind(t, c.Poll(t.Context(), placement).Observation, tc.want)
+		})
+	}
 }

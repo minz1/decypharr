@@ -51,7 +51,7 @@ func classify(reply provider.Reply) provider.Fault {
 	unread := reply.Decode(&body)
 	switch {
 	case !unread.Failed() && body.Status == "error":
-		return refusal(body, fault)
+		return reply.Explain(kindOf(body.Code), reason(body))
 	case fault.Failed() || reply.NoContent():
 		return fault
 	case unread.Failed():
@@ -62,18 +62,16 @@ func classify(reply provider.Reply) provider.Fault {
 	return provider.Fault{}
 }
 
-func refusal(body envelope, fault provider.Fault) provider.Fault {
-	if !fault.Failed() {
-		fault = provider.TransientFault("")
-	}
-	fault.Reason = "Premiumize: " + body.Code + " " + body.Message
-	switch body.Code {
+func reason(body envelope) string { return "Premiumize: " + body.Code + " " + body.Message }
+
+func kindOf(code string) provider.FaultKind {
+	switch code {
 	case "auth_failed", "authentication_failed", "not_logged_in", "premium_required":
-		fault.Kind = provider.FaultAccount
+		return provider.FaultAccount
 	case "not_found":
-		fault.Kind = provider.FaultMissing
+		return provider.FaultMissing
 	}
-	return fault
+	return provider.FaultTransient
 }
 
 func (c *Client) Poll(ctx context.Context, placement outcome.PlacementContext) provider.PollResult {
@@ -101,9 +99,11 @@ func (c *Client) ResolveLink(
 	return c.Resolved(placement, fileLink, provider.Fault{})
 }
 
-func (c *Client) DeleteTorrent(ctx context.Context, providerTorrentID string) outcome.Observation {
-	return c.Delete(ctx, providerTorrentID, func(ctx context.Context) provider.Fault {
-		_, fault := c.call(ctx, provider.PostForm("/api/transfer/delete", url.Values{"id": {providerTorrentID}}))
+func (c *Client) DeleteTorrent(ctx context.Context, placement outcome.PlacementContext) outcome.Observation {
+	form := url.Values{"id": {placement.ProviderTorrentID}}
+	remove := func(ctx context.Context) provider.Fault {
+		_, fault := c.call(ctx, provider.PostForm("/api/transfer/delete", form))
 		return fault
-	})
+	}
+	return c.Delete(ctx, placement, remove, c.List)
 }
