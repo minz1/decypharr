@@ -166,7 +166,7 @@ func send(client *request.Client, req *http.Request, out any) error {
 		return mapAPIError(&envelope)
 	}
 
-	if len(bytes.TrimSpace(body)) == 0 || out == nil {
+	if out == nil || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
 

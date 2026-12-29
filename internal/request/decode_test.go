@@ -164,14 +164,15 @@ func TestDecodeJSONArrayReturnsVisitorError(t *testing.T) {
 	}
 }
 
-func TestDecodeJSONArrayAcceptsNull(t *testing.T) {
+func TestDecodeJSONArrayRefusesNull(t *testing.T) {
 	t.Parallel()
 	resp := &http.Response{Body: io.NopCloser(strings.NewReader(`null`))}
-	if err := request.DecodeJSONArray[record](resp, func(record) error {
+	err := request.DecodeJSONArray[record](resp, func(record) error {
 		t.Fatal("visited an item for a null array")
 		return nil
-	}); err != nil {
-		t.Fatal(err)
+	})
+	if err == nil || err.Error() != "expected JSON array, got null" {
+		t.Fatalf("error = %v", err)
 	}
 }
 
@@ -270,6 +271,7 @@ func TestDoJSONResponsePolicy(t *testing.T) {
 		status                     int
 		chunked, noResult, wantErr bool
 		wantID                     int
+		array                      bool
 	}{
 		{name: "success", body: `{"id":17}`, status: 200, wantID: 17},
 		{name: "HTTP failure", body: "not JSON", status: 404},
@@ -277,7 +279,7 @@ func TestDoJSONResponsePolicy(t *testing.T) {
 		{name: "empty success", status: 200, wantErr: true},
 		{name: "empty chunked success", status: 200, chunked: true, wantErr: true},
 		{name: "no content", status: 204},
-		{name: "truncated array", body: `[{"id":1},`, status: 200, wantErr: true},
+		{name: "truncated array", body: `[{"id":1},`, status: 200, wantErr: true, array: true},
 		{name: "no result requested", body: "not JSON", status: 200, noResult: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,7 +300,10 @@ func TestDoJSONResponsePolicy(t *testing.T) {
 				ID int `json:"id"`
 			}
 			var out any = &result
-			if tc.noResult {
+			switch {
+			case tc.array:
+				out = &[]record{}
+			case tc.noResult:
 				out = nil
 			}
 			resp, err := request.New(zerolog.Nop(), nil, request.WithMaxRetries(0)).DoJSON(req, out)

@@ -71,7 +71,7 @@ func (dl *DebridLink) read(client *request.Client, resp *http.Response, out any)
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return resp.StatusCode, &request.ThrottledError{RetryAfter: request.RetryAfter(resp)}
 	}
-	if out == nil || !common.IsSuccess(resp.StatusCode) || len(bytes.TrimSpace(body)) == 0 {
+	if out == nil || !common.IsSuccess(resp.StatusCode) || resp.StatusCode == http.StatusNoContent {
 		return resp.StatusCode, nil
 	}
 	return resp.StatusCode, json.Unmarshal(body, out)

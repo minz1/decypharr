@@ -39,7 +39,7 @@ func DecodeJSONArray[T any](resp *http.Response, visit func(T) error) error {
 		return err
 	}
 	if opening == nil {
-		return requireJSONEOF(decoder)
+		return errors.New("expected JSON array, got null")
 	}
 	if opening != json.Delim('[') {
 		return fmt.Errorf("expected JSON array, got %v", opening)
