@@ -1,0 +1,750 @@
+package library
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sirrobot01/decypharr/internal/customerror"
+	"github.com/sirrobot01/decypharr/pkg/library/link"
+)
+
+const (
+	// sessionIdleTimeout closes the underlying transport (not the session)
+	// after this long without a Read; the next Read reopens at the current
+	// offset via the resume path. Keeps long-lived sessions from pinning
+	// debrid concurrent-connection slots.
+	sessionIdleTimeout = 30 * time.Second
+	// sessionStallTimeout bounds a single blocking Read with no bytes
+	// flowing; matches the vfs downloader no-progress watchdog.
+	sessionStallTimeout = 90 * time.Second
+	// sessionSeekDiscardMax is the largest forward seek served by discarding
+	// bytes from the open body instead of reconnecting.
+	sessionSeekDiscardMax = 256 << 10
+	// sessionMaxResumes bounds recovery attempts within a single Read/Prime
+	// call; any successful byte resets the budget.
+	sessionMaxResumes = 4
+	// sessionMaxThrottleWait caps how long a Retry-After is honored.
+	sessionMaxThrottleWait = 30 * time.Second
+	sessionWindowMin       = 8 << 20
+	sessionWindowMax       = 64 << 20
+	sessionWindowGrowth    = 2
+	sessionResumeBaseDelay = 500 * time.Millisecond
+	// sessionBackoffMaxShift caps the doubling of sessionResumeBaseDelay.
+	sessionBackoffMaxShift = 3
+	// sessionErrorBodyDrain is how much of an error body is read so the
+	// connection can be reused.
+	sessionErrorBodyDrain = 512
+)
+
+// StreamReader is a resilient, seekable byte stream over one remote file.
+// All recovery (link refresh, backoff, reconnect-at-offset) happens inside
+// Read; consumers see either bytes or a typed error once recovery is
+// exhausted. Transient failures do not poison the session; confirmed
+// permanent content failures remain terminal.
+type StreamReader interface {
+	io.ReadCloser
+	io.Seeker
+	// Size returns the total file size in bytes.
+	Size() int64
+	// Prime opens the transport eagerly so open failures surface before any
+	// bytes are consumed (e.g. before writing HTTP response headers).
+	Prime() error
+}
+
+// CacheRangeAcknowledger is an optional capability implemented by protocol
+// sessions whose source maintains a disposable delivery cache. DFS calls it
+// only after its own cache has accepted an independent copy of the range.
+type CacheRangeAcknowledger interface {
+	AcknowledgeCachedRange(off, length int64)
+}
+
+type cachedRangeReleaser interface {
+	ReleaseCachedRange(off, length int64)
+}
+
+// transport supplies protocol-specific connect and recovery for a session.
+type transport interface {
+	// open returns a body positioned at pos reading toward EOF.
+	open(ctx context.Context, pos int64) (io.ReadCloser, error)
+	// recover reacts to a failed open/read: refresh the link, back off, etc.
+	// A nil return means the session may retry; an error is terminal for the
+	// current Read/Prime call.
+	recover(ctx context.Context, err error, attempt int) error
+}
+
+type session struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	t      transport
+	size   int64
+
+	idleTimeout  time.Duration
+	stallTimeout time.Duration
+
+	mu         sync.Mutex
+	pos        int64
+	body       io.ReadCloser
+	bodyCancel context.CancelFunc
+	closed     bool
+	// cacheReleaser follows the most recently opened body. It deliberately
+	// survives a body EOF until the caller has published bytes returned by
+	// that final Read into its downstream cache.
+	cacheReleaser cachedRangeReleaser
+
+	// idle is a persistent timer, created on first arm and Reset thereafter.
+	// idleGen/idleArmGen invalidate stale firings: Read bumps idleGen on
+	// entry, arming records it, and a firing whose armed gen is stale is a
+	// no-op.
+	idle       *time.Timer
+	idleGen    uint64
+	idleArmGen uint64
+
+	// stall is the per-read watchdog, also persistent. Its callback must not
+	// take s.mu (it fires while Read holds the lock across body.Read); it
+	// invokes stallCancel, which holds the current body's cancel or a no-op.
+	// A firing that slips past Stop cancels a body whose read already
+	// returned; the next Read takes the resume path.
+	stall       *time.Timer
+	stallCancel atomic.Value // context.CancelFunc, never nil once stored
+
+	resumes atomic.Int64
+	onRead  func(resumes int64)
+	onClose func()
+	// releaseOnce runs onClose once, whichever of Close and the end of the session's context comes first.
+	releaseOnce sync.Once
+}
+
+func noopCancel() {}
+
+func newSession(ctx context.Context, t transport, size, offset int64) *session {
+	sctx, cancel := context.WithCancel(ctx)
+	return &session{
+		ctx:          sctx,
+		cancel:       cancel,
+		t:            t,
+		size:         size,
+		pos:          offset,
+		idleTimeout:  sessionIdleTimeout,
+		stallTimeout: sessionStallTimeout,
+	}
+}
+
+func (s *session) Size() int64 { return s.size }
+
+// AcknowledgeCachedRange forwards downstream ownership only for transports
+// that expose the capability. HTTP/debrid sessions are a no-op.
+func (s *session) AcknowledgeCachedRange(off, length int64) {
+	if length <= 0 || off < 0 {
+		return
+	}
+	s.mu.Lock()
+	releaser := s.cacheReleaser
+	s.mu.Unlock()
+	if releaser != nil {
+		releaser.ReleaseCachedRange(off, length)
+	}
+}
+
+func (s *session) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, os.ErrClosed
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if s.pos >= s.size {
+		return 0, io.EOF
+	}
+	s.idleGen++ // invalidate any pending idle firing
+	if s.idle != nil {
+		s.idle.Stop()
+	}
+
+	for attempt := 0; ; attempt++ {
+		if err := s.ctx.Err(); err != nil {
+			return 0, err
+		}
+		var err error
+		if s.body == nil {
+			err = s.connectLocked()
+		}
+		if err == nil {
+			n, done, readErr := s.readAttemptLocked(p)
+			if done {
+				return n, readErr
+			}
+			err = readErr
+		}
+		if rerr := s.recoverStep(err, &attempt); rerr != nil {
+			return 0, rerr
+		}
+	}
+}
+
+// readAttemptLocked reads once from the open body. done reports that Read
+// returns (n, err) as is; otherwise err goes to recovery.
+func (s *session) readAttemptLocked(p []byte) (int, bool, error) {
+	n, err := s.stallGuardedReadLocked(p)
+	if n > len(p) {
+		// Every consumer copies through a buffer sized to len(p); a body
+		// that over-reports makes them slice past it. Drop the body and
+		// report the violation rather than hand back a bogus count.
+		s.closeBodyLocked()
+		return 0, true, fmt.Errorf("stream body returned %d bytes for a %d-byte read", n, len(p))
+	}
+	s.pos += int64(n)
+	if n > 0 {
+		s.deliveredLocked(err)
+		return n, true, nil
+	}
+	err = s.emptyReadErrLocked(err)
+	return 0, errors.Is(err, io.EOF), err
+}
+
+// stallGuardedReadLocked reads once from the body: if no bytes flow for
+// stallTimeout the body context is cancelled and the read errors.
+func (s *session) stallGuardedReadLocked(p []byte) (int, error) {
+	s.stallCancel.Store(s.bodyCancel)
+	if s.stall == nil {
+		s.stall = time.AfterFunc(s.stallTimeout, s.stallFired)
+	} else {
+		s.stall.Reset(s.stallTimeout)
+	}
+	n, err := s.body.Read(p)
+	s.stall.Stop()
+	s.stallCancel.Store(context.CancelFunc(noopCancel))
+	return n, err
+}
+
+// deliveredLocked settles the body after a read that returned bytes: the
+// bytes go to the caller and the next Read deals with any error.
+func (s *session) deliveredLocked(err error) {
+	if err != nil {
+		s.closeBodyLocked()
+	} else {
+		s.armIdleLocked()
+	}
+	if s.onRead != nil {
+		s.onRead(s.resumes.Load())
+	}
+}
+
+// emptyReadErrLocked drops the body after a read that returned no bytes and
+// maps the outcome to the error recovery should see; [io.EOF] means the file
+// is complete.
+func (s *session) emptyReadErrLocked(err error) error {
+	s.closeBodyLocked()
+	switch {
+	case err == nil:
+		return io.ErrNoProgress
+	case errors.Is(err, io.EOF):
+		if s.pos >= s.size {
+			return io.EOF
+		}
+		return io.ErrUnexpectedEOF // short body: resume at current offset
+	default:
+		return err
+	}
+}
+
+// recoverStep consults the transport about err. It returns nil when the
+// session should retry (counting a resume), or the terminal error.
+//
+// Caller holds s.mu; the lock is released across the transport recovery
+// (link refresh and backoff sleeps can take tens of seconds). The body is
+// always nil at this point, so a Seek landing meanwhile just moves s.pos,
+// which the post-recovery reconnect targets.
+func (s *session) recoverStep(err error, attempt *int) error {
+	if cerr := s.ctx.Err(); cerr != nil {
+		return cerr
+	}
+	if *attempt >= sessionMaxResumes {
+		return err
+	}
+	s.mu.Unlock()
+	rerr := s.t.recover(s.ctx, err, *attempt)
+	s.mu.Lock()
+	if s.closed {
+		return os.ErrClosed
+	}
+	if rerr != nil {
+		return rerr
+	}
+	s.resumes.Add(1)
+	return nil
+}
+
+func (s *session) Prime() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return os.ErrClosed
+	}
+	if s.body != nil || s.pos >= s.size {
+		return nil
+	}
+	for attempt := 0; ; attempt++ {
+		if err := s.ctx.Err(); err != nil {
+			return err
+		}
+		err := s.connectLocked()
+		if err == nil {
+			s.armIdleLocked()
+			return nil
+		}
+		if rerr := s.recoverStep(err, &attempt); rerr != nil {
+			return rerr
+		}
+	}
+}
+
+func (s *session) Seek(offset int64, whence int) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, os.ErrClosed
+	}
+	var next int64
+	switch whence {
+	case io.SeekStart:
+		next = offset
+	case io.SeekCurrent:
+		next = s.pos + offset
+	case io.SeekEnd:
+		next = s.size + offset
+	default:
+		return 0, fmt.Errorf("invalid seek whence %d", whence)
+	}
+	if next < 0 {
+		return 0, fmt.Errorf("invalid seek to %d", next)
+	}
+	if next == s.pos {
+		return next, nil
+	}
+	if s.body != nil && next > s.pos && next-s.pos <= sessionSeekDiscardMax {
+		if _, err := io.CopyN(io.Discard, s.body, next-s.pos); err != nil {
+			s.closeBodyLocked()
+		}
+	} else {
+		s.closeBodyLocked()
+	}
+	s.pos = next
+	return next, nil
+}
+
+func (s *session) Close() error {
+	s.cancel() // unblock any in-flight Read before taking the lock
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	s.closed = true
+	s.closeBodyLocked()
+	s.cacheReleaser = nil
+	if s.idle != nil {
+		s.idle.Stop()
+	}
+	if s.stall != nil {
+		s.stall.Stop()
+	}
+	s.mu.Unlock()
+	s.release()
+	return nil
+}
+
+// release runs onClose once.
+func (s *session) release() {
+	s.releaseOnce.Do(func() {
+		if s.onClose != nil {
+			s.onClose()
+		}
+	})
+}
+
+// bindClose makes onClose run when the session ends, by Close or by its
+// context: a parent that is cancelled without a Close still unregisters the
+// stream. onClose is short and does not block, which is what lets it run
+// from the context's callback instead of a task of its own.
+func (s *session) bindClose(onClose func()) {
+	s.onClose = onClose
+	context.AfterFunc(s.ctx, s.release)
+}
+
+func (s *session) connectLocked() error {
+	bctx, cancel := context.WithCancel(s.ctx)
+	body, err := s.t.open(bctx, s.pos)
+	if err != nil {
+		cancel()
+		return err
+	}
+	s.body = body
+	if releaser, ok := body.(cachedRangeReleaser); ok {
+		s.cacheReleaser = releaser
+	}
+	s.bodyCancel = cancel
+	return nil
+}
+
+func (s *session) closeBodyLocked() {
+	if s.body != nil {
+		_ = s.body.Close()
+		s.body = nil
+	}
+	if s.bodyCancel != nil {
+		s.bodyCancel()
+		s.bodyCancel = nil
+	}
+}
+
+// stallFired runs on the timer goroutine while a Read may be holding s.mu
+// across a blocking body read — so it must not lock; it only cancels the
+// current body context (or no-ops).
+func (s *session) stallFired() {
+	if c, ok := s.stallCancel.Load().(context.CancelFunc); ok && c != nil {
+		c()
+	}
+}
+
+func (s *session) armIdleLocked() {
+	if s.idleTimeout <= 0 || s.body == nil {
+		return
+	}
+	s.idleGen++
+	s.idleArmGen = s.idleGen
+	if s.idle == nil {
+		s.idle = time.AfterFunc(s.idleTimeout, s.idleFired)
+	} else {
+		s.idle.Reset(s.idleTimeout)
+	}
+}
+
+func (s *session) idleFired() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.idleArmGen != s.idleGen {
+		return
+	}
+	s.closeBodyLocked()
+}
+
+// httpTransport serves debrid links over HTTP with link refresh on failure.
+type httpTransport struct {
+	client  *http.Client
+	getLink func(ctx context.Context) (Link, error)
+	refresh func(ctx context.Context, bad Link, cause *link.Error) error
+	size    int64
+	window  int64
+
+	mu   sync.Mutex
+	last Link
+}
+
+func (t *httpTransport) open(ctx context.Context, pos int64) (io.ReadCloser, error) {
+	dl, err := t.getLink(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	t.last = dl
+	t.mu.Unlock()
+
+	if !dl.BillsRanges || pos+t.window >= t.size {
+		return t.openRangeWithLink(ctx, dl, pos, 0)
+	}
+	end := pos + t.window
+	body, err := t.openRangeWithLink(ctx, dl, pos, end)
+	if err != nil {
+		return nil, err
+	}
+	return &windowedBody{ctx: ctx, t: t, body: body, pos: pos, end: end, window: t.window}, nil
+}
+
+type windowedBody struct {
+	ctx    context.Context
+	t      *httpTransport
+	body   io.ReadCloser
+	pos    int64
+	end    int64
+	window int64
+}
+
+func (b *windowedBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	b.pos += int64(n)
+	if !errors.Is(err, io.EOF) || b.pos != b.end || b.end >= b.t.size {
+		return n, err
+	}
+	if n > 0 {
+		return n, nil
+	}
+
+	b.window = min(b.window*sessionWindowGrowth, sessionWindowMax)
+	end, requestEnd := b.pos+b.window, b.pos+b.window
+	if end >= b.t.size {
+		end, requestEnd = b.t.size, 0
+	}
+	body, openErr := b.t.openRange(b.ctx, b.pos, requestEnd)
+	if openErr != nil {
+		return 0, openErr
+	}
+	_ = b.body.Close()
+	b.body, b.end = body, end
+	return b.Read(p)
+}
+
+func (b *windowedBody) Close() error {
+	return b.body.Close()
+}
+
+func (t *httpTransport) openRange(ctx context.Context, pos, end int64) (io.ReadCloser, error) {
+	dl, err := t.getLink(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	t.last = dl
+	t.mu.Unlock()
+	return t.openRangeWithLink(ctx, dl, pos, end)
+}
+
+func (t *httpTransport) openRangeWithLink(
+	ctx context.Context,
+	dl Link,
+	pos, end int64,
+) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dl.URL, nil)
+	if err != nil {
+		return nil, link.NewPermanentError(err, "request_creation_failed")
+	}
+	wanted := "bytes=" + strconv.FormatInt(pos, 10) + "-"
+	if end > 0 {
+		wanted += strconv.FormatInt(end-1, 10)
+	}
+	req.Header.Set("Range", wanted)
+	req.Header.Set("Accept-Encoding", "identity")
+
+	resp, err := t.client.Do(req)
+	if err != nil {
+		return nil, link.ClassifyTransportError(err)
+	}
+	switch {
+	case resp.StatusCode == http.StatusPartialContent:
+		return resp.Body, nil
+	case resp.StatusCode == http.StatusOK && pos == 0:
+		return resp.Body, nil
+	case resp.StatusCode == http.StatusOK && pos <= sessionSeekDiscardMax:
+		// Server ignored the Range header but the offset is small enough to
+		// discard our way to it.
+		if _, copyNErr := io.CopyN(io.Discard, resp.Body, pos); copyNErr != nil {
+			_ = resp.Body.Close()
+			return nil, link.ClassifyTransportError(copyNErr)
+		}
+		return resp.Body, nil
+	case resp.StatusCode == http.StatusOK:
+		_ = resp.Body.Close()
+		return nil, link.NewPermanentError(
+			fmt.Errorf("server ignored range request at offset %d", pos), "no_range_support")
+	default:
+		status, header := resp.StatusCode, resp.Header
+		_, _ = io.CopyN(io.Discard, resp.Body, sessionErrorBodyDrain)
+		_ = resp.Body.Close()
+		if code := header.Get("X-Error"); code != "" {
+			return nil, link.ErrorCodeToLinkError(code)
+		}
+		return nil, link.ClassifyStreamStatus(status, header)
+	}
+}
+
+func (t *httpTransport) recover(ctx context.Context, err error, attempt int) error {
+	if customErr, ok := errors.AsType[*customerror.Error](err); ok && customErr.IsPermanent() {
+		return err
+	}
+	lerr := link.GetLinkError(err)
+	if lerr == nil {
+		lerr = link.ClassifyTransportError(err)
+	}
+	switch {
+	case lerr.IsPermanent():
+		return err
+	case lerr.ShouldBackoff():
+		if lerr.RetryAfter > sessionMaxThrottleWait {
+			return err
+		}
+		wait := lerr.RetryAfter
+		if wait <= 0 {
+			wait = sessionBackoff(attempt)
+		}
+		return sleepCtx(ctx, wait)
+	case lerr.ShouldRefetch(), lerr.ShouldDisableAccount():
+		t.mu.Lock()
+		bad := t.last
+		t.mu.Unlock()
+		if bad.URL == "" {
+			return nil // nothing to invalidate; next open re-fetches
+		}
+		return t.refresh(ctx, bad, lerr)
+	default: // retryable: same link, short backoff
+		return sleepCtx(ctx, sessionBackoff(attempt))
+	}
+}
+
+// usenetTransport serves a session body by pulling directly from a usenet
+// FileHandle. Per-segment backbone failover lives inside the usenet client;
+// retries here only reopen recoverable handles at the current offset.
+type usenetTransport struct {
+	size              int64
+	openFile          func(ctx context.Context) (DirectReader, error)
+	onArticleNotFound func()
+	irrecoverable     atomic.Bool
+	notifyOnce        sync.Once
+}
+
+// DirectReader is a protocol-native random-access reader. The opener selects
+// whether it owns rewind persistence or sits beneath a downstream cache.
+type DirectReader interface {
+	ReadAtContext(ctx context.Context, p []byte, off int64) (int, error)
+	Prefetch(ctx context.Context, off, length int64)
+	Close() error
+}
+
+// RewindOwner identifies the layer that retains already-delivered bytes.
+type RewindOwner uint8
+
+const (
+	RewindOwnerApplication RewindOwner = iota
+	RewindOwnerDownstream
+)
+
+type usenetBody struct {
+	h       DirectReader
+	ctx     context.Context
+	pos     int64
+	size    int64
+	onError func(error)
+}
+
+func (b *usenetBody) Read(p []byte) (int, error) {
+	if b.pos >= b.size {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > b.size-b.pos {
+		p = p[:b.size-b.pos]
+	}
+	n, err := b.h.ReadAtContext(b.ctx, p, b.pos)
+	b.pos += int64(n)
+	if err != nil && b.onError != nil {
+		b.onError(err)
+	}
+	if err == nil && n == 0 {
+		err = io.ErrNoProgress
+	}
+	return n, err
+}
+
+func (b *usenetBody) Close() error { return b.h.Close() }
+
+func (b *usenetBody) ReleaseCachedRange(off, length int64) {
+	if releaser, ok := b.h.(cachedRangeReleaser); ok {
+		releaser.ReleaseCachedRange(off, length)
+	}
+}
+
+func (t *usenetTransport) open(ctx context.Context, pos int64) (io.ReadCloser, error) {
+	if t.irrecoverable.Load() {
+		return nil, customerror.NewArticleNotFoundError(nil)
+	}
+	h, err := t.openFile(ctx)
+	if err != nil {
+		t.markArticleNotFound(err)
+		return nil, err
+	}
+	// Unlike an HTTP transport, opening a Usenet handle performs no upstream
+	// I/O. Demand-read one byte so Session.Prime can reject a missing article
+	// before an HTTP/WebDAV handler commits successful response headers. The
+	// reader caches the containing segment, so the subsequent body read does
+	// not download it again and still starts at pos.
+	var probe [1]byte
+	n, err := h.ReadAtContext(ctx, probe[:], pos)
+	if err != nil && (!errors.Is(err, io.EOF) || n != len(probe)) {
+		_ = h.Close()
+		t.markArticleNotFound(err)
+		return nil, err
+	}
+	if n != len(probe) {
+		_ = h.Close()
+		return nil, fmt.Errorf(
+			"usenet stream prime at offset %d read %d bytes, want %d: %w",
+			pos,
+			n,
+			len(probe),
+			io.ErrUnexpectedEOF,
+		)
+	}
+	return &usenetBody{
+		h:    h,
+		ctx:  ctx,
+		pos:  pos,
+		size: t.size,
+		onError: func(err error) {
+			t.markArticleNotFound(err)
+		},
+	}, nil
+}
+
+func (t *usenetTransport) recover(ctx context.Context, err error, attempt int) error {
+	if t.markArticleNotFound(err) {
+		return err
+	}
+	if customErr, ok := errors.AsType[*customerror.Error](err); ok && customErr.IsPermanent() {
+		return err
+	}
+	if lerr := link.GetLinkError(err); lerr != nil && lerr.IsPermanent() {
+		return err
+	}
+	return sleepCtx(ctx, sessionBackoff(attempt))
+}
+
+func (t *usenetTransport) markArticleNotFound(err error) bool {
+	if !customerror.IsArticleNotFoundError(err) {
+		return false
+	}
+	t.irrecoverable.Store(true)
+	t.notifyOnce.Do(func() {
+		if t.onArticleNotFound != nil {
+			t.onArticleNotFound()
+		}
+	})
+	return true
+}
+
+func sessionBackoff(attempt int) time.Duration {
+	if attempt <= 0 {
+		return 0 // first retry is immediate: most blips are one-shot
+	}
+	return sessionResumeBaseDelay << min(attempt-1, sessionBackoffMaxShift) // 0.5s, 1s, 2s, 4s
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

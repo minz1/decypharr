@@ -17,7 +17,6 @@ import (
 // a whole subtree.
 func settingsExclusions() map[string]string {
 	return map[string]string{
-		"qbittorrent.":              "deprecated",
 		"rclone.":                   "deprecated",
 		"discord_webhook_url":       "deprecated",
 		"callback_url":              "deprecated",
@@ -30,9 +29,11 @@ func settingsExclusions() map[string]string {
 		"debrids[].rc_refresh_dirs": "deprecated",
 		"debrids[].directories":     "deprecated",
 		"usenet.max_connections":    "deprecated",
+		"folder_naming":             "read by the migration only",
+		"debrids[].unpack_rar":      "not read by the code",
+		"debrids[].limit":           "not read by the code",
 		"use_auth":                  "managed elsewhere",
 		"strm.secret":               "managed elsewhere",
-		"category_download_actions": "set in config.json only",
 		"mount.rclone.enabled":      "not read by the code",
 		"mount.rclone.mount_path":   "not read by the code",
 	}
@@ -102,26 +103,21 @@ func sampleChoices() map[string]any {
 	return map[string]any{
 		"port":                                    "18282",
 		"log_level":                               "trace",
-		"folder_naming":                           "infohash",
-		"default_download_action":                 "none",
+		"profiles[].download_action":              "strm",
+		"profiles[].arr.type":                     "radarr",
 		"strm.delivery_mode":                      "redirect",
 		"usenet.body_pipeline_depth":              3,
 		"mount.type":                              "rclone",
 		"mount.rclone.log_level":                  "ERROR",
 		"mount.rclone.vfs_cache_mode":             "full",
 		"mount.rclone.async_read":                 false,
-		"repair.source":                           "managed",
-		"repair.strategy":                         "per_file",
 		"prune.mode":                              "delete",
-		"hearsay.advice_mode":                     "active",
 		"debrids[].provider":                      "torbox",
-		"notifications.events":                    []string{"download_failed", "repair_cancelled"},
+		"notifications.events":                    []string{"download_failed", "repair_failed"},
 		"virtual_folders[].match":                 "any",
 		"virtual_folders[].conditions[].field":    "file_name",
 		"virtual_folders[].conditions[].operator": "not_contains",
 		"strm.download_sidecars":                  false,
-		"hearsay.participate":                     false,
-		"hearsay.publish":                         false,
 	}
 }
 
@@ -244,20 +240,6 @@ func configSample(t *testing.T) config.Config {
 			t.Fatalf("%s: %v", leaf.path, setErr)
 		}
 	}
-	cfg.Arrs[0].SelectedDebrid = cfg.Debrids[0].Name
-	cfg.Repair.Arrs = []string{cfg.Arrs[0].Name}
-	// The page sends catalog rules by id alone; their match text comes from the catalog.
-	cfg.QueueCleanup.Rules = nil
-	for _, rule := range config.DefaultQueueCleanupRules() {
-		cfg.QueueCleanup.Rules = append(
-			cfg.QueueCleanup.Rules,
-			config.QueueCleanupRule{ID: rule.ID, Action: "blacklist"},
-		)
-	}
-	cfg.QueueCleanup.Rules = append(cfg.QueueCleanup.Rules, config.QueueCleanupRule{
-		Match:  "queue_cleanup.rules[].match",
-		Action: "import",
-	})
 	cfg.Auth = &config.Auth{Username: "admin", APIToken: "sample-token"}
 	return cfg
 }
@@ -265,7 +247,7 @@ func configSample(t *testing.T) config.Config {
 func configSampleFiles(t *testing.T) map[string][]byte {
 	t.Helper()
 	cfg := configSample(t)
-	sample, err := json.MarshalIndent(configResponse(cfg, cfg.Arrs), "", "  ")
+	sample, err := json.MarshalIndent(configResponse(cfg), "", "  ")
 	if err != nil {
 		t.Fatal(err)
 	}

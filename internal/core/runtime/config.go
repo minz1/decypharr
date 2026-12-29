@@ -60,6 +60,9 @@ type Config struct {
 	Timing Timing
 	Limits Limits
 
+	OnMove        func(from, to grab.State)
+	OnRepair      func(run RepairRun, report RepairReport, err error)
+	OnPrune       func(report PruneReport, err error)
 	Now           func() time.Time
 	NewID         func() string
 	Logger        zerolog.Logger
@@ -95,6 +98,7 @@ type Limits struct {
 	UsenetRuns     int
 	UsenetAttempts int
 	ActionAttempts int
+	Downloads      int
 }
 
 const (
@@ -132,6 +136,7 @@ const (
 	defaultUsenetRuns     = 2
 	defaultUsenetAttempts = 5
 	defaultActionAttempts = 10
+	defaultDownloads      = 5
 )
 
 func (t Timing) withDefaults() (Timing, error) {
@@ -186,6 +191,7 @@ func (l Limits) withDefaults() (Limits, error) {
 		{&l.UsenetRuns, defaultUsenetRuns},
 		{&l.UsenetAttempts, defaultUsenetAttempts},
 		{&l.ActionAttempts, defaultActionAttempts},
+		{&l.Downloads, defaultDownloads},
 	} {
 		if *limit.value < 0 {
 			return Limits{}, errors.New("a limit is negative")

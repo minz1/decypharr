@@ -15,11 +15,36 @@ If Decypharr authentication is enabled, use one of these options:
 - Enter your Decypharr username and password in the download client.
 - Enter your Decypharr API token in the download client's **API Key** field, if available.
 - Enter your Decypharr API token in the **Password** field. Use `decypharr` as the **Username** if the client requires one.
-- Use the Arr host and API key as shown below. First save this Arr in Decypharr under **Settings** → **Arrs**. Use the saved Arr name as the download category.
+- Use the Arr host and API key as shown below. First save this Arr in Decypharr as a client profile under **Settings** → **Client Profiles**. Use the profile's category as the download category.
 
-Decypharr checks saved Arr credentials without contacting the Arr server.
-An Arr found through automatic discovery must be saved before its credentials can authenticate a client.
+Decypharr checks saved Arr credentials without contacting the Arr server. They only give access to the category of
+that profile.
 The Decypharr API token and the Arr API key are different credentials.
+
+## Client Profiles
+
+Decypharr describes each Arr as a [client profile](../configuration/#client-profiles):
+
+```json
+{
+  "profiles": [
+    {
+      "name": "sonarr",
+      "category": "sonarr",
+      "download_action": "symlink",
+      "arr": {
+        "type": "sonarr",
+        "host": "http://sonarr:8989",
+        "api_key": "ARR_API_KEY",
+        "auto_fail_bad_releases": true
+      }
+    }
+  ]
+}
+```
+
+The category of the profile must match the **Category** field of the download client in the Arr. The `arr` block is
+optional. Without it downloads still work, but Decypharr can neither replace broken files nor report bad releases.
 
 ## For Torrents/Debrid: QBitTorrent Client
 
@@ -89,9 +114,7 @@ Click **Test** → **Save**
 
 ### Can I use both Debrid and Usenet in same Arr?
 
-Yes! See [Using Both Torrents and Usenet](#using-both-torrents-and-usenet) above.
-
-Add both clients with different priorities to prioritize one source over the other.you prefer one over the other. Arrs will use the higher-priority client first.
+Yes. See [Using Both Torrents and Usenet](#using-both-torrents-and-usenet).
 
 ## Using Both Torrents and Usenet
 
@@ -119,97 +142,40 @@ Local Path: /media/tv
 
 ## Download Actions
 
-Decypharr supports multiple download actions configured per-Arr or globally:
+Each client profile has one download action:
 
 | Action | Description |
 |--------|-------------|
 | `symlink` | Create symlink to mounted file (default) |
 | `download` | Download file to local storage |
-| `strm` | Create STRM file pointing to WebDAV URL |
+| `strm` | Create STRM file pointing to the stream URL |
 | `none` | No action (Arr manages files) |
 
-Set in `config.json`:
+A grab keeps the action it was added with. Changing the profile only affects later grabs.
 
-```json
-{
-  "arrs": [
-    {
-      "name": "Sonarr",
-      "host": "http://sonarr:8989",
-      "token": "ARR_API_KEY",
-      "download_action": "symlink"
-    }
-  ]
-}
-```
+## Bad Releases
 
-## Queue Cleanup
+With `auto_fail_bad_releases`, Decypharr marks a grab failed in the Arr when the release itself is proven bad, for
+example when the provider refuses it or its Usenet articles are gone. The Arr then blocklists the release and searches
+again if its failed download handling is set to do so. Outages and other temporary errors never count as a bad release.
 
-Sonarr/Radarr queues often get stuck on releases that can't import automatically — failed
-grabs, title mismatches, empty files, and so on. Decypharr watches every connected Arr's
-**Activity → Queue** and resolves these for you, so they don't pile up and block your library.
+## Import Webhook
 
-You configure this **once, globally** (it is not per-Arr) under
-**Settings → Arrs → Queue Cleanup Actions** in the Web UI. Each kind of problem maps to one of
-four actions:
+The Arr can tell Decypharr that it imported a download, so Decypharr does not have to wait for its next check. Set
+`import_webhook` on the client profile, then add a **Webhook** connection in the Arr under **Settings** → **Connect**:
 
-| Action                   | What it does                                                            |
-|--------------------------|------------------------------------------------------------------------|
-| **Ignore**               | Leave it in the queue (default for ambiguous cases)                     |
-| **Force import**         | Try a manual import of the downloaded files                            |
-| **Blacklist only**       | Blocklist + remove the release, but **don't** grab a replacement       |
-| **Blacklist + research** | Blocklist + remove the release **and** search for a new one            |
+| Field | Value |
+|-------|-------|
+| **URL** | `http://decypharr:8282/webhooks/arr/<profile name>` |
+| **Method** | `POST` |
+| **Notification Triggers** | On File Import, On Import Complete |
 
-### Known issues
+If Decypharr authentication is enabled, add the header `Authorization: Bearer YOUR_API_TOKEN`.
 
-The UI ships with a catalog of the common Sonarr/Radarr warnings, each with a sensible
-default you can override from a dropdown:
+## Pause and Resume
 
-| Issue                                            | Default action       |
-|--------------------------------------------------|----------------------|
-| Failed download                                  | Blacklist + research |
-| Title mismatch (automatic import not possible)   | Force import         |
-| Release matched to series/movie by ID            | Force import         |
-| Unable to parse download                         | Blacklist + research |
-| No files eligible for import                     | Blacklist + research |
-| Episodes missing / not imported from release     | Blacklist + research |
-| Downloaded file is empty                         | Blacklist + research |
-| Invalid local path (remote path mapping)         | Ignore               |
-| Not grabbed by the Arr / no category             | Ignore               |
-
-### Custom rules
-
-Need to handle something not in the list? Click **Add custom rule** and enter any text that
-appears in the queue item's status message (case-insensitive) plus the action to take. For
-example, match `stalled with no connections` and set **Blacklist + research**.
-
-Known issues are always evaluated before custom rules, and the **first match wins**. Anything
-that doesn't match any rule is left in the queue. Changes take effect on the next cleanup
-cycle — no restart needed.
-
-:::note
-The raw `queue_cleanup` config shape and the full list of catalog rule IDs are documented in
-[Configuration → Queue Cleanup](../configuration/#queue-cleanup).
-:::
-
-## Auto-Detection
-
-Decypharr can auto-detect Arrs that connect to it:
-
-```json
-{
-  "arrs": [
-    {
-      "name": "Sonarr (Auto)",
-      "host": "http://sonarr:8989",
-      "token": "ARR_API_KEY",
-      "source": "auto"
-    }
-  ]
-}
-```
-
-Check **Settings** → **Arrs** in the Web UI to see detected instances.
+The qBittorrent and SABnzbd APIs accept pause and resume and answer with success, because the Arrs expect it.
+Decypharr has no paused state: the download goes on.
 
 ## Troubleshooting
 
@@ -239,13 +205,13 @@ services:
 
 ### Uncached Torrents
 
-Enable `download_uncached` per-Arr:
+Enable `download_uncached` on the client profile:
 
 ```json
 {
-  "arrs": [
+  "profiles": [
     {
-      "name": "Sonarr",
+      "name": "sonarr",
       "download_uncached": true
     }
   ]

@@ -37,9 +37,9 @@
                             </button>
                             <button type="button"
                                     class="tab-button cursor-pointer flex items-center gap-2 py-3 px-1 border-b-2 border-transparent text-base-content/70 hover:text-base-content hover:border-base-300 font-medium text-sm transition-colors"
-                                    data-tab="arrs">
+                                    data-tab="profiles">
                                 <i class="bi bi-collection text-lg"></i>
-                                <span>*Arrs</span>
+                                <span>Client Profiles</span>
                             </button>
                             <button type="button"
                                     class="tab-button cursor-pointer flex items-center gap-2 py-3 px-1 border-b-2 border-transparent text-base-content/70 hover:text-base-content hover:border-base-300 font-medium text-sm transition-colors"
@@ -64,12 +64,6 @@
                                     data-tab="prune">
                                 <i class="bi bi-trash3 text-lg"></i>
                                 <span>Prune</span>
-                            </button>
-                            <button type="button"
-                                    class="tab-button cursor-pointer flex items-center gap-2 py-3 px-1 border-b-2 border-transparent text-base-content/70 hover:text-base-content hover:border-base-300 font-medium text-sm transition-colors"
-                                    data-tab="hearsay">
-                                <i class="bi bi-broadcast text-lg"></i>
-                                <span>Hearsay</span>
                             </button>
                         </nav>
                     </div>
@@ -224,21 +218,6 @@
                                                 <span class="text-sm opacity-70">Speed cap per second for all downloads, e.g. 10MB. Applies to
                                                 debrid and usenet, streams and imports. Leave empty for no cap.</span>
                                             </div>
-                                            <div>
-                                                <label class="label" for="folder_naming">
-                                                    <span class="font-medium">Folder Naming</span>
-                                                </label>
-                                                <select class="select w-full" name="folder_naming" id="folder_naming">
-                                                    <option value="original_no_ext">Original name (No Extension)</option>
-                                                    <option value="original">Original name</option>
-                                                    <option value="filename">File name</option>
-                                                    <option value="filename_no_ext">File name (No Extension)</option>
-                                                    <option value="arr_submitted_name">ARR submitted name</option>
-                                                    <option value="infohash">Infohash</option>
-                                                </select>
-                                                <span class="text-sm opacity-70">How entry folders are named on the mount and every
-                                                share</span>
-                                            </div>
                                         </div>
                                         <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
                                             <div>
@@ -375,29 +354,6 @@
                                                 <span class="text-sm opacity-70">Folder exposed to qBittorrent, SABnzbd, and Arr applications</span>
                                             </div>
                                             <div>
-                                                <label class="label" for="default_download_action">
-                                                    <span class="font-medium">Default Download Action</span>
-                                                </label>
-                                                <select class="select w-full"
-                                                        name="default_download_action"
-                                                        id="default_download_action">
-                                                    <option value="symlink">Create Symlink</option>
-                                                    <option value="download">Download Files</option>
-                                                    <option value="none">No Action</option>
-                                                </select>
-                                            </div>
-                                            <div>
-                                                <label class="label" for="refresh_interval">
-                                                    <span class="font-medium">Refresh Interval</span>
-                                                </label>
-                                                <input type="text"
-                                                       class="input w-full"
-                                                       name="refresh_interval"
-                                                       id="refresh_interval"
-                                                       placeholder="30s">
-                                                <span class="text-sm opacity-70">How often active download status is refreshed</span>
-                                            </div>
-                                            <div>
                                                 <label class="label" for="max_active_downloads">
                                                     <span class="font-medium">Maximum Active Downloads</span>
                                                 </label>
@@ -407,7 +363,7 @@
                                                        id="max_active_downloads"
                                                        min="1"
                                                        placeholder="5">
-                                                <span class="text-sm opacity-70">Shared active limit for torrent and NZB downloads</span>
+                                                <span class="text-sm opacity-70">Files copied into the download folder at the same time, for torrents and NZBs together</span>
                                             </div>
                                             <div>
                                                 <label class="label" for="removeStalledAfter">
@@ -432,17 +388,6 @@
                                                 <span class="text-sm opacity-70">User-Agent used when fetching NZB files</span>
                                             </div>
                                             <div>
-                                                <label class="label" for="categories">
-                                                    <span class="font-medium">Categories</span>
-                                                </label>
-                                                <input type="text"
-                                                       class="input w-full"
-                                                       id="categories"
-                                                       name="categories"
-                                                       placeholder="sonarr, radarr">
-                                                <span class="text-sm opacity-70">qBittorrent/SABnzbd categories offered to the arrs. Empty means sonarr, radarr. Applies after a restart</span>
-                                            </div>
-                                            <div>
                                                 <label class="label cursor-pointer justify-start gap-3">
                                                     <input type="checkbox"
                                                            class="checkbox checkbox-primary"
@@ -451,30 +396,6 @@
                                                     <div>
                                                         <span class="font-medium">Allow Samples</span>
                                                         <div class="label-text-alt">Keep sample files instead of filtering them out</div>
-                                                    </div>
-                                                </label>
-                                            </div>
-                                            <div>
-                                                <label class="label cursor-pointer justify-start gap-3">
-                                                    <input type="checkbox"
-                                                           class="checkbox checkbox-primary"
-                                                           name="skip_pre_cache"
-                                                           id="skip_pre_cache">
-                                                    <div>
-                                                        <span class="font-medium">Skip Pre-Cache</span>
-                                                        <div class="label-text-alt">Disable pre-caching during imports</div>
-                                                    </div>
-                                                </label>
-                                            </div>
-                                            <div>
-                                                <label class="label cursor-pointer justify-start gap-3">
-                                                    <input type="checkbox"
-                                                           class="checkbox checkbox-primary"
-                                                           name="always_rm_tracker_urls"
-                                                           id="always_rm_tracker_urls">
-                                                    <div>
-                                                        <span class="font-medium">Always Remove Tracker URLs</span>
-                                                        <div class="label-text-alt">Remove tracker URLs before submitting torrents to providers</div>
                                                     </div>
                                                 </label>
                                             </div>
@@ -767,22 +688,10 @@
                                                         <input type="checkbox"
                                                                class="checkbox checkbox-primary checkbox-sm"
                                                                name="notifications.events[]"
-                                                               value="repair_pending">
-                                                        <div>
-                                                            <span class="font-medium text-sm">Repair Pending</span>
-                                                            <div class="label-text-alt">When repair finds issues awaiting action</div>
-                                                        </div>
-                                                    </label>
-                                                </div>
-                                                <div>
-                                                    <label class="label cursor-pointer justify-start gap-2">
-                                                        <input type="checkbox"
-                                                               class="checkbox checkbox-primary checkbox-sm"
-                                                               name="notifications.events[]"
                                                                value="repair_complete">
                                                         <div>
                                                             <span class="font-medium text-sm">Repair Complete</span>
-                                                            <div class="label-text-alt">When repair finishes successfully</div>
+                                                            <div class="label-text-alt">When a repair run finishes</div>
                                                         </div>
                                                     </label>
                                                 </div>
@@ -794,19 +703,7 @@
                                                                value="repair_failed">
                                                         <div>
                                                             <span class="font-medium text-sm">Repair Failed</span>
-                                                            <div class="label-text-alt">When repair encounters an error</div>
-                                                        </div>
-                                                    </label>
-                                                </div>
-                                                <div>
-                                                    <label class="label cursor-pointer justify-start gap-2">
-                                                        <input type="checkbox"
-                                                               class="checkbox checkbox-primary checkbox-sm"
-                                                               name="notifications.events[]"
-                                                               value="repair_cancelled">
-                                                        <div>
-                                                            <span class="font-medium text-sm">Repair Cancelled</span>
-                                                            <div class="label-text-alt">When repair job is cancelled</div>
+                                                            <div class="label-text-alt">When a repair run stops on an error</div>
                                                         </div>
                                                     </label>
                                                 </div>
@@ -818,19 +715,7 @@
                                                                value="repair_breaker_tripped">
                                                         <div>
                                                             <span class="font-medium text-sm">Repair Held</span>
-                                                            <div class="label-text-alt">When the outage breaker starts holding a provider's heals</div>
-                                                        </div>
-                                                    </label>
-                                                </div>
-                                                <div>
-                                                    <label class="label cursor-pointer justify-start gap-2">
-                                                        <input type="checkbox"
-                                                               class="checkbox checkbox-primary checkbox-sm"
-                                                               name="notifications.events[]"
-                                                               value="reacquire_needs_attention">
-                                                        <div>
-                                                            <span class="font-medium text-sm">Reacquire Needs Attention</span>
-                                                            <div class="label-text-alt">When a reacquisition job stops for you to check it</div>
+                                                            <div class="label-text-alt">When too many items of a provider break at once and replacements are held</div>
                                                         </div>
                                                     </label>
                                                 </div>
@@ -948,34 +833,6 @@
                                                     warm before closing them (default: 5m)</span>
                                                 </div>
                                                 <div>
-                                                    <label class="label" for="usenet.availability_sample_percent">
-                                                        <span class="font-medium">Repair Availability Sample %</span>
-                                                    </label>
-                                                    <input type="number"
-                                                           class="input w-full"
-                                                           name="usenet.availability_sample_percent"
-                                                           id="usenet.availability_sample_percent"
-                                                           min="1"
-                                                           max="100"
-                                                           placeholder="10">
-                                                    <span class="text-sm opacity-70">Percentage of segments to check during
-                                                    repairs (1-100, default: 10)</span>
-                                                </div>
-                                                <div>
-                                                    <label class="label" for="usenet.import_availability_sample_percent">
-                                                        <span class="font-medium">NZB Import Availability Sample %</span>
-                                                    </label>
-                                                    <input type="number"
-                                                           class="input w-full"
-                                                           name="usenet.import_availability_sample_percent"
-                                                           id="usenet.import_availability_sample_percent"
-                                                           min="1"
-                                                           max="100"
-                                                           placeholder="1">
-                                                    <span class="text-sm opacity-70">Percentage of segments to check when
-                                                    adding an NZB (1-100, default: 1)</span>
-                                                </div>
-                                                <div>
                                                     <label class="label" for="usenet.disk_path">
                                                         <span class="font-medium">Disk Path <span class="opacity-60 font-normal">(optional)</span></span>
                                                     </label>
@@ -1061,123 +918,22 @@
                                 </div>
                             </div>
                         </div>
-                        <div class="tab-content hidden" data-tab-content="arrs">
+                        <div class="tab-content hidden" data-tab-content="profiles">
                             <div class="space-y-6">
-                                <div class="border-b border-base-300 mb-6 overflow-x-auto">
-                                    <nav class="subtab-nav flex min-w-max gap-2 sm:gap-4"
-                                         data-subtab-group="arrs"
-                                         data-subtab-accent="warning"
-                                         aria-label="arrs sub-tabs">
-                                        <button type="button"
-                                                class="subtab-button active cursor-pointer py-2 px-4 border-b-2 border-warning text-warning font-medium text-sm"
-                                                data-subtab="applications">
-                                            <i class="bi bi-app-indicator mr-2"></i>Applications
-                                        </button>
-                                        <button type="button"
-                                                class="subtab-button cursor-pointer py-2 px-4 border-b-2 border-transparent text-base-content/70 hover:text-base-content hover:border-base-300 font-medium text-sm transition-colors"
-                                                data-subtab="queue">
-                                            <i class="bi bi-funnel mr-2"></i>Queue Management
-                                        </button>
-                                    </nav>
-                                </div>
-                                <div class="subtab-panel"
-                                     data-subtab-group="arrs"
-                                     data-subtab-panel="applications">
-                                    <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between mb-4">
-                                        <button type="button" id="addArrBtn" class="btn btn-warning sm:shrink-0">
-                                            <i class="bi bi-plus mr-2"></i>Add Arr Service
-                                        </button>
-                                    </div>
-                                    <div id="arrConfigs" class="grid grid-cols-1 gap-4 lg:grid-cols-2"></div>
-                                </div>
-                                <div class="subtab-panel hidden"
-                                     data-subtab-group="arrs"
-                                     data-subtab-panel="queue">
-                                    <div class="rounded-box border border-base-300 bg-base-200/30 p-4 space-y-4">
-                                        <div class="flex flex-col gap-2 lg:flex-row lg:items-start lg:justify-between">
-                                            <div>
-                                                <h3 class="text-lg font-semibold flex items-center">
-                                                    <i class="bi bi-funnel mr-2 text-warning"></i>Queue Cleanup Actions
-                                                </h3>
-                                                <p class="text-sm opacity-70 mt-1 max-w-4xl">
-                                                    These actions apply to configured Arr services. Unmatched warnings stay in the queue,
-                                                    and changes apply on the next cleanup cycle.
-                                                </p>
-                                            </div>
-                                            <span class="badge badge-outline badge-warning lg:shrink-0">Global policy</span>
-                                        </div>
-                                        <div class="grid grid-cols-1 xl:grid-cols-5 gap-4">
-                                            <div class="xl:col-span-3 rounded-box border border-base-300 bg-base-100 overflow-hidden">
-                                                <div class="px-3 py-2 border-b border-base-300">
-                                                    <h4 class="font-medium text-sm">Known issues</h4>
-                                                    <p class="text-xs opacity-60 mt-1">Choose the action for each built-in queue warning.</p>
-                                                </div>
-                                                <div id="queueCleanupCatalog" class="divide-y divide-base-200"></div>
-                                            </div>
-                                            <div class="xl:col-span-2 rounded-box border border-base-300 bg-base-100 p-3 space-y-3">
-                                                <div class="flex items-center justify-between gap-3">
-                                                    <div>
-                                                        <h4 class="font-medium text-sm">Custom rules</h4>
-                                                        <p class="text-xs opacity-60 mt-1">Match status-message text after known issues.</p>
-                                                    </div>
-                                                    <button type="button"
-                                                            id="addQueueCleanupRuleBtn"
-                                                            class="btn btn-sm btn-ghost shrink-0">
-                                                        <i class="bi bi-plus mr-1"></i>Add
-                                                    </button>
-                                                </div>
-                                                <div id="queueCleanupCustom" class="space-y-2"></div>
-                                            </div>
-                                        </div>
-                                        <div class="rounded-box border border-base-300 bg-base-100 p-3 space-y-3">
-                                            <div>
-                                                <h4 class="font-medium text-sm">Blocklist limits</h4>
-                                                <p class="text-xs opacity-60 mt-1">
-                                                    Cleanup blocklists at most this many distinct downloads per window; the rest stay in the queue
-                                                    and go in a later window, oldest first. A season pack counts once however many episodes it has.
-                                                    Leave a field empty, or 0, for its default; the default is shown as the placeholder.
-                                                </p>
-                                            </div>
-                                            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                                                <div>
-                                                    <label class="label" for="queue_cleanup.blocklist_per_bucket">
-                                                        <span class="font-medium">Per rule and provider</span>
-                                                    </label>
-                                                    <input type="number"
-                                                           min="0"
-                                                           class="input w-full"
-                                                           name="queue_cleanup.blocklist_per_bucket"
-                                                           id="queue_cleanup.blocklist_per_bucket"
-                                                           placeholder="20">
-                                                    <span class="label-text-alt opacity-70">Downloads one Arr, rule and provider may have blocklisted per window. Failed downloads may go beyond it only while the provider's canary check passes. Default 20.</span>
-                                                </div>
-                                                <div>
-                                                    <label class="label" for="queue_cleanup.blocklist_per_arr">
-                                                        <span class="font-medium">Per Arr</span>
-                                                    </label>
-                                                    <input type="number"
-                                                           min="0"
-                                                           class="input w-full"
-                                                           name="queue_cleanup.blocklist_per_arr"
-                                                           id="queue_cleanup.blocklist_per_arr"
-                                                           placeholder="100">
-                                                    <span class="label-text-alt opacity-70">Hard cap on the downloads one Arr may have blocklisted per window, whatever the rule. Default 100.</span>
-                                                </div>
-                                                <div>
-                                                    <label class="label" for="queue_cleanup.blocklist_window">
-                                                        <span class="font-medium">Window</span>
-                                                    </label>
-                                                    <input type="text"
-                                                           class="input w-full"
-                                                           name="queue_cleanup.blocklist_window"
-                                                           id="queue_cleanup.blocklist_window"
-                                                           placeholder="1h">
-                                                    <span class="label-text-alt opacity-70">The rolling window of both limits. A positive duration; default 1h.</span>
-                                                </div>
-                                            </div>
-                                        </div>
+                                <div class="alert alert-info">
+                                    <i class="bi bi-info-circle text-lg"></i>
+                                    <div class="text-sm">
+                                        Each profile is one qBittorrent and SABnzbd category. A download that arrives with the
+                                        category follows its profile: what to create in the download folder, whether to accept
+                                        uncached torrents, and which Arr to tell about bad releases.
                                     </div>
                                 </div>
+                                <div>
+                                    <button type="button" id="addProfileBtn" class="btn btn-warning">
+                                        <i class="bi bi-plus mr-2"></i>Add Client Profile
+                                    </button>
+                                </div>
+                                <div id="profileConfigs" class="grid grid-cols-1 gap-4 lg:grid-cols-2"></div>
                             </div>
                         </div>
                         <div class="tab-content hidden" data-tab-content="mounts">
@@ -2180,271 +1936,47 @@ fe80::/10</textarea>
                                         <div>
                                             <span class="label-text font-medium text-lg">Enable Repair</span>
                                             <div class="label-text-alt">
-                                                When off, the scheduled sweep is unregistered. Per-entry
-                                                rechecks from the Browse
-                                                page still work.
+                                                When on, every library item is checked against its provider on the
+                                                interval below. Checks started from the Browse and Repair pages work
+                                                either way.
                                             </div>
                                         </div>
                                     </label>
                                 </div>
                                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
                                     <div>
-                                        <label class="label" for="repair.source">
-                                            <span class="font-medium">Source</span>
-                                        </label>
-                                        <select class="select w-full" name="repair.source" id="repair.source">
-                                            <option value="arr">Arr (Sonarr / Radarr)</option>
-                                            <option value="managed">Managed entries</option>
-                                        </select>
-                                    </div>
-                                    <fieldset>
-                                        <legend class="label" id="repair-arrs-label">
-                                            <span class="font-medium">Arrs to include</span>
-                                        </legend>
-                                        <div class="max-h-36 min-h-12 overflow-y-auto rounded-box border border-base-300 bg-base-100 p-2"
-                                             id="repair.arrs"
-                                             role="group"
-                                             aria-labelledby="repair-arrs-label"
-                                             aria-describedby="repair-arrs-help">
-                                            <p class="px-3 py-2 text-sm opacity-60">No eligible Arrs configured.</p>
-                                        </div>
-                                        <p class="label-text-alt mt-1 opacity-70" id="repair-arrs-help">
-                                            Leave every Arr unchecked to include all eligible Arrs.
-                                        </p>
-                                    </fieldset>
-                                    <div>
-                                        <label class="label" for="repair.schedule">
-                                            <span class="font-medium">Schedule</span>
+                                        <label class="label" for="repair.interval">
+                                            <span class="font-medium">Interval</span>
                                         </label>
                                         <input type="text"
                                                class="input w-full"
-                                               name="repair.schedule"
-                                               id="repair.schedule"
-                                               placeholder="e.g. 6h, 04:00, 0 4 * * *">
-                                        <span class="label-text-alt opacity-70">Cron expression or interval. Required when enabled.</span>
+                                               name="repair.interval"
+                                               id="repair.interval"
+                                               placeholder="24h">
+                                        <span class="label-text-alt opacity-70">Time between scheduled runs. At least 10m; default 24h.</span>
                                     </div>
                                     <div>
-                                        <label class="label" for="repair.recheck_interval">
-                                            <span class="font-medium">Recheck interval</span>
-                                        </label>
-                                        <input type="text"
-                                               class="input w-full"
-                                               name="repair.recheck_interval"
-                                               id="repair.recheck_interval"
-                                               placeholder="168h">
-                                        <span class="label-text-alt opacity-70">Skip entries probed more recently than this.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="repair.workers">
-                                            <span class="font-medium">Workers</span>
+                                        <label class="label" for="repair.breaker_threshold">
+                                            <span class="font-medium">Breaker threshold</span>
                                         </label>
                                         <input type="number"
-                                               min="1"
+                                               min="0"
                                                class="input w-full"
-                                               name="repair.workers"
-                                               id="repair.workers"
-                                               value="50">
+                                               name="repair.breaker_threshold"
+                                               id="repair.breaker_threshold"
+                                               placeholder="10">
+                                        <span class="label-text-alt opacity-70">When this many items of one provider break within the window, replacements are held: it is likely an outage. Default 10.</span>
                                     </div>
                                     <div>
-                                        <label class="label" for="repair.nntp_connection_percent">
-                                            <span class="font-medium">NNTP repair connections (%)</span>
-                                        </label>
-                                        <input type="number"
-                                               min="1"
-                                               max="100"
-                                               class="input w-full"
-                                               name="repair.nntp_connection_percent"
-                                               id="repair.nntp_connection_percent"
-                                               value="20">
-                                        <span class="label-text-alt opacity-70">Maximum percentage of all NNTP connections a repair run may borrow.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="repair.strategy">
-                                            <span class="font-medium">Strategy</span>
-                                        </label>
-                                        <select class="select w-full" name="repair.strategy" id="repair.strategy">
-                                            <option value="per_entry">Per entry</option>
-                                            <option value="per_file">Per file</option>
-                                        </select>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="repair.stop_schedule">
-                                            <span class="font-medium">Stop schedule <span class="opacity-60 font-normal">(optional)</span></span>
+                                        <label class="label" for="repair.breaker_window">
+                                            <span class="font-medium">Breaker window</span>
                                         </label>
                                         <input type="text"
                                                class="input w-full"
-                                               name="repair.stop_schedule"
-                                               id="repair.stop_schedule"
-                                               placeholder="e.g. 06:00, 0 6 * * *, 4h">
-                                        <span class="label-text-alt opacity-70">Cron expression, clock time, or interval. If a repair sweep is still running when this fires, it's stopped early. Uses "Auto-repair when broken" below to decide whether to repair whatever was found broken so far.</span>
-                                    </div>
-                                </div>
-                                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <label class="label cursor-pointer justify-start gap-3">
-                                        <input type="checkbox"
-                                               class="checkbox checkbox-primary checkbox-sm"
-                                               id="repair.auto_repair"
-                                               name="repair.auto_repair">
-                                        <span class="label-text font-medium"
-                                              title="Delete broken files through Arr and trigger a replacement search.">Auto-repair when broken</span>
-                                    </label>
-                                    <label class="label cursor-pointer justify-start gap-3"
-                                           title="Read each media file's head and check for a valid container signature during NZB probes. Finds files whose articles exist but were assembled wrong. Downloads one article per file probed.">
-                                        <input type="checkbox"
-                                               class="checkbox checkbox-primary checkbox-sm"
-                                               id="repair.verify_content"
-                                               name="repair.verify_content">
-                                        <span class="label-text font-medium">Verify NZB content</span>
-                                    </label>
-                                </div>
-                                <div class="space-y-4">
-                                    <div>
-                                        <h4 class="text-lg font-semibold">Outage breaker</h4>
-                                        <p class="label-text-alt opacity-70">
-                                            A broken file is healed only after a second sighting at least the confirmation gap later.
-                                            When many files of one provider break the same way, the breaker holds their heals until a
-                                            canary check passes. Leave a field empty, or 0, for its default; the default is shown as the placeholder.
-                                        </p>
-                                    </div>
-                                    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                                        <div>
-                                            <label class="label" for="repair.confirm_gap">
-                                                <span class="font-medium">Confirmation gap</span>
-                                            </label>
-                                            <input type="text"
-                                                   class="input w-full"
-                                                   name="repair.confirm_gap"
-                                                   id="repair.confirm_gap"
-                                                   placeholder="1h">
-                                            <span class="label-text-alt opacity-70">Least time between the first and second sighting of a broken file. A positive duration; default 1h.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.breaker_window">
-                                                <span class="font-medium">Breaker window</span>
-                                            </label>
-                                            <input type="text"
-                                                   class="input w-full"
-                                                   name="repair.breaker_window"
-                                                   id="repair.breaker_window"
-                                                   placeholder="1h">
-                                            <span class="label-text-alt opacity-70">Rolling window of the heal count, and of trips outside a sweep. A positive duration; default 1h.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.breaker_min_confirmed">
-                                                <span class="font-medium">Trip: minimum confirmed</span>
-                                            </label>
-                                            <input type="number"
-                                                   min="0"
-                                                   class="input w-full"
-                                                   name="repair.breaker_min_confirmed"
-                                                   id="repair.breaker_min_confirmed"
-                                                   placeholder="10">
-                                            <span class="label-text-alt opacity-70">A group never trips below this many confirmed broken files. Default 10.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.breaker_percent">
-                                                <span class="font-medium">Trip: share of probed (%)</span>
-                                            </label>
-                                            <input type="number"
-                                                   min="0"
-                                                   class="input w-full"
-                                                   name="repair.breaker_percent"
-                                                   id="repair.breaker_percent"
-                                                   placeholder="5">
-                                            <span class="label-text-alt opacity-70">Trips a group when confirmed files reach this share of those probed. Default 5.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.breaker_confirmed">
-                                                <span class="font-medium">Trip: confirmed outright</span>
-                                            </label>
-                                            <input type="number"
-                                                   min="0"
-                                                   class="input w-full"
-                                                   name="repair.breaker_confirmed"
-                                                   id="repair.breaker_confirmed"
-                                                   placeholder="50">
-                                            <span class="label-text-alt opacity-70">Trips a group at this many confirmed files whatever the share. Default 50.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.breaker_release_after">
-                                                <span class="font-medium">Release after</span>
-                                            </label>
-                                            <input type="text"
-                                                   class="input w-full"
-                                                   name="repair.breaker_release_after"
-                                                   id="repair.breaker_release_after"
-                                                   placeholder="1h">
-                                            <span class="label-text-alt opacity-70">How long a tripped group stays held before a later run may release it. A positive duration; default 1h.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.heal_cap_per_bucket">
-                                                <span class="font-medium">Heal cap per group</span>
-                                            </label>
-                                            <input type="number"
-                                                   min="0"
-                                                   class="input w-full"
-                                                   name="repair.heal_cap_per_bucket"
-                                                   id="repair.heal_cap_per_bucket"
-                                                   placeholder="25">
-                                            <span class="label-text-alt opacity-70">Most heals one provider and failure class may start in a run. Default 25.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.heal_cap_per_run">
-                                                <span class="font-medium">Heal cap per run</span>
-                                            </label>
-                                            <input type="number"
-                                                   min="0"
-                                                   class="input w-full"
-                                                   name="repair.heal_cap_per_run"
-                                                   id="repair.heal_cap_per_run"
-                                                   placeholder="50">
-                                            <span class="label-text-alt opacity-70">Most heals all groups together may start in a run or window. Default 50.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.canary_size">
-                                                <span class="font-medium">Canary size</span>
-                                            </label>
-                                            <input type="number"
-                                                   min="0"
-                                                   class="input w-full"
-                                                   name="repair.canary_size"
-                                                   id="repair.canary_size"
-                                                   placeholder="3">
-                                            <span class="label-text-alt opacity-70">Recently good entries probed before a group heals. Default 3.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.canary_cache">
-                                                <span class="font-medium">Canary verdict cache</span>
-                                            </label>
-                                            <input type="text"
-                                                   class="input w-full"
-                                                   name="repair.canary_cache"
-                                                   id="repair.canary_cache"
-                                                   placeholder="15m">
-                                            <span class="label-text-alt opacity-70">How long a canary verdict is reused. A positive duration; default 15m.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.canary_recent">
-                                                <span class="font-medium">Canary: recently good</span>
-                                            </label>
-                                            <input type="text"
-                                                   class="input w-full"
-                                                   name="repair.canary_recent"
-                                                   id="repair.canary_recent"
-                                                   placeholder="24h">
-                                            <span class="label-text-alt opacity-70">Canaries come from entries last good within this time. A positive duration; default 24h.</span>
-                                        </div>
-                                        <div>
-                                            <label class="label" for="repair.canary_fallback">
-                                                <span class="font-medium">Canary: fallback age</span>
-                                            </label>
-                                            <input type="text"
-                                                   class="input w-full"
-                                                   name="repair.canary_fallback"
-                                                   id="repair.canary_fallback"
-                                                   placeholder="7d">
-                                            <span class="label-text-alt opacity-70">Used when none was good within the recent time. A positive duration; default 7d.</span>
-                                        </div>
+                                               name="repair.breaker_window"
+                                               id="repair.breaker_window"
+                                               placeholder="1h">
+                                        <span class="label-text-alt opacity-70">Rolling window of that count. A positive duration; default 1h.</span>
                                     </div>
                                 </div>
                             </div>
@@ -2454,10 +1986,9 @@ fe80::/10</textarea>
                                 <div class="alert alert-info">
                                     <i class="bi bi-info-circle text-lg"></i>
                                     <div class="text-sm">
-                                        Prune finds debrid and usenet entries that no symlink under the library roots points
-                                        to. Report mode only lists them. Delete mode removes entries that stayed unreferenced
-                                        for the grace period, up to max per run on each scheduled run. Prune can't be enabled
-                                        while STRM is on.
+                                        Prune finds library items that no symlink under the library roots points to. Report
+                                        mode only lists them. Delete mode removes the items that stayed unreferenced for the
+                                        grace period. Prune can't be enabled while STRM is on.
                                     </div>
                                 </div>
                                 <div>
@@ -2484,15 +2015,15 @@ fe80::/10</textarea>
                                         <span class="label-text-alt opacity-70">Saving with delete mode on asks for a confirmation.</span>
                                     </div>
                                     <div>
-                                        <label class="label" for="prune.schedule">
-                                            <span class="font-medium">Schedule</span>
+                                        <label class="label" for="prune.interval">
+                                            <span class="font-medium">Interval</span>
                                         </label>
                                         <input type="text"
                                                class="input w-full"
-                                               name="prune.schedule"
-                                               id="prune.schedule"
+                                               name="prune.interval"
+                                               id="prune.interval"
                                                placeholder="1h">
-                                        <span class="label-text-alt opacity-70">Interval up to 24h, a time like 04:00, or a cron expression.</span>
+                                        <span class="label-text-alt opacity-70">Time between scans. At most 24h; default 1h.</span>
                                     </div>
                                     <div>
                                         <label class="label" for="prune.grace">
@@ -2503,19 +2034,7 @@ fe80::/10</textarea>
                                                name="prune.grace"
                                                id="prune.grace"
                                                placeholder="168h">
-                                        <span class="label-text-alt opacity-70">How long an entry must stay unreferenced. At least 1h and at least twice the schedule.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="prune.max_per_run">
-                                            <span class="font-medium">Max per run</span>
-                                        </label>
-                                        <input type="number"
-                                               min="1"
-                                               class="input w-full"
-                                               name="prune.max_per_run"
-                                               id="prune.max_per_run"
-                                               placeholder="100">
-                                        <span class="label-text-alt opacity-70">Most entries one run deletes.</span>
+                                        <span class="label-text-alt opacity-70">How long an item must stay unreferenced. At least 1h and at least twice the interval.</span>
                                     </div>
                                 </div>
                                 <div>
@@ -2544,236 +2063,6 @@ fe80::/10</textarea>
                                         </p>
                                         <div id="pruneStatus" aria-live="polite"></div>
                                     </div>
-                                </div>
-                            </div>
-                        </div>
-                        <div class="tab-content hidden" data-tab-content="hearsay">
-                            <div class="space-y-6">
-                                <div class="alert alert-info">
-                                    <i class="bi bi-info-circle text-lg"></i>
-                                    <div class="text-sm">
-                                        Hearsay records outcome hints locally, joins the public network, and shares learned
-                                        outcomes by default. Shared records use content hashes, but reveal that the hash was
-                                        attempted. Clear either network option below to opt out.
-                                        <a href="https://docs.decypharr.com/guides/hearsay"
-                                           target="_blank"
-                                           rel="noopener"
-                                           class="link link-primary font-medium">Learn more</a>.
-                                    </div>
-                                </div>
-                                <div>
-                                    <label class="label cursor-pointer justify-start gap-3">
-                                        <input type="checkbox"
-                                               class="checkbox checkbox-lg checkbox-primary"
-                                               id="hearsay.enabled"
-                                               name="hearsay.enabled"
-                                               checked>
-                                        <div>
-                                            <span class="label-text font-medium text-lg">Enable local Hearsay</span>
-                                            <div class="label-text-alt">
-                                                Keep local observations and advice metrics. Disabling
-                                                this also stops network participation.
-                                            </div>
-                                        </div>
-                                    </label>
-                                </div>
-                                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                                    <label class="label cursor-pointer justify-start gap-3">
-                                        <input type="checkbox"
-                                               class="checkbox checkbox-primary checkbox-sm"
-                                               id="hearsay.participate"
-                                               name="hearsay.participate"
-                                               checked>
-                                        <div>
-                                            <span class="label-text font-medium">Join the public network</span>
-                                            <div class="label-text-alt">
-                                                Discover and receive signed observations from other
-                                                operators. This exposes your IP on public DHT topics.
-                                            </div>
-                                        </div>
-                                    </label>
-                                    <label class="label cursor-pointer justify-start gap-3">
-                                        <input type="checkbox"
-                                               class="checkbox checkbox-primary checkbox-sm"
-                                               id="hearsay.publish"
-                                               name="hearsay.publish"
-                                               checked>
-                                        <div>
-                                            <span class="label-text font-medium">Share observations</span>
-                                            <div class="label-text-alt">
-                                                Publish outcomes learned from real work. Joining the
-                                                network is also required.
-                                            </div>
-                                        </div>
-                                    </label>
-                                </div>
-                                <div class="divider text-sm opacity-60">Advice policy</div>
-                                <div class="grid grid-cols-2 lg:grid-cols-3 gap-4">
-                                    <div>
-                                        <label class="label" for="hearsay.advice_mode">
-                                            <span class="font-medium">Mode</span>
-                                        </label>
-                                        <select class="select w-full"
-                                                id="hearsay.advice_mode"
-                                                name="hearsay.advice_mode">
-                                            <option value="shadow">Shadow — measure only</option>
-                                            <option value="active">Active — skip strongly denied adds</option>
-                                        </select>
-                                        <span class="label-text-alt opacity-70">Start in shadow mode, review accuracy on the Stats
-                                        page, then opt into active decisions.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.min_support"><span class="font-medium">Minimum support</span></label>
-                                        <input type="number"
-                                               min="0"
-                                               max="1"
-                                               step="0.05"
-                                               class="input w-full"
-                                               id="hearsay.min_support"
-                                               name="hearsay.min_support"
-                                               placeholder="0.5">
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.min_evidence"><span class="font-medium">Minimum evidence</span></label>
-                                        <input type="number"
-                                               min="0"
-                                               step="0.05"
-                                               class="input w-full"
-                                               id="hearsay.min_evidence"
-                                               name="hearsay.min_evidence"
-                                               placeholder="0.3">
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.min_sources"><span class="font-medium">Minimum sources</span></label>
-                                        <input type="number"
-                                               min="1"
-                                               step="1"
-                                               class="input w-full"
-                                               id="hearsay.min_sources"
-                                               name="hearsay.min_sources"
-                                               placeholder="1">
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.port">
-                                            <span class="font-medium">Sharing port</span>
-                                        </label>
-                                        <input type="number"
-                                               min="0"
-                                               max="65535"
-                                               class="input w-full"
-                                               name="hearsay.port"
-                                               id="hearsay.port"
-                                               placeholder="automatic">
-                                        <span class="label-text-alt opacity-70">Leave empty. Set a fixed port only if you
-                                        forward ports in your router or firewall.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.gossip_port">
-                                            <span class="font-medium">Discovery port</span>
-                                        </label>
-                                        <input type="number"
-                                               min="0"
-                                               max="65535"
-                                               class="input w-full"
-                                               name="hearsay.gossip_port"
-                                               id="hearsay.gossip_port"
-                                               placeholder="automatic">
-                                        <span class="label-text-alt opacity-70">Leave empty. Same rule as the sharing
-                                        port.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.interval">
-                                            <span class="font-medium">Update every</span>
-                                        </label>
-                                        <input type="text"
-                                               class="input w-full"
-                                               name="hearsay.interval"
-                                               id="hearsay.interval"
-                                               placeholder="30m">
-                                        <span class="label-text-alt opacity-70">How often Decypharr sends and receives
-                                        updates.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.max_storage_bytes">
-                                            <span class="font-medium">Maximum relay storage</span>
-                                        </label>
-                                        <input type="number"
-                                               min="0"
-                                               class="input w-full"
-                                               name="hearsay.max_storage_bytes"
-                                               id="hearsay.max_storage_bytes"
-                                               placeholder="1073741824">
-                                        <span class="label-text-alt opacity-70">Bytes retained for relaying generations.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.max_seeded_torrents">
-                                            <span class="font-medium">Maximum seeded torrents</span>
-                                        </label>
-                                        <input type="number"
-                                               min="0"
-                                               step="1"
-                                               class="input w-full"
-                                               name="hearsay.max_seeded_torrents"
-                                               id="hearsay.max_seeded_torrents"
-                                               placeholder="256">
-                                        <span class="label-text-alt opacity-70">Limits retained swarms independently of relay
-                                            storage bytes. Empty or 0 uses 256. Active transfers can temporarily exceed this
-                                        limit. Requires a restart.</span>
-                                    </div>
-                                    <div>
-                                        <label class="label" for="hearsay.max_feeds_per_namespace">
-                                            <span class="font-medium">Maximum sources per namespace</span>
-                                        </label>
-                                        <input type="number"
-                                               min="1"
-                                               class="input w-full"
-                                               name="hearsay.max_feeds_per_namespace"
-                                               id="hearsay.max_feeds_per_namespace"
-                                               placeholder="256">
-                                        <span class="label-text-alt opacity-70">Bounds discovered publisher metadata.</span>
-                                    </div>
-                                </div>
-                                <div>
-                                    <label class="label" for="hearsay.follow">
-                                        <span class="font-medium">Trusted users
-                                            <span class="opacity-60 font-normal">(optional)</span>
-                                        </span>
-                                    </label>
-                                    <textarea class="textarea w-full font-mono text-sm"
-                                              rows="3"
-                                              name="hearsay.follow"
-                                              id="hearsay.follow"
-                                              placeholder="ed25519:a3f9..."></textarea>
-                                    <span class="label-text-alt opacity-70">Paste keys from users you trust, one per line.
-                                        Leave empty and Decypharr finds users by itself. Add keys and Decypharr uses
-                                    only those users, and deletes snapshots from any user it found earlier.</span>
-                                </div>
-                                <div class="space-y-2">
-                                    <label class="label cursor-pointer justify-start gap-3">
-                                        <input type="checkbox"
-                                               class="checkbox checkbox-primary checkbox-sm"
-                                               id="hearsay.block_private_peers"
-                                               name="hearsay.block_private_peers">
-                                        <div>
-                                            <span class="label-text font-medium">Block private peers</span>
-                                            <div class="label-text-alt">
-                                                Do not connect to private, CGNAT, link-local or
-                                                loopback addresses. Use this behind a VPN. Requires a restart.
-                                            </div>
-                                        </div>
-                                    </label>
-                                    <label class="label" for="hearsay.blocklist">
-                                        <span class="font-medium">Blocked address ranges
-                                            <span class="opacity-60 font-normal">(optional)</span>
-                                        </span>
-                                    </label>
-                                    <textarea class="textarea w-full font-mono text-sm"
-                                              rows="2"
-                                              name="hearsay.blocklist"
-                                              id="hearsay.blocklist"
-                                              placeholder="203.0.113.0/24"></textarea>
-                                    <span class="label-text-alt opacity-70">Enter one CIDR range per line. Decypharr does not
-                                    connect to peers in these ranges. Requires a restart.</span>
                                 </div>
                             </div>
                         </div>

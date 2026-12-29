@@ -56,9 +56,10 @@ type Runtime struct {
 	items     itemLocks
 	mounts    mounts
 	parsing   chan struct{}
+	fetching  chan struct{}
 	changes   changes
 	pruning   sync.Mutex
-	repairing sync.Mutex
+	repairs   *repairs
 
 	begun chan struct{}
 
@@ -82,7 +83,9 @@ func New(config Config) (*Runtime, error) {
 		items:     itemLocks{held: map[string]*itemLock{}},
 		mounts:    mounts{held: map[string]mountHold{}},
 		parsing:   make(chan struct{}, config.Limits.UsenetRuns),
+		fetching:  make(chan struct{}, config.Limits.Downloads),
 		changes:   changes{listeners: map[int]chan LibraryChange{}},
+		repairs:   newRepairs(),
 		begun:     make(chan struct{}),
 	}
 	r.commander, err = api.NewStoreCommander(api.CommanderConfig{
@@ -117,6 +120,13 @@ func (r *Runtime) Run(ctx context.Context) error {
 	if err := r.Start(ctx); err != nil {
 		return err
 	}
+	return r.Wait(ctx)
+}
+
+func (r *Runtime) Wait(ctx context.Context) error {
+	if r.running() == nil {
+		return errors.New("wait for the core runtime: it is not running")
+	}
 	select {
 	case <-ctx.Done():
 	case <-r.running().Failed():
@@ -124,7 +134,19 @@ func (r *Runtime) Run(ctx context.Context) error {
 	}
 	bounded, cancel := task.Detached(ctx, r.timing.StopTimeout)
 	defer cancel()
-	return r.Stop(bounded)
+	err := r.Stop(bounded)
+	if err != nil {
+		r.log.Error().Err(err).Msg("The core did not stop cleanly; waiting for what still runs")
+	}
+	r.Drain()
+	return err
+}
+
+func (r *Runtime) Drain() {
+	<-r.begun
+	if group := r.running(); group != nil {
+		<-group.Done()
+	}
 }
 
 func (r *Runtime) Start(ctx context.Context) error {
@@ -156,13 +178,17 @@ func (r *Runtime) start(living, ctx context.Context) error {
 	if err := fsutil.MkdirShared(r.config.DownloadRoot, r.config.DirMode); err != nil {
 		return fmt.Errorf("make the download root: %w", err)
 	}
-	if _, err := r.checkRoot(); err != nil {
+	root, err := r.openDownloadRoot()
+	if err != nil {
 		return err
 	}
-	if err := r.executor.Recover(ctx); err != nil {
+	if err = root.Close(); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err = r.executor.Recover(ctx); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
 		return err
 	}
 	group := task.NewRoot(living, "core", r.log)
@@ -171,10 +197,10 @@ func (r *Runtime) start(living, ctx context.Context) error {
 	r.mu.Lock()
 	r.group, r.actors, r.startedAt = group, actors, r.now()
 	r.mu.Unlock()
-	if err := group.GoCritical("outbox", r.executor.Run); err != nil {
+	if err = group.GoCritical("outbox", r.executor.Run); err != nil {
 		return err
 	}
-	if err := r.wakeUnfinished(ctx); err != nil {
+	if err = r.wakeUnfinished(ctx); err != nil {
 		return err
 	}
 	return r.schedulePasses(group)
@@ -206,6 +232,16 @@ func (r *Runtime) running() *task.Group {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.group
+}
+
+func (r *Runtime) Actors() []keyed.Info {
+	r.mu.Lock()
+	actors := r.actors
+	r.mu.Unlock()
+	if actors == nil {
+		return nil
+	}
+	return []keyed.Info{actors.Snapshot()}
 }
 
 func (r *Runtime) heldSince() time.Time {

@@ -5,19 +5,14 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
-// The HTTP API finds the DFS cache operations by type assertion on the mount
-// manager the Manager holds, so whatever installMount hands over must keep
-// them.
-func TestInstalledDFSMountKeepsItsCacheOperations(t *testing.T) {
+func TestDFSMountKeepsItsCacheOperations(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
-		cfg.Mount.Type = config.MountTypeDFS
-	})
-	installMount(mgr, store.Get(), logger.Discard())
-	installed := mgr.MountManager()
+	svc := servicetest.New(t, func(cfg *config.Config) { cfg.Mount.Type = config.MountTypeDFS })
+	svc.SetMount(newMount(svc, svc.Config.Get(), logger.Discard()))
+	installed := svc.Mount()
 	if _, ok := installed.(interface {
 		CleanupCache() (map[string]any, error)
 	}); !ok {
@@ -27,5 +22,20 @@ func TestInstalledDFSMountKeepsItsCacheOperations(t *testing.T) {
 		PurgeCache() (map[string]any, error)
 	}); !ok {
 		t.Fatalf("%T lost PurgeCache", installed)
+	}
+}
+
+func TestMountFollowsTheConfiguredType(t *testing.T) {
+	t.Parallel()
+	svc := servicetest.New(t, nil)
+	for kind, want := range map[config.MountType]string{
+		config.MountTypeNone: "none", "": "none", config.MountTypeDFS: "dfs",
+		config.MountTypeRclone: "rclone", config.MountTypeExternalRclone: "external",
+	} {
+		cfg := *svc.Config.Get()
+		cfg.Mount.Type = kind
+		if got := newMount(svc, &cfg, logger.Discard()).Type(); got != want {
+			t.Errorf("mount type %q builds %q, want %q", kind, got, want)
+		}
 	}
 }

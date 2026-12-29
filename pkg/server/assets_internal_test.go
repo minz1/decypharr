@@ -11,12 +11,12 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 func assetServer(t *testing.T) (http.Handler, string) {
 	t.Helper()
-	s := newTestServer(t, managertest.Store(t, nil))
+	s := newTestServer(t, servicetest.Config(t, nil))
 	return s.WebRoutes(), s.assets.version
 }
 
@@ -37,7 +37,7 @@ func TestLegacyScriptPathIsGone(t *testing.T) {
 	t.Parallel()
 	static := testStatic(t)
 	static["js/anything.js"] = &fstest.MapFile{Data: []byte("console.log('legacy');\n")}
-	s := newTestServer(t, managertest.Store(t, nil))
+	s := newTestServer(t, servicetest.Config(t, nil))
 	s.loadUI(static)
 	if w := getAsset(s.WebRoutes(), "/assets/js/anything.js", nil); w.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", w.Code)

@@ -18,9 +18,23 @@ func TestFileURLRoundTrip(t *testing.T) {
 	if !strings.HasPrefix(u, base+"/stream/"+infohash+"/"+fileID+"/") {
 		t.Fatalf("unexpected url: %s", u)
 	}
-	ih, id, ok := strm.ParseURL(u)
+	named, ok := strm.ParseURL(u)
+	ih, id := named.ItemID, named.FileID
 	if !ok || ih != infohash || id != fileID {
 		t.Fatalf("strm.ParseURL(%q) = %q, %q, %v", u, ih, id, ok)
+	}
+}
+
+func TestAStreamURLCarriesEveryKindOfItemID(t *testing.T) {
+	t.Parallel()
+	for _, itemID := range []string{
+		"aabbccddeeff00112233445566778899aabbccdd", "01JF8Z9K3QXW5T7V2B4N6M8PRS",
+		"MZXW6YTBOI2DGNBVGY3TQOJQGE", "0b1f0f52-6a3c-4f0e-9a55-3c1d2e4f5a6b",
+	} {
+		u := strm.FileURL("http://host:8282", "secret", itemID, "0123456789abcdef", "a.mkv")
+		if named, ok := strm.ParseURL(u); !ok || named.ItemID != itemID || named.FileID != "0123456789abcdef" {
+			t.Errorf("ParseURL(%q) = %+v, %v", u, named, ok)
+		}
 	}
 }
 
@@ -32,12 +46,38 @@ func TestParseURLRejectsForeign(t *testing.T) {
 		"plex://movie/xyz",
 		"http://host:8282/webdav/stream/__all__/Some.Release/file.mkv", // legacy shape
 		"http://host/stream/short/xyz/name.mkv",
+		"http://host/stream/01JF8Z9K3QXW5T7V2B4N6M8PRS/not-a-file-id-at-all/x.mkv",
+		"http://host/stream/__all__/Some.Release.2023.mkv/0123456789abcdef.mkv",
 		"file:///stream/aabbccddeeff00112233445566778899aabbccdd/0123456789abcdef/x.mkv",
 	}
 	for _, raw := range bad {
-		if _, _, ok := strm.ParseURL(raw); ok {
+		if _, ok := strm.ParseURL(raw); ok {
 			t.Errorf("strm.ParseURL(%q) unexpectedly ok", raw)
 		}
+	}
+}
+
+func TestOnlyThisServersURLsAreOwned(t *testing.T) {
+	t.Parallel()
+	const (
+		itemID = "aabbccddeeff00112233445566778899aabbccdd"
+		fileID = "0123456789abcdef"
+	)
+	base := "http://media.local:8282/decypharr"
+	named, ok := strm.Owned(base, strm.FileURL(base, "secret", itemID, fileID, "a.mkv")+"\n")
+	if !ok || named.ItemID != itemID || named.FileID != fileID {
+		t.Fatalf("Owned = %+v, %v", named, ok)
+	}
+	for _, other := range []string{
+		"http://media.local:8282", "http://media.local:9999/decypharr", "https://media.local:8282/decypharr",
+		"http://media.local:8282/decypharr/stream/nested",
+	} {
+		if _, ok = strm.Owned(base, strm.FileURL(other, "secret", itemID, fileID, "a.mkv")); ok {
+			t.Errorf("a URL below %s is owned by %s", other, base)
+		}
+	}
+	if _, ok = strm.Owned("", strm.FileURL("", "secret", itemID, fileID, "a.mkv")); ok {
+		t.Error("a server without a base owns a URL")
 	}
 }
 

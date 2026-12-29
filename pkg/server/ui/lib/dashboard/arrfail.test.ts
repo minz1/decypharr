@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { arrFailText, deadlineText, parseTorrentPage } from "#ui/lib/dashboard/model";
+import { arrFailText, parseTorrentPage, stalledText } from "#ui/lib/dashboard/model";
 
 const torrent = {
+  id: "g1",
   info_hash: "abcdef0123456789",
   name: "Show.S01",
   size: 2048,
@@ -11,21 +12,15 @@ const torrent = {
   label: "Failed",
 };
 
-describe("the Arr fail intent", () => {
-  const retry = "2026-11-20T10:00:00Z";
+const retry = "2026-11-20T10:00:00Z";
 
+describe("the Arr fail report", () => {
   it("reads the arr_fail object, and leaves the field off when the API omits it", () => {
     const [shown, bare] = parseTorrentPage({
       torrents: [
         {
           ...torrent,
-          arr_fail: {
-            state: "pending",
-            arr: "sonarr",
-            waiting: "other_job_active",
-            last_error: "boom",
-            next_retry: retry,
-          },
+          arr_fail: { state: "pending", arr: "sonarr", attempts: 2, last_error: "boom", next_retry: retry },
         },
         torrent,
       ],
@@ -34,68 +29,40 @@ describe("the Arr fail intent", () => {
     expect(shown?.arrFail).toStrictEqual({
       state: "pending",
       arr: "sonarr",
-      waiting: "other_job_active",
+      attempts: 2,
       lastError: "boom",
       nextRetry: retry,
     });
     expect(bare).not.toHaveProperty("arrFail");
   });
-});
 
-describe("the Arr fail text", () => {
-  const retry = "2026-11-20T10:00:00Z";
-
-  it("says what is happening to each intent", () => {
+  it("says how each report went", () => {
     expect([
-      arrFailText({ state: "pending", arr: "sonarr" }),
-      arrFailText({ state: "pending", arr: "sonarr", waiting: "arr_not_registered" }),
-      arrFailText({ state: "pending", arr: "sonarr", waiting: "other_job_active" }),
-      arrFailText({ state: "pending", arr: "sonarr", lastError: "boom", nextRetry: retry }),
-      arrFailText({ state: "queued", arr: "sonarr" }),
-      arrFailText({ state: "queued", arr: "sonarr", jobStatus: "blocklisting" }),
-      arrFailText({ state: "skipped", arr: "sonarr" }),
+      arrFailText({ state: "pending", arr: "sonarr", attempts: 0, nextRetry: retry }),
+      arrFailText({ state: "pending", arr: "sonarr", attempts: 1, lastError: "boom", nextRetry: retry }),
+      arrFailText({ state: "running", arr: "sonarr", attempts: 1 }),
+      arrFailText({ state: "done", arr: "sonarr", attempts: 1 }),
+      arrFailText({ state: "dead", arr: "sonarr", attempts: 9, lastError: "boom" }),
+      arrFailText({ state: "cancelled", arr: "sonarr", attempts: 0 }),
+      arrFailText(parseTorrentPage({ torrents: [torrent] }).torrents[0]?.arrFail),
     ]).toStrictEqual([
       "telling sonarr",
-      "telling sonarr (waiting for sonarr to register)",
-      "telling sonarr (waiting for another job)",
       `telling sonarr (boom; retry ${new Date(retry).toLocaleTimeString()})`,
-      "fail job queued",
-      "fail job queued (blocklisting)",
-      "not told",
+      "telling sonarr",
+      "told sonarr",
+      "could not tell sonarr (boom)",
+      "did not tell sonarr",
+      "",
     ]);
-  });
-
-  it("shows nothing when there is no intent", () => {
-    expect(arrFailText(parseTorrentPage({ torrents: [torrent] }).torrents[0]?.arrFail)).toBe("");
   });
 });
 
-describe("the deadline", () => {
-  const due = "2026-11-20T10:00:00Z";
-  const when = new Date(due).toLocaleString();
+describe("a stalled grab", () => {
+  it("says since when, and nothing while it moves", () => {
+    const [stalled, moving] = parseTorrentPage({ torrents: [{ ...torrent, stalled_since: retry }, torrent] }).torrents;
 
-  it("reads the deadline object, and leaves the field off when the API omits it", () => {
-    const [waiting, plain, bare] = parseTorrentPage({
-      torrents: [
-        { ...torrent, deadline: { event: "link_wait_expired", due, waiting_for: "links" } },
-        { ...torrent, deadline: { event: "pending_deadline", due } },
-        torrent,
-      ],
-    }).torrents;
-
-    expect(waiting?.deadline).toStrictEqual({ event: "link_wait_expired", due, waitingFor: "links" });
-    expect(plain?.deadline).toStrictEqual({ event: "pending_deadline", due });
-    expect(bare).not.toHaveProperty("deadline");
-  });
-
-  it("says it waits for a fresh answer, or when the event is due", () => {
-    expect([
-      deadlineText({ event: "link_wait_expired", due, waitingFor: "links" }, "realdebrid"),
-      deadlineText({ event: "pending_deadline", due }, "realdebrid"),
-      deadlineText(undefined, "realdebrid"),
-    ]).toStrictEqual([
-      `waiting for a fresh answer from realdebrid (gives up ${when})`,
-      `pending_deadline at ${when}`,
+    expect([stalledText(stalled?.stalledSince), stalledText(moving?.stalledSince)]).toStrictEqual([
+      `no progress since ${new Date(retry).toLocaleString()}`,
       "",
     ]);
   });

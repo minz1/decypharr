@@ -10,14 +10,15 @@ import (
 	"path/filepath"
 	"strconv"
 
+	"github.com/sirrobot01/decypharr/internal/core/runtime"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 func (h *Handler) handlePropfind(
-	current *manager.FileInfo,
-	children []manager.FileInfo,
+	current *library.FileInfo,
+	children []library.FileInfo,
 	w http.ResponseWriter,
 	r *http.Request,
 ) {
@@ -32,7 +33,7 @@ func (h *Handler) handlePropfind(
 	_, _ = w.Write(body)
 }
 
-func (h *Handler) handleGet(current *manager.FileInfo, w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleGet(current *library.FileInfo, w http.ResponseWriter, r *http.Request) {
 	if current.IsDir() {
 		http.Error(w, "Bad Request: Cannot GET a directory", http.StatusBadRequest)
 		return
@@ -40,15 +41,29 @@ func (h *Handler) handleGet(current *manager.FileInfo, w http.ResponseWriter, r 
 	h.handleDownload(current, w, r)
 }
 
-func (h *Handler) handleDelete(current *manager.FileInfo, w http.ResponseWriter) {
-	if err := h.manager.RemoveEntry(current); err != nil {
+func (h *Handler) handleDelete(current *library.FileInfo, w http.ResponseWriter, r *http.Request) {
+	err := h.library.RemoveEntry(r.Context(), current, "removed over WebDAV")
+	switch {
+	case err == nil:
+	case errors.Is(err, runtime.ErrItemInUse):
+		http.Error(w, "Conflict: a grab still uses this item", http.StatusConflict)
+		return
+	case errors.Is(err, runtime.ErrNoLibraryItem):
+		http.Error(w, "Not Found", http.StatusNotFound)
+		return
+	default:
+		h.logger.Rate("delete/"+current.Name()).
+			Error().
+			Err(err).
+			Str("name", current.Name()).
+			Msg("Could not delete over WebDAV")
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent) // 204 No Content
 }
 
-func (h *Handler) handleHead(entry *manager.FileInfo, w http.ResponseWriter) {
+func (h *Handler) handleHead(entry *library.FileInfo, w http.ResponseWriter) {
 	w.Header().Set("Content-Type", utils.GetContentType(entry.Name()))
 	w.Header().Set("Content-Length", strconv.FormatInt(entry.Size(), 10))
 	w.Header().Set("Last-Modified", entry.ModTime().UTC().Format(http.TimeFormat))
@@ -62,7 +77,7 @@ func (h *Handler) handleOptions(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *Handler) handleDownload(info *manager.FileInfo, w http.ResponseWriter, r *http.Request) {
+func (h *Handler) handleDownload(info *library.FileInfo, w http.ResponseWriter, r *http.Request) {
 	etag := fmt.Sprintf("\"%x-%x\"", info.ModTime().Unix(), info.Size())
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Last-Modified", info.ModTime().UTC().Format(http.TimeFormat))
@@ -86,12 +101,8 @@ func (h *Handler) handleDownload(info *manager.FileInfo, w http.ResponseWriter, 
 		return
 	}
 
-	entry, err := h.manager.GetEntryByName(info.Parent(), info.Name())
+	entry, err := h.library.EntryForFile(info)
 	if err != nil {
-		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-		return
-	}
-	if entry == nil {
 		http.Error(w, "File Not Found", http.StatusNotFound)
 		return
 	}

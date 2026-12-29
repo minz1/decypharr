@@ -17,7 +17,7 @@
             pname = "decypharr";
             version = "2.3-minz";
             src = ./.;
-            vendorHash = "sha256-x3r1vf1hsvVkvR9mlx/H6H4bgkRqI+yIzmwNFMnMcwg=";
+            vendorHash = "sha256-bX8bgLCebQHf7Vlcgjd9/hvJUg4n6wANwd/huGnAS4I=";
             subPackages = [ "." ];
             ldflags = [ "-s" "-w" ];
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];
@@ -109,6 +109,63 @@
             installPhase = "touch $out";
             postInstall = "";
           });
+          module =
+            let
+              evaluate = service: (lib.nixosSystem {
+                inherit system;
+                modules = [
+                  self.nixosModules.default
+                  {
+                    boot.isContainer = true;
+                    system.stateVersion = lib.trivial.release;
+                    services.decypharr = { enable = true; package = pkgs.hello; } // service;
+                  }
+                ];
+              }).config;
+              failures = held: lib.filter (check: !check.assertion) held.assertions;
+              profiles = [
+                {
+                  name = "sonarr";
+                  arr = { type = "sonarr"; host = "http://sonarr:8989"; apiKeyEnv = "SONARR_KEY"; importWebhook = true; };
+                }
+                { name = "manual"; category = "tools"; downloadAction = "download"; downloadUncached = true; }
+              ];
+              held = evaluate { inherit profiles; };
+              arrNamed = name: apiKeyEnv: {
+                inherit name;
+                arr = { type = "sonarr"; host = "http://sonarr:8989"; inherit apiKeyEnv; };
+              };
+              colliding = evaluate { profiles = [ (arrNamed "sonarr-hd" "") (arrNamed "sonarr_hd" "") ]; };
+              apart = evaluate {
+                profiles = [ (arrNamed "sonarr-hd" "") (arrNamed "sonarr_hd" "SECOND_KEY") { name = "sonarr hd"; } ];
+              };
+              retired = evaluate { settings = { arrs = [ ]; hearsay = { }; }; };
+              wanted = [
+                {
+                  name = "sonarr";
+                  category = "sonarr";
+                  download_action = "symlink";
+                  download_uncached = false;
+                  arr = {
+                    type = "sonarr";
+                    host = "http://sonarr:8989";
+                    api_key_env = "SONARR_KEY";
+                    auto_fail_bad_releases = false;
+                    import_webhook = true;
+                  };
+                }
+                { name = "manual"; category = "tools"; download_action = "download"; download_uncached = true; }
+              ];
+            in
+            assert held.services.decypharr.settings.profiles == wanted;
+            assert failures held == [ ];
+            assert lib.length (failures retired) == 1;
+            assert lib.hasInfix "arrs, hearsay" (lib.head (failures retired)).message;
+            assert lib.length (failures colliding) == 1;
+            assert lib.hasInfix "sonarr-hd and sonarr_hd all read DECYPHARR_PROFILES__SONARR_HD__API_KEY"
+              (lib.head (failures colliding)).message;
+            assert failures apart == [ ];
+            pkgs.runCommand "decypharr-module" { } "touch $out";
           templates = pkgs.runCommand "decypharr-templates" {
             nativeBuildInputs = [ pkgs.djlint ];
             src = lib.fileset.toSource {

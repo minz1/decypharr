@@ -221,23 +221,17 @@ func (s *Store) PruneLibraryItem(ctx context.Context, params PruneLibraryItemPar
 			return false, err
 		}
 		expired, err := count(ctx, tx, `SELECT count(*) FROM prune_ledger
-			WHERE item_id = :item AND unreferenced_since_ns <= :before
-				AND NOT EXISTS (SELECT 1 FROM grabs
-					WHERE lookup_key = :item AND phase NOT IN ('failed', 'deleting'))`,
+			WHERE item_id = :item AND unreferenced_since_ns <= :before`,
 			sql.Named("item", item.ID), sql.Named("before", nanos(params.UnreferencedBefore)))
 		if err != nil || expired == 0 {
 			return false, err
 		}
-		occurrence := fmt.Sprintf("prune:%d", nanos(params.At))
-		for _, placement := range item.Placements {
-			if _, err = insertIntent(ctx, tx, OutboxIntent{
-				Intent:    grab.DeleteLibraryPlacement(item.ID, occurrence, placement.Key, params.Reason),
-				CreatedAt: params.At,
-			}); err != nil {
-				return false, err
-			}
+		if err = notInUse(ctx, tx, item.ID); errors.Is(err, ErrItemInUse) {
+			return false, nil
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM library_items WHERE id = :id", sql.Named("id", item.ID))
+		if err == nil {
+			err = dropItem(ctx, tx, item, "prune", params.Reason, params.At)
+		}
 		return err == nil, err
 	})
 }

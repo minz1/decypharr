@@ -48,11 +48,11 @@ const file = (name: string): Record<string, unknown> => ({
 const listing = (entries: Record<string, unknown>[], extra: Record<string, unknown> = {}): Response =>
   Response.json({ entries, total: entries.length, total_pages: 1, ...extra });
 
-const healthy = (): Response => Response.json({ status: "healthy", last_checked_at: "" });
+const healthy = (): Response => Response.json({ status: "healthy", updated_at: "" });
 
 const library = (url: string, method: string): Response => {
   if (url.includes("/api/repair/health/")) {
-    return url.endsWith("/check") ? Response.json({ status: "broken", last_checked_at: "" }) : healthy();
+    return url.endsWith("/check") ? Response.json({ status: "broken", updated_at: "" }) : healthy();
   }
   if (method === "DELETE") {
     return new Response("");

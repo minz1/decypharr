@@ -15,7 +15,6 @@
             <div class="card-body">
                 <form id="downloadForm"
                       enctype="multipart/form-data"
-                      data-download-folder="{{ .DownloadFolder }}"
                       class="min-w-0 space-y-6">
                     <div class="flex flex-col gap-4">
                         <div class="flex min-w-0 flex-col gap-4 lg:flex-row lg:items-stretch">
@@ -66,34 +65,35 @@
                                 <span>Post Download Action</span>
                             </label>
                             <select class="select w-full" id="downloadAction" name="downloadAction">
-                                <option value="symlink" selected>Create Symlink</option>
+                                <option value="" selected>Use the profile's action</option>
+                                <option value="symlink">Create Symlinks</option>
                                 <option value="download">Download Files</option>
+                                <option value="strm">Write STRM Files</option>
                                 <option value="none">No Action</option>
                             </select>
                             <span class="text-sm opacity-70">How to handle files after download completion</span>
                         </div>
                         <div>
-                            <label class="label" for="downloadFolder">
-                                <span>Download Folder</span>
+                            <label class="label" for="category">
+                                <span>Client Profile</span>
                             </label>
-                            <input type="text"
-                                   class="input w-full"
-                                   id="downloadFolder"
-                                   name="downloadFolder"
-                                   placeholder="/downloads/torrents">
-                            <span class="text-sm opacity-70">Leave empty to use default qBittorrent folder</span>
+                            <select class="select w-full" id="category" name="category" required>
+                                {{ range .Categories }}
+                                    <option value="{{ . }}">{{ . }}</option>
+                                {{ end }}
+                            </select>
+                            <span class="text-sm opacity-70">The category that handles this download</span>
                         </div>
                         <div>
-                            <label class="label" for="arr">
-                                <span>Arr Category</span>
+                            <label class="label" for="downloadUncached">
+                                <span>Uncached Content</span>
                             </label>
-                            <input type="text"
-                                   class="input w-full"
-                                   id="arr"
-                                   name="arr"
-                                   placeholder="sonarr, radarr, etc."
-                                   required>
-                            <span class="text-sm opacity-70">Required: the Arr or category that handles this download</span>
+                            <select class="select w-full" id="downloadUncached" name="downloadUncached">
+                                <option value="" selected>Use the profile's setting</option>
+                                <option value="true">Allow</option>
+                                <option value="false">Do Not Allow</option>
+                            </select>
+                            <span class="text-sm opacity-70">Whether a debrid service may download what it has not cached</span>
                         </div>
                         {{ if .HasMultiDebrid }}
                             <div>
@@ -115,34 +115,8 @@
                             <label class="label cursor-pointer justify-start gap-3">
                                 <input type="checkbox"
                                        class="checkbox checkbox-primary"
-                                       name="downloadUncached"
-                                       id="downloadUncached">
-                                <div>
-                                    <span class="label-text font-medium">Download Uncached Content</span>
-                                    <div class="label-text-alt">Allow downloading of content not cached by debrid service</div>
-                                </div>
-                            </label>
-                        </div>
-                        <div>
-                            <label class="label cursor-pointer justify-start gap-3">
-                                <input type="checkbox"
-                                       class="checkbox checkbox-primary"
-                                       name="skipMultiSeason"
-                                       id="skipMultiSeason">
-                                <div>
-                                    <span class="label-text font-medium">Skip Multi-Season Checker</span>
-                                    <div class="label-text-alt">Skip the multi-season episode checker for TV shows</div>
-                                </div>
-                            </label>
-                        </div>
-                        <div>
-                            <label class="label cursor-pointer justify-start gap-3">
-                                <input type="checkbox"
-                                       class="checkbox checkbox-primary"
                                        name="rmTrackerUrls"
-                                       id="rmTrackerUrls"
-                                       {{ if .AlwaysRmTrackerUrls }}checked
-                                       disabled{{ end }}>
+                                       id="rmTrackerUrls">
                                 <div>
                                     <span class="label-text font-medium">Remove Tracker</span>
                                     <div class="label-text-alt">

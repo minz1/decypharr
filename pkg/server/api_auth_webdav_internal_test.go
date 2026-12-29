@@ -13,7 +13,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 const (
@@ -38,12 +38,12 @@ func readFile(t *testing.T, path string) []byte {
 
 func TestUpdateConfigSavesWebdavAuth(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, withCredentials)
+	svc, store := testService(t, withCredentials)
 	if err := store.Get().Save(); err != nil {
 		t.Fatal(err)
 	}
 	authBefore := readFile(t, store.Get().AuthFile())
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 
 	check := func(step string, want bool) {
 		t.Helper()
@@ -103,7 +103,7 @@ func TestUpdateConfigWarnsAboutWebdavAuth(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			mgr, store := managertest.New(t, func(c *config.Config) {
+			svc, store := testService(t, func(c *config.Config) {
 				for _, s := range tc.seed {
 					s(c)
 				}
@@ -111,7 +111,7 @@ func TestUpdateConfigWarnsAboutWebdavAuth(t *testing.T) {
 			if err := store.Get().Save(); err != nil {
 				t.Fatal(err)
 			}
-			server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+			server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 			if got := postConfigWarnings(t, server, tc.on); !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("warnings = %q, want %q", got, tc.want)
 			}
@@ -160,7 +160,7 @@ func TestUpdateAuthWarnsAboutWebdavAuth(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			store := managertest.Store(t, func(c *config.Config) {
+			store := servicetest.Config(t, func(c *config.Config) {
 				c.EnableWebdavAuth = true
 				if tc.seed != nil {
 					tc.seed(c)

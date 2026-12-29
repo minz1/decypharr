@@ -236,14 +236,12 @@ linters:
             - "${base-path}/internal/core/**"
             - "!${base-path}/internal/core/migrate/**"
           deny:
-            - pkg: github.com/sirrobot01/decypharr/pkg/storage
-              desc: v3 core must not import legacy pkg/storage
-            - pkg: github.com/sirrobot01/decypharr/pkg/manager
-              desc: v3 core must not import legacy pkg/manager
-            - pkg: github.com/sirrobot01/decypharr/pkg/arr
-              desc: v3 core must not import legacy pkg/arr
-            - pkg: github.com/sirrobot01/decypharr/pkg/hearsay
-              desc: hearsay is removed in v3
+            - pkg: github.com/sirrobot01/decypharr/pkg/library
+              desc: the core must not import the library built on top of it
+            - pkg: github.com/sirrobot01/decypharr/pkg/service
+              desc: the core must not import the service that wires it
+            - pkg: github.com/sirrobot01/decypharr/pkg/server
+              desc: the core must not import the HTTP front end
             - pkg: github.com/sirrobot01/appendstore
               desc: v3 uses SQLite via internal/core/store, not appendstore
         "v3 pure grab fsm":

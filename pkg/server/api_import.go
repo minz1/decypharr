@@ -2,30 +2,24 @@ package server
 
 import (
 	"cmp"
+	"context"
 	"fmt"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"strings"
 
-	"github.com/sourcegraph/conc/iter"
-
-	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/api"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/arr"
-	"github.com/sirrobot01/decypharr/pkg/manager"
 )
 
-// maxConcurrentImports bounds how many prepared imports are submitted at once.
-const maxConcurrentImports = 10
-
-// maxAddBody caps uploads to the add-content form.
 const (
 	maxAddBody      = 256 << 20
-	multipartMemory = 32 << 20 // in memory before spilling to temp files
+	multipartMemory = 32 << 20
+	maxTorrentFile  = 32 << 20
+	maxNZBFile      = 128 << 20
 )
 
-// addResult is one item of an add response: the grab it became, or why it did not.
 type addResult struct {
 	Name  string `json:"name"`
 	ID    string `json:"id"`
@@ -33,80 +27,31 @@ type addResult struct {
 	Error string `json:"error,omitempty"`
 }
 
-// addBatch collects the per-item results of one add request and the
-// prepared imports that still need submitting.
-type addBatch struct {
-	results []*addResult
-	tasks   []addTask
-}
-
-type addTask struct {
-	request *manager.ImportRequest
-	result  *addResult
-	source  string
-}
-
-func (b *addBatch) failf(format string, args ...any) {
-	b.results = append(b.results, &addResult{Error: fmt.Sprintf(format, args...)})
-}
-
-func (b *addBatch) add(req *manager.ImportRequest, source string) {
-	result := &addResult{Name: req.Name}
-	if req.Magnet != nil {
-		result.Name, result.ID = req.Magnet.Name, req.Magnet.InfoHash
-	}
-	b.results = append(b.results, result)
-	b.tasks = append(b.tasks, addTask{request: req, result: result, source: source})
-}
-
-// addOptions are the form fields shared by every item of one add request.
 type addOptions struct {
-	instance         arr.Arr
-	action           config.DownloadAction
-	debrid           string
-	callbackURL      string
-	downloadFolder   string
-	downloadUncached *bool
-	rmTrackerURLs    bool
-	skipMultiSeason  bool
+	base          api.AddRequest
+	stripTrackers bool
 }
 
-func (o *addOptions) torrent(magnet *utils.Magnet) *manager.ImportRequest {
-	req := manager.NewTorrentRequest(o.debrid, o.downloadFolder, magnet, o.instance, o.action,
-		o.downloadUncached, o.callbackURL, manager.ImportTypeAPI, o.skipMultiSeason)
-	req.Manual = true
-	return req
+type addSource struct {
+	name string
+	read func(ctx context.Context) (api.AddRequest, error)
 }
 
-func (o *addOptions) nzb(name string, content []byte) *manager.ImportRequest {
-	req := manager.NewNZBRequest(name, o.downloadFolder, content, o.instance, o.action,
-		o.callbackURL, manager.ImportTypeAPI, o.skipMultiSeason)
-	req.Manual = true
-	return req
-}
-
-func (s *Server) parseAddOptions(r *http.Request) *addOptions {
-	cfg := s.config.Get()
-	arrName := r.FormValue("arr")
-	// A category with no configured Arr is a throwaway that only routes the
-	// download.
-	instance, known := s.manager.Arr().Get(arrName)
-	if !known {
-		instance = arr.Arr{Name: arrName}
+func parseAddOptions(r *http.Request) (addOptions, error) {
+	action := profile.DownloadAction(r.FormValue("action"))
+	if action != "" && !action.Valid() {
+		return addOptions{}, fmt.Errorf("unknown action %q", action)
 	}
-	opts := &addOptions{
-		instance:        instance,
-		action:          config.DownloadAction(r.FormValue("action")),
-		debrid:          r.FormValue("debrid"),
-		callbackURL:     r.FormValue("callbackUrl"),
-		downloadFolder:  cmp.Or(r.FormValue("downloadFolder"), cfg.DownloadFolder),
-		rmTrackerURLs:   cfg.AlwaysRmTrackerUrls || boolOr(queryBool(r.Form, "rmTrackerUrls"), false),
-		skipMultiSeason: boolOr(queryBool(r.Form, "skipMultiSeason"), false),
-	}
-	if boolOr(queryBool(r.Form, "downloadUncached"), false) {
-		opts.downloadUncached = new(true)
-	}
-	return opts
+	return addOptions{
+		base: api.AddRequest{
+			Category:         strings.TrimSpace(cmp.Or(r.FormValue("category"), r.FormValue("arr"))),
+			Provider:         r.FormValue("debrid"),
+			DownloadAction:   action,
+			DownloadUncached: queryBool(r.Form, "downloadUncached"),
+			Manual:           true,
+		},
+		stripTrackers: boolOr(queryBool(r.Form, "rmTrackerUrls"), false),
+	}, nil
 }
 
 func nonEmptyLines(text string) []string {
@@ -125,86 +70,98 @@ func (s *Server) handleAddContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = r.MultipartForm.RemoveAll() }()
-	opts := s.parseAddOptions(r)
-	batch := &addBatch{results: make([]*addResult, 0)}
-
-	for _, u := range nonEmptyLines(r.FormValue("urls")) {
-		magnet, err := utils.GetMagnetFromURL(r.Context(), s.manager.FetchClient(), u, opts.rmTrackerURLs)
-		if err != nil {
-			batch.failf("Failed to parse URL %s: %v", u, err)
-			continue
-		}
-		batch.add(opts.torrent(magnet), u)
+	options, err := parseAddOptions(r)
+	if err != nil {
+		s.sendJSONError(w, err.Error(), http.StatusBadRequest)
+		return
 	}
-	for _, fileHeader := range r.MultipartForm.File["files"] {
-		magnet, err := magnetFromUpload(fileHeader, opts.rmTrackerURLs)
-		if err != nil {
-			batch.failf("Failed to parse torrent file %s: %v", fileHeader.Filename, err)
-			continue
-		}
-		batch.add(opts.torrent(magnet), fileHeader.Filename)
+	results := []addResult{}
+	for _, source := range s.addSources(r, options) {
+		results = append(results, s.addOne(r.Context(), source))
 	}
-	userAgent := utils.WithUserAgent(s.config.Get().NZBUserAgent)
-	for _, u := range nonEmptyLines(r.FormValue("nzbURLs")) {
-		filename, content, err := utils.DownloadFile(r.Context(), s.manager.FetchClient(), u, userAgent)
-		if err != nil {
-			batch.failf("Failed to fetch NZB from URL %s: %v", u, err)
-			continue
-		}
-		batch.add(opts.nzb(filename, content), u)
-	}
-	for _, fileHeader := range r.MultipartForm.File["nzbFiles"] {
-		content, err := getNZBContentFromFile(fileHeader)
-		if err != nil {
-			batch.failf("Failed to read NZB file %s: %v", fileHeader.Filename, err)
-			continue
-		}
-		batch.add(opts.nzb(fileHeader.Filename, content), fileHeader.Filename)
-	}
-
-	// Only prepared inputs enter the bounded submission phase.
-	ctx := r.Context()
-	submitter := iter.Iterator[addTask]{MaxGoroutines: maxConcurrentImports}
-	submitter.ForEach(batch.tasks, func(task *addTask) {
-		req, result := task.request, task.result
-		var err error
-		if req.Magnet != nil {
-			err = s.manager.AddNewTorrent(ctx, req)
-		} else {
-			result.ID, err = s.manager.AddNewNZB(ctx, req)
-		}
-		if err != nil {
-			s.logger.Error().Err(err).Str("source", task.source).Msg("Failed to import content")
-			result.Error = err.Error()
-			return
-		}
-		if phase, ok := s.manager.GrabPhase(result.ID); ok {
-			result.Phase = phase.String()
-		}
-	})
-	utils.JSONResponse(w, batch.results, http.StatusOK)
+	utils.JSONResponse(w, results, http.StatusOK)
 }
 
-func magnetFromUpload(fileHeader *multipart.FileHeader, rmTrackerURLs bool) (*utils.Magnet, error) {
-	file, err := fileHeader.Open()
-	if err != nil {
-		return nil, err
+func (s *Server) addSources(r *http.Request, options addOptions) []addSource {
+	var out []addSource
+	for _, link := range nonEmptyLines(r.FormValue("urls")) {
+		out = append(out, addSource{link, func(ctx context.Context) (api.AddRequest, error) {
+			return s.torrentFromLink(ctx, link, options)
+		}})
 	}
-	defer file.Close()
-	return utils.GetMagnetFromFile(file, fileHeader.Filename, rmTrackerURLs)
+	for _, upload := range r.MultipartForm.File["files"] {
+		out = append(out, addSource{upload.Filename, func(context.Context) (api.AddRequest, error) {
+			content, err := readUpload(upload, maxTorrentFile)
+			if err != nil {
+				return api.AddRequest{}, err
+			}
+			return options.base.WithTorrentUpload(upload.Filename, content, options.stripTrackers)
+		}})
+	}
+	for _, link := range nonEmptyLines(r.FormValue("nzbURLs")) {
+		out = append(out, addSource{link, func(ctx context.Context) (api.AddRequest, error) {
+			fetched, err := s.fetcher.Get(ctx, link, maxNZBFile)
+			if err != nil {
+				return api.AddRequest{}, err
+			}
+			return options.base.WithNZB(fetched.Name, fetched.Content)
+		}})
+	}
+	for _, upload := range r.MultipartForm.File["nzbFiles"] {
+		out = append(out, addSource{upload.Filename, func(context.Context) (api.AddRequest, error) {
+			content, err := readUpload(upload, maxNZBFile)
+			if err != nil {
+				return api.AddRequest{}, err
+			}
+			return options.base.WithNZB(upload.Filename, content)
+		}})
+	}
+	return out
 }
 
-func getNZBContentFromFile(fileHeader *multipart.FileHeader) ([]byte, error) {
-	file, err := fileHeader.Open()
-	if err != nil {
-		return nil, err
+func (s *Server) torrentFromLink(ctx context.Context, link string, options addOptions) (api.AddRequest, error) {
+	if strings.HasPrefix(link, api.MagnetPrefix) {
+		return options.base.WithMagnet(link, options.stripTrackers)
 	}
-	defer file.Close()
+	fetched, err := s.fetcher.Get(ctx, link, maxTorrentFile)
+	switch {
+	case err != nil:
+		return api.AddRequest{}, err
+	case fetched.Magnet != "":
+		return options.base.WithMagnet(fetched.Magnet, options.stripTrackers)
+	}
+	return options.base.WithTorrent("", fetched.Content, options.stripTrackers)
+}
 
-	// Read NZB content
-	nzbContent, err := io.ReadAll(file)
+func (s *Server) addOne(ctx context.Context, source addSource) addResult {
+	request, err := source.read(ctx)
+	if err != nil {
+		return addResult{Name: source.name, Error: source.name + ": " + err.Error()}
+	}
+	result, err := s.service.Runtime.Commander().Add(ctx, request)
+	switch {
+	case err != nil:
+		s.logger.Error().Err(err).Str("release", request.ReleaseName).Msg("Failed to add a release")
+		return addResult{Name: request.ReleaseName, Error: request.ReleaseName + ": it could not be added"}
+	case result.Status != api.AddAccepted:
+		return addResult{Name: request.ReleaseName, Error: request.ReleaseName + ": " + result.Detail}
+	}
+	st := result.Grab.State
+	return addResult{Name: st.ReleaseName, ID: st.ID, Phase: st.Phase.String()}
+}
+
+func readUpload(header *multipart.FileHeader, limit int64) ([]byte, error) {
+	if header.Size > limit {
+		return nil, fmt.Errorf("the file is larger than %d bytes", limit)
+	}
+	file, err := header.Open()
 	if err != nil {
 		return nil, err
 	}
-	return nzbContent, nil
+	defer func() { _ = file.Close() }()
+	content := make([]byte, header.Size)
+	if _, err = file.ReadAt(content, 0); err != nil {
+		return nil, err
+	}
+	return content, nil
 }

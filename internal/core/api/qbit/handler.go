@@ -27,6 +27,7 @@ const (
 	apiPrefix         = "/api/v2"
 	schemeHTTPS       = "https"
 	unauthorizedReply = "unauthorized: invalid credentials"
+	crossOriginReply  = "forbidden: the request comes from another site"
 )
 
 type Config struct {
@@ -76,7 +77,9 @@ func New(config Config) (http.Handler, error) {
 		config.Logger = slog.New(slog.DiscardHandler)
 	}
 	h := &handler{config: config}
-	return h.routes(), nil
+	return api.RefuseCrossOrigin(h.routes(), func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, crossOriginReply, http.StatusForbidden)
+	}), nil
 }
 
 func (h *handler) routes() http.Handler {
@@ -98,17 +101,17 @@ func (h *handler) torrentRoutes(mux *http.ServeMux) {
 		"tags":       h.tags,
 		"properties": h.properties,
 		"files":      h.files,
-		"pause":      h.command(h.config.Commander.Pause),
-		"stop":       h.command(h.config.Commander.Pause),
-		"resume":     h.command(h.config.Commander.Resume),
-		"start":      h.command(h.config.Commander.Resume),
-		"recheck":    h.command(h.config.Commander.Recheck),
 	}
 	for name, serve := range both {
 		mux.HandleFunc("GET "+apiPrefix+"/torrents/"+name, h.guard(serve))
 		mux.HandleFunc("POST "+apiPrefix+"/torrents/"+name, h.guard(serve))
 	}
 	posts := map[string]action{
+		"pause":          h.command(h.config.Commander.Pause),
+		"stop":           h.command(h.config.Commander.Pause),
+		"resume":         h.command(h.config.Commander.Resume),
+		"start":          h.command(h.config.Commander.Resume),
+		"recheck":        h.command(h.config.Commander.Recheck),
 		"add":            h.add,
 		"delete":         h.delete,
 		"createCategory": h.createCategory,

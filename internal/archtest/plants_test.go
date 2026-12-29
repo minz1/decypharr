@@ -111,25 +111,21 @@ func (o owner) failAsk(m int) { _, _ = o.r.Ask(o.ctx, "k", m) }
 
 func deleteFixtures() map[string]string {
 	return map[string]string{
-		"pkg/manager/holder_actor.go": `package manager
-
-func remove(c client) error { return c.DeleteTorrent(ctx, "id") }
-`,
 		"pkg/debrid/providers/rd/rd.go": `package rd
 
 func (r *RD) DeleteTorrent(ctx context.Context, id string) error { return r.inner.DeleteTorrent(ctx, id) }
 `,
-		"pkg/manager/entry_delete.go": `package manager
+		"pkg/service/entry_delete.go": `package service
 
-func (m *Manager) DeleteTorrent(ctx context.Context, key string, all bool) error { return nil }
+func (s *Service) DeleteTorrent(ctx context.Context, key string, all bool) error { return nil }
 
-func caller(m *Manager) error { return m.DeleteTorrent(ctx, "key", true) }
+func caller(s *Service) error { return s.DeleteTorrent(ctx, "key", true) }
 `,
-		"pkg/manager/fake_test.go": `package manager
+		"pkg/service/fake_test.go": `package service
 
 func (f *fake) DeleteTorrent(ctx context.Context, id string) error { return f.client.DeleteTorrent(ctx, id) }
 `,
-		"pkg/manager/prune.go": `package manager
+		"pkg/service/prune.go": `package service
 
 func prune(c client) error { return c.DeleteTorrent(ctx, "id") }
 
@@ -159,10 +155,10 @@ func concurrencyPlants() map[string]plant {
 			files: concurrencyFixtures(),
 			want:  []string{"pkg/a/a.go:17:", "pkg/d/d.go:13:"},
 		},
-		"provider delete outside the holder": {
+		"provider delete outside the outbox": {
 			guard: "provider deletes",
 			files: deleteFixtures(),
-			want:  []string{"pkg/manager/prune.go:3:", "pkg/manager/prune.go:5:"},
+			want:  []string{"pkg/service/prune.go:3:", "pkg/service/prune.go:5:"},
 		},
 	}
 }
@@ -488,15 +484,15 @@ func f(m manager, o other) { m.usenet.Touch("id"); o.Touch("id") }
 		"parser reads the error class": {
 			guard: "verdict symbols",
 			files: map[string]string{
-				"pkg/usenet/parser/x.go":               reads,
-				"pkg/usenet/parser/x_internal_test.go": reads,
-				"pkg/usenet/x.go":                      reads,
+				"internal/core/usenet/x.go":               reads,
+				"internal/core/usenet/x_internal_test.go": reads,
+				"pkg/usenet/x.go":                         reads,
 			},
 			want: []string{
-				"pkg/usenet/parser/x.go:5: nntp.IsArticleNotFoundError",
-				"pkg/usenet/parser/x.go:5: nntp.IsYencDecodeError",
-				"pkg/usenet/parser/x.go:8: nntp.Error",
-				"pkg/usenet/parser/x.go:9: nntp.Error",
+				"internal/core/usenet/x.go:5: nntp.IsArticleNotFoundError",
+				"internal/core/usenet/x.go:5: nntp.IsYencDecodeError",
+				"internal/core/usenet/x.go:8: nntp.Error",
+				"internal/core/usenet/x.go:9: nntp.Error",
 			},
 		},
 	}

@@ -22,13 +22,12 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/api"
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/server/qbit"
-	"github.com/sirrobot01/decypharr/pkg/server/sabnzbd"
 	"github.com/sirrobot01/decypharr/pkg/server/webdav"
+	"github.com/sirrobot01/decypharr/pkg/service"
 	"github.com/sirrobot01/decypharr/pkg/stats"
 )
 
@@ -80,7 +79,8 @@ type Server struct {
 	logsDir     string
 	router      *chi.Mux
 	logger      zerolog.Logger
-	manager     *manager.Manager
+	service     *service.Service
+	fetcher     api.Fetcher
 	stats       *stats.Collector
 	cookie      *sessions.CookieStore
 	templates   *template.Template
@@ -111,18 +111,21 @@ type Server struct {
 // access reports the NFS and SMB run states for /api/stats; nil leaves them out.
 func New(
 	ctx context.Context,
-	mgr *manager.Manager,
-	store *config.Store,
+	svc *service.Service,
 	logs *logger.Factory,
 	access stats.AccessState,
-) *Server {
+) (*Server, error) {
 	l := logs.New("http")
 	r := chi.NewRouter()
 	r.Use(middleware.Recoverer)
 	r.Use(middleware.StripSlashes)
 	r.Use(middleware.RedirectSlashes)
 
-	cfg := store.Get()
+	cfg := svc.Config.Get()
+	compat, err := newCompatAPIs(svc, logs)
+	if err != nil {
+		return nil, fmt.Errorf("set up the qBittorrent and SABnzbd APIs: %w", err)
+	}
 
 	cookieStore := sessions.NewCookieStore([]byte(cfg.SecretKey()))
 	cookieStore.Options = &sessions.Options{
@@ -132,13 +135,14 @@ func New(
 		SameSite: http.SameSiteLaxMode,
 	}
 
-	statsCollector := stats.New(ctx, mgr, store, logs.New("stats"), access)
+	statsCollector := stats.New(ctx, svc, logs.New("stats"), access)
 
 	s := &Server{
-		config:  store,
+		config:  svc.Config,
 		logsDir: logger.Dir(cfg.Dir()),
 		logger:  l,
-		manager: mgr,
+		service: svc,
+		fetcher: compat.fetcher,
 		stats:   statsCollector,
 		cookie:  cookieStore,
 		urlBase: cfg.URLBase,
@@ -152,19 +156,18 @@ func New(
 		l.Warn().Msg(errUINotBuilt.Error())
 	}
 
-	qb := qbit.New(mgr, store, logs.New("qbit"))
-	sb := sabnzbd.New(mgr, store, logs.New("sabnzbd"))
-	wd := webdav.NewHandler(mgr, store, logs.New("webdav"))
+	receivers, err := s.importWebhooks()
+	if err != nil {
+		return nil, err
+	}
+	wd := webdav.NewHandler(svc.Library, svc.Config, logs.New("webdav"))
 
 	routes := make(map[string]http.Handler)
-	routes["/api/v2"] = qb.Routes()
-
 	if !wd.IsDisabled() {
 		routes["/webdav"] = wd.Routes()
 	}
 	// Serves the URLs written into .strm files; independent of DisableWebDav.
 	routes["/stream"] = wd.StreamRoutes()
-	routes["/sabnzbd"] = sb.Routes()
 
 	// Trim trailing slash so chi registers the URLBase root path itself
 	routePath := cfg.URLBase
@@ -178,8 +181,12 @@ func New(
 		for path, handler := range routes {
 			r.Mount(path, handler)
 		}
+		base := strings.TrimSuffix(cfg.URLBase, "/")
+		r.Handle("/api/v2/*", http.StripPrefix(base, compat.qbit))
+		r.Handle("/sabnzbd/*", http.StripPrefix(base+"/sabnzbd", compat.sabnzbd))
 
 		r.Group(func(r chi.Router) {
+			r.Use(s.sameOriginMiddleware)
 			r.Use(s.authMiddleware)
 
 			// logs
@@ -191,17 +198,18 @@ func New(
 				r.Post("/speedtest", s.handleSpeedTest)
 				r.Get("/logs", s.getLogs)
 				r.Get("/logs/rclone", s.getRcloneLogs)
+				r.Get("/outbox", s.handleDebugOutbox)
 				r.Get("/ingests", s.handleIngests)
 				r.Get("/ingests/{debrid}", s.handleIngestsByDebrid)
 			})
 
 			// Webhooks
 			r.Post("/webhooks/tautulli", s.handleTautulli)
-			r.Post("/webhooks/arr/{name}", s.handleArrWebhook)
+			r.Post("/webhooks/arr/{name}", s.handleImportWebhook(receivers))
 		})
 	})
 	s.router = r
-	return s
+	return s, nil
 }
 
 // SetRestartFunc wires the server to the generation it belongs to. restart
@@ -293,7 +301,7 @@ func (s *Server) Start(g *task.Group) error {
 	if err = g.Go("shutdown", func(ctx context.Context) error {
 		defer cancelRequests()
 		<-ctx.Done()
-		return s.shutdown(ctx, srv, &handlers, cancelRequests)
+		return s.shutdown(ctx, srv, &handlers, stopping{cancel: cancelRequests, overrun: g.Overrun})
 	}); err != nil {
 		cancelRequests()
 		_ = listener.Close()
@@ -303,14 +311,16 @@ func (s *Server) Start(g *task.Group) error {
 }
 
 // shutdown drains srv: in-flight requests get the grace period, then the
-// streams still open are closed and their handlers waited for. Both waits are
-// bounded by the server's slice of the stop context (drainSlice), which the stop
-// context bounds in turn, so the manager keeps the rest of the budget.
+// streams still open are closed and their handlers waited for. The server's
+// slice of the stop context (drainSlice) ends the grace period, and lets the
+// services behind the server start stopping, but not the wait: a handler still
+// running keeps the server's group open, so nothing it uses is closed under it
+// and a stop that cannot finish is reported by the generation as a failure.
 func (s *Server) shutdown(
 	ctx context.Context,
 	srv *http.Server,
 	handlers *handlerTracker,
-	cancelRequests context.CancelFunc,
+	open stopping,
 ) error {
 	s.logger.Info().Msg("Shutting down gracefully...")
 	stop, release := s.stopContext(ctx)
@@ -321,16 +331,23 @@ func (s *Server) shutdown(
 	defer cancel()
 	err := srv.Shutdown(graceCtx)
 	if !errors.Is(err, context.DeadlineExceeded) {
+		handlers.wait(drain, open.overrun)
 		return err
 	}
 	s.logger.Warn().Dur("grace", s.shutdownGrace).
 		Msg("Closing requests still open after the shutdown grace period")
-	cancelRequests()
+	open.cancel()
 	closeErr := srv.Close()
-	if waitErr := handlers.wait(drain); waitErr != nil {
-		return errors.Join(closeErr, fmt.Errorf("handlers still running at the end of the drain: %w", waitErr))
-	}
+	handlers.wait(drain, func() {
+		s.logger.Error().Msg("Requests still running at the end of the drain; waiting for them to return")
+		open.overrun()
+	})
 	return closeErr
+}
+
+type stopping struct {
+	cancel  context.CancelFunc
+	overrun func()
 }
 
 // stopContext is the context that bounds the shutdown: the one the generation
@@ -383,23 +400,23 @@ func (h *handlerTracker) done() {
 	}
 }
 
-// wait refuses new requests and waits until the running ones return, or until
-// ctx ends, in which case it reports ctx's error.
-func (h *handlerTracker) wait(ctx context.Context) error {
+// wait refuses new requests and waits until the running ones return. When ctx
+// ends first it calls late once and keeps waiting.
+func (h *handlerTracker) wait(ctx context.Context, late func()) {
 	h.mu.Lock()
 	h.stopping = true
 	if h.running == 0 {
 		h.mu.Unlock()
-		return nil
+		return
 	}
 	idle := make(chan struct{})
 	h.idle = idle
 	h.mu.Unlock()
 	select {
 	case <-idle:
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		late()
+		<-idle
 	}
 }
 

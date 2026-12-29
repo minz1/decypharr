@@ -7,23 +7,21 @@ import (
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
 )
 
 // /debug/tasks sits behind the same auth as the other debug routes.
 func TestDebugTasksListsRunningTasksBehindAuth(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.UseAuth = true
 		cfg.Auth = &config.Auth{TokenOnly: true, APIToken: "debug-token"}
 	})
-	server := New(t.Context(), mgr, store, logger.Discard(), nil)
+	server := testServer(t, svc)
 	server.SetTaskSnapshot(func() []task.Info {
 		return []task.Info{{Path: "generation/http:serve"}}
 	})
-	server.SetRefusals(mgr.Refusals)
+	server.SetRefusals(svc.Refusals)
 
 	anonymous := httptest.NewRecorder()
 	server.router.ServeHTTP(anonymous, httptest.NewRequest(http.MethodGet, "/debug/tasks", nil))
@@ -51,7 +49,7 @@ func TestDebugTasksListsRunningTasksBehindAuth(t *testing.T) {
 	if len(body.Tasks) != 1 || body.Tasks[0].Path != "generation/http:serve" {
 		t.Fatalf("tasks = %+v, want the one snapshot entry", body.Tasks)
 	}
-	for _, machine := range []string{"manager", "mount_gate", "notifications"} {
+	for _, machine := range []string{"notifications"} {
 		if n, ok := body.Refused[machine]; !ok || n != 0 {
 			t.Errorf("refused_moves[%q] = %d, %t; want 0, listed (all: %v)", machine, n, ok, body.Refused)
 		}

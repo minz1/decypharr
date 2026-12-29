@@ -22,16 +22,10 @@ func usenetReads() map[string]func(t *testing.T, r retryRig) ([]byte, error) {
 			_, err = h.ReadAtContext(t.Context(), got, 0)
 			return got, err
 		},
-		"stream": func(t *testing.T, r retryRig) ([]byte, error) {
-			t.Helper()
-			var got bytes.Buffer
-			err := r.u.Stream(t.Context(), "nzb", retryFile, 0, retrySegSize-1, &got)
-			return got.Bytes(), err
-		},
 		"download": func(t *testing.T, r retryRig) ([]byte, error) {
 			t.Helper()
 			var got bytes.Buffer
-			err := r.u.Download(t.Context(), "nzb", retryFile, &got, nil)
+			err := r.u.Download(t.Context(), r.source, &got, nil)
 			return got.Bytes(), err
 		},
 	}

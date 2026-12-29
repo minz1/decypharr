@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/api"
 )
 
 // Keys of the API's ad-hoc JSON responses.
@@ -51,6 +52,17 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		}
 
 		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) sameOriginMiddleware(next http.Handler) http.Handler {
+	return api.RefuseCrossOrigin(next, func(w http.ResponseWriter, r *http.Request) {
+		const reason = "The request comes from another site"
+		if s.isAPIRequest(r) {
+			s.sendJSONError(w, reason, http.StatusForbidden)
+			return
+		}
+		http.Error(w, reason, http.StatusForbidden)
 	})
 }
 

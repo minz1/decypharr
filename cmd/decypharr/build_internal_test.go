@@ -12,7 +12,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/logger"
 )
 
-// realRun runs the real services (manager, http) under a supervisor. Every
+// realRun runs the real services (service, http) under a supervisor. Every
 // generation is sent on gens; load answers each call with the same config.
 type realRun struct {
 	t     *testing.T
@@ -78,7 +78,7 @@ func waitServing(t *testing.T, gen *generation) {
 	for gen.State() != genServing {
 		select {
 		case <-deadline:
-			t.Fatalf("generation is %v, want serving once the manager is ready", gen.State())
+			t.Fatalf("generation is %v, want serving once it is built", gen.State())
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
@@ -93,7 +93,7 @@ func taskPaths(gen *generation) []string {
 }
 
 // The real services come up under the generation's root, the generation
-// serves once the manager is ready, and a stop drains the whole tree.
+// serves once it is built, and a stop drains the whole tree.
 func TestBuildServicesRunsAndDrainsTheRealTree(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -102,7 +102,7 @@ func TestBuildServicesRunsAndDrainsTheRealTree(t *testing.T) {
 	gen := run.generation()
 	waitServing(t, gen)
 	paths := taskPaths(gen)
-	for _, want := range []string{"generation/manager:storage", "generation/http:serve"} {
+	for _, want := range []string{"generation/service/core:runtime", "generation/http:serve"} {
 		if !slices.Contains(paths, want) {
 			t.Errorf("tasks %v lack %s", paths, want)
 		}
@@ -116,9 +116,9 @@ func TestBuildServicesRunsAndDrainsTheRealTree(t *testing.T) {
 	}
 }
 
-// On a signal the server finishes before the manager goes away: a signal must
-// not cancel the manager while requests that use it are still being served.
-func TestRealServicesStopServerBeforeManager(t *testing.T) {
+// On a signal the server finishes before the service goes away: a signal must
+// not cancel the service while requests that use it are still being served.
+func TestRealServicesStopServerBeforeService(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -132,11 +132,11 @@ func TestRealServicesStopServerBeforeManager(t *testing.T) {
 		defer close(sampled)
 		for {
 			paths := taskPaths(gen)
-			managerGone := !slices.Contains(paths, "generation/manager:storage")
+			serviceGone := !slices.Contains(paths, "generation/service/core:runtime")
 			serverRuns := slices.ContainsFunc(paths, func(path string) bool {
 				return strings.HasPrefix(path, "generation/http:")
 			})
-			if managerGone && serverRuns {
+			if serviceGone && serverRuns {
 				violation = strings.Join(paths, ", ")
 				return
 			}
@@ -152,11 +152,11 @@ func TestRealServicesStopServerBeforeManager(t *testing.T) {
 	}
 	<-sampled
 	if violation != "" {
-		t.Fatalf("the manager stopped while the server still ran: %s", violation)
+		t.Fatalf("the service stopped while the server still ran: %s", violation)
 	}
 }
 
-// A stop that arrives before the manager is ready drains the real tree
+// A stop that arrives before the service is ready drains the real tree
 // cleanly and returns nil.
 func TestRealServicesStopBeforeReady(t *testing.T) {
 	t.Parallel()
@@ -164,7 +164,7 @@ func TestRealServicesStopBeforeReady(t *testing.T) {
 	defer cancel()
 	run := startReal(ctx, t, nil)
 	gen := run.generation()
-	cancel() // possibly before the manager is ready
+	cancel() // possibly before the service is ready
 	if err := run.finished(); err != nil {
 		t.Fatal(err)
 	}
@@ -201,9 +201,9 @@ func TestRealServicesSignalDuringRestartDrain(t *testing.T) {
 	}
 }
 
-// The real tree has the mount in its own root group, not under the manager,
-// made after http and the manager: children stop newest first, so the mount
-// stops before the HTTP API and the manager. TestMountGroupStopOrder pins the
+// The real tree has the mount in its own root group, not under the service,
+// made after http and the service: children stop newest first, so the mount
+// stops before the HTTP API and the service. TestMountGroupStopOrder pins the
 // stop order for a given creation order; this pins buildServices' order.
 func TestRealServicesRootChildrenOrder(t *testing.T) {
 	t.Parallel()
@@ -213,7 +213,7 @@ func TestRealServicesRootChildrenOrder(t *testing.T) {
 	gen := run.generation()
 	waitServing(t, gen)
 	// Creation order, not start times: equal clock readings cannot hide a swap.
-	want := []string{"generation/manager", "generation/http", "generation/mount", "generation/share"}
+	want := []string{"generation/service", "generation/http", "generation/mount", "generation/share"}
 	if got := gen.root.Children(); !slices.Equal(got, want) {
 		t.Errorf("root children = %v, want %v (a stop closes them newest first)", got, want)
 	}
@@ -223,9 +223,9 @@ func TestRealServicesRootChildrenOrder(t *testing.T) {
 	}
 	if slices.ContainsFunc(
 		paths,
-		func(path string) bool { return strings.HasPrefix(path, "generation/manager/mount") },
+		func(path string) bool { return strings.HasPrefix(path, "generation/service/mount") },
 	) {
-		t.Errorf("tasks %v still hold a generation/manager/mount path", paths)
+		t.Errorf("tasks %v still hold a generation/service/mount path", paths)
 	}
 	cancel()
 	if err := run.finished(); err != nil {

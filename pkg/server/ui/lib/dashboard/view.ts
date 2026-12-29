@@ -3,13 +3,11 @@ import { formatBytes } from "#ui/lib/common/format";
 import { pageItems, renderPageItems, showingText } from "#ui/lib/common/pagination";
 import {
   arrFailText,
-  deadlineText,
   progressColor,
   progressPercent,
   protocolBadge,
-  retryText,
+  stalledText,
   stateBadge,
-  torrentSpeed,
 } from "#ui/lib/dashboard/model";
 import type { DashboardRefs, DashboardState, Torrent } from "#ui/lib/dashboard/types";
 
@@ -47,16 +45,17 @@ const fillState = (row: ParentNode, torrent: Torrent): void => {
   const target = field(row, "state");
   target.classList.add(badge.className);
   target.textContent = badge.text;
-  field(row, "retry").textContent = retryText(torrent);
+  field(row, "failure").textContent = torrent.failureReason ?? "";
+  field(row, "stalled").textContent = stalledText(torrent.stalledSince);
   field(row, "arr-fail").textContent = arrFailText(torrent.arrFail);
-  field(row, "deadline").textContent = deadlineText(torrent.deadline, torrent.activeProvider);
+  field(row, "bad").classList.toggle("hidden", !torrent.bad);
 };
 
 const fillSelection = (row: HTMLTableRowElement, torrent: Torrent, selected: boolean): void => {
-  Object.assign(row.dataset, { hash: torrent.infoHash, name: torrent.name, category: torrent.category });
+  Object.assign(row.dataset, { id: torrent.id, hash: torrent.infoHash, name: torrent.name });
   const checkbox = row.querySelector<HTMLInputElement>(".torrent-select");
   if (checkbox !== null) {
-    checkbox.dataset["hash"] = torrent.infoHash;
+    checkbox.dataset["id"] = torrent.id;
     checkbox.checked = selected;
   }
 };
@@ -65,8 +64,6 @@ const fillText = (row: ParentNode, torrent: Torrent): void => {
   field(row, "name").textContent = torrent.name;
   field(row, "hash").textContent = `${torrent.infoHash.slice(0, HASH_PREFIX)}...`;
   field(row, "size").textContent = formatBytes(torrent.size);
-  field(row, "speed").textContent = torrentSpeed(torrent.speed);
-  field(row, "seeds").textContent = String(torrent.numSeeds);
 };
 
 const torrentRow = (torrent: Torrent, selected: boolean): HTMLTableRowElement => {
@@ -83,7 +80,7 @@ const torrentRow = (torrent: Torrent, selected: boolean): HTMLTableRowElement =>
 
 const renderTorrents = (refs: DashboardRefs, state: DashboardState): void => {
   refs.torrentsList.replaceChildren(
-    ...state.torrents.map((torrent) => torrentRow(torrent, state.selected.has(torrent.infoHash))),
+    ...state.torrents.map((torrent) => torrentRow(torrent, state.selected.has(torrent.id))),
   );
 };
 
@@ -114,9 +111,9 @@ const renderPagination = (refs: DashboardRefs, state: DashboardState): void => {
 const renderSelection = (refs: DashboardRefs, state: DashboardState): void => {
   const hasSelection = state.selected.size > 0;
   refs.batchDeleteBtn.classList.toggle("hidden", !hasSelection);
-  refs.batchDeleteDebridBtn.classList.toggle("hidden", !hasSelection);
+  refs.batchDeleteLibraryBtn.classList.toggle("hidden", !hasSelection);
   refs.selectAll.checked =
-    state.torrents.length > 0 && state.torrents.every((torrent) => state.selected.has(torrent.infoHash));
+    state.torrents.length > 0 && state.torrents.every((torrent) => state.selected.has(torrent.id));
 };
 
 const renderEmptyState = (refs: DashboardRefs, state: DashboardState): void => {

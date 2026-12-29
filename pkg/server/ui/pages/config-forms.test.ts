@@ -6,7 +6,6 @@ import {
   click,
   fill,
   isHidden,
-  lastItem,
   member,
   posts,
   respond,
@@ -41,16 +40,22 @@ const loaded = async (options?: Parameters<typeof bootSettings>[0]): Promise<Pag
   return page;
 };
 
-const addArrAndProvider = (): void => {
-  click("#addArrBtn");
-  click('.arr-config[data-index="0"] [data-action="remove-arr"]');
-  click("#addArrBtn");
-  fill('[name="arr[2].name"]', "radarr");
-  fill('[name="arr[2].host"]', "http://radarr:7878");
+const fillFields = (prefix: string, fields: Readonly<Record<string, string>>): void => {
+  for (const [name, value] of Object.entries(fields)) {
+    fill(`[name="${prefix}.${name}"]`, value);
+  }
+};
+
+const addProfileAndProvider = (): void => {
+  click("#addProfileBtn");
+  click('.profile-config[data-index="0"] [data-action="remove-profile"]');
+  click("#addProfileBtn");
+  fillFields("profile[1]", { name: "manual" });
+  fillFields("profile[2]", { name: "radarr", category: "movies", download_action: "strm" });
+  fillFields("profile[2].arr", { type: "radarr", host: "http://radarr:7878", api_key_env: "RADARR_API_KEY" });
+  click('[name="profile[2].arr.import_webhook"]');
   click("#addUsenetProviderBtn");
-  fill('[name="usenet.providers[0].host"]', "news.example");
-  fill('[name="usenet.providers[0].username"]', "u");
-  fill('[name="usenet.providers[0].password"]', "p");
+  fillFields("usenet.providers[0]", { host: "news.example", username: "u", password: "p" });
 };
 
 const sentProvider = {
@@ -66,84 +71,70 @@ const sentProvider = {
   tls_server_name: "",
 };
 
-const sentArr = {
-  name: "radarr",
-  host: "http://radarr:7878",
-  token: "",
-  skip_repair: false,
-  selected_debrid: "",
-  source: "",
-  import_webhook: false,
-  download_uncached: JSON_NULL,
-};
+const sentProfiles = [
+  { name: "manual", category: "manual", download_action: "symlink", download_uncached: false, arr: JSON_NULL },
+  {
+    name: "radarr",
+    category: "movies",
+    download_action: "strm",
+    download_uncached: false,
+    arr: {
+      type: "radarr",
+      host: "http://radarr:7878",
+      api_key_env: "RADARR_API_KEY",
+      api_key: "",
+      auto_fail_bad_releases: false,
+      import_webhook: true,
+    },
+  },
+];
 
 describe("debrid cards", () => {
-  it("adds a debrid that the arr picker offers once its name is set", async () => {
+  it("adds a debrid above the stored one and removes the stored one", async () => {
     await loaded();
     click("#addDebridBtn");
-    fill('[name="debrid[1].name"]', "torbox-main");
-    element('[name="debrid[1].name"]', HTMLInputElement).dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-
-    expect({
+    const added = {
       titles: texts(".debrid-config [data-card-title]"),
       labelFor: element('.debrid-config[data-index="1"] label', HTMLLabelElement).htmlFor,
-      options: values('[name="arr[0].selected_debrid"] option'),
-    }).toStrictEqual({
-      titles: ["Debrid #2", "Debrid #1"],
-      labelFor: "debrid[1].name",
-      options: ["", "realdebrid", "torbox-main"],
-    });
-  });
-
-  it("removes a debrid and drops it from the arr picker", async () => {
-    await loaded();
+    };
     click('.debrid-config[data-index="0"] [data-action="remove-debrid"]');
 
-    expect({
-      cards: exists(".debrid-config"),
-      options: values('[name="arr[0].selected_debrid"] option'),
-    }).toStrictEqual({
-      cards: false,
-      options: [""],
+    expect({ added, left: texts(".debrid-config [data-card-title]") }).toStrictEqual({
+      added: { titles: ["Debrid #2", "Debrid #1"], labelFor: "debrid[1].name" },
+      left: ["Debrid #2"],
     });
   });
 });
 
-describe("arr and usenet cards", () => {
-  it("adds and removes arrs and usenet providers, numbering past removed cards", async () => {
+describe("client profile and usenet cards", () => {
+  it("adds and removes profiles and usenet providers, numbering past removed cards", async () => {
     const { requests } = await loaded();
-    addArrAndProvider();
+    addProfileAndProvider();
     submitSettings();
     const body = await savedBody(requests);
 
     expect({
-      arrs: texts(".arr-config [data-card-title]"),
+      profiles: texts(".profile-config [data-card-title]"),
       provider: texts('label[for="usenet_provider_0_host"]'),
-      sentArrs: body["arrs"],
+      sentProfiles: body["profiles"],
       sentProviders: member(body["usenet"], "providers"),
     }).toStrictEqual({
-      arrs: ["Arr Service #3", "Arr Service #2"],
+      profiles: ["Client Profile #3", "Client Profile #2"],
       provider: ["Server Host"],
-      sentArrs: [sentArr],
+      sentProfiles,
       sentProviders: [sentProvider],
     });
   });
 
-  it("locks an auto-detected arr", async () => {
-    const config = { arrs: [{ name: "auto", host: "http://s", token: "t", source: "auto", download_uncached: false }] };
-    await bootSettings({ routes: { "GET api/config": () => respond(200, config) } });
-    await vi.waitFor(() => {
-      expect({ card: exists(".arr-config") }).toStrictEqual({ card: true });
-    });
+  it("shows the arr fields only while an arr is chosen", async () => {
+    await loaded();
+    const fields = '.profile-config[data-index="0"] [data-arr-fields]';
+    const before = isHidden(fields);
+    fill('[name="profile[0].arr.type"]', "");
+    const without = isHidden(fields);
+    fill('[name="profile[0].arr.type"]', "radarr");
 
-    expect({
-      border: element(".arr-config", HTMLElement).classList.contains("border-info"),
-      badge: exists(".arr-config [data-auto-badge]"),
-      remove: exists('.arr-config [data-action="remove-arr"]'),
-      readonly: element('[name="arr[0].name"]', HTMLInputElement).readOnly,
-      toggle: element(".arr-config .password-toggle-btn", HTMLButtonElement).disabled,
-      uncached: element('[name="arr[0].download_uncached"]', HTMLSelectElement).value,
-    }).toStrictEqual({ border: true, badge: true, remove: false, readonly: true, toggle: true, uncached: "false" });
+    expect({ before, without, after: isHidden(fields) }).toStrictEqual({ before: false, without: true, after: false });
   });
 });
 
@@ -258,7 +249,7 @@ describe("saving virtual folders", () => {
   it("blocks a save on an invalid folder and lists why", async () => {
     const { requests } = await loaded();
     click("#addVirtualFolderBtn");
-    click('[data-tab="arrs"]');
+    click('[data-tab="profiles"]');
     submitSettings();
     await waitForToast(
       "alert-error Error saving configuration: Virtual folder #1: Folder name is required.Virtual folder #1: Condition 1 needs a value.",
@@ -273,23 +264,5 @@ describe("saving virtual folders", () => {
       listed: ["Virtual folder #1: Folder name is required.", "Virtual folder #1: Condition 1 needs a value."],
       shown: false,
     });
-  });
-});
-
-describe("queue cleanup rules", () => {
-  it("lists the catalog and sends custom rules that have text", async () => {
-    const { requests } = await loaded();
-    click("#addQueueCleanupRuleBtn");
-    click("#addQueueCleanupRuleBtn");
-    fill("#queueCleanupCustom .queue-cleanup-custom-row:first-child .queue-cleanup-match", " stalled ");
-    fill("#queueCleanupCustom .queue-cleanup-custom-row:first-child .queue-cleanup-action", "blacklist");
-    click('#queueCleanupCustom .queue-cleanup-custom-row:last-child [data-action="remove-rule"]');
-    submitSettings();
-    const body = await savedBody(requests);
-
-    expect({
-      catalog: texts("#queueCleanupCatalog [data-rule-label]").length,
-      custom: lastItem(member(body["queue_cleanup"], "rules")),
-    }).toStrictEqual({ catalog: 9, custom: { match: "stalled", action: "blacklist" } });
   });
 });

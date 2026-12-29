@@ -103,7 +103,7 @@ func (f *StreamingFile) ReadAtContext(ctx context.Context, p []byte, off int64) 
 func (f *StreamingFile) newDirect() *DirectStreamFile {
 	cache := f.item.cache
 	return &DirectStreamFile{
-		src:      cache.manager,
+		src:      cache.backend,
 		entry:    f.item.entry,
 		filename: f.item.filename,
 		size:     f.fileSize,

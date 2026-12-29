@@ -134,8 +134,12 @@ func (c *StoreCommander) deleteGrab(ctx context.Context, grabID string, options 
 	if err != nil || !applied && held.State.Phase != grab.PhaseDeleting {
 		return false, err
 	}
-	c.discard(ctx, DecodePayload(held).SourceFile)
+	c.Discard(ctx, held)
 	return applied, nil
+}
+
+func (c *StoreCommander) Discard(ctx context.Context, held store.GrabSnapshot) {
+	c.discard(ctx, DecodePayload(held).SourceFile)
 }
 
 func (c *StoreCommander) Retry(ctx context.Context, grabID string) (bool, error) {

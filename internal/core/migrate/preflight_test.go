@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/core/migrate"
@@ -62,7 +63,7 @@ func TestNZBManifestsAreValidated(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			want: "set NZBMetaDir",
+			want: "directory is unavailable",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -91,6 +92,32 @@ func TestNZBManifestDirectoryCanBeNamed(t *testing.T) {
 
 	if report := run(t, opts); report.MigratedItems != 1 {
 		t.Errorf("report: %s", report.Format())
+	}
+}
+
+func TestVerifyWantsTheManifestsWhereTheServerReadsThem(t *testing.T) {
+	t.Parallel()
+	opts := options(t, record(usenet(nzbID, nil)))
+	opts.NZBMetaDir = filepath.Join(filepath.Dir(opts.FromDir), "usenet", "meta")
+	opts.ServedNZBMetaDir = filepath.Join(t.TempDir(), "usenet", "meta")
+	if report := run(t, opts); report.MigratedItems != 1 || !warned(report, opts.ServedNZBMetaDir) {
+		t.Fatalf("migrating with a snapshot of the manifests: %s", report.Format())
+	}
+
+	opts.Verify = true
+	report, err := migrate.Run(t.Context(), opts)
+	if err == nil || report.Verified || !strings.Contains(report.Format(), opts.ServedNZBMetaDir) {
+		t.Fatalf("verify without the manifests = %v\n%s", err, report.Format())
+	}
+	if _, err = os.Stat(opts.ServedNZBMetaDir); err == nil {
+		t.Error("verify created the manifest folder")
+	}
+
+	if err = os.CopyFS(opts.ServedNZBMetaDir, os.DirFS(opts.NZBMetaDir)); err != nil {
+		t.Fatal(err)
+	}
+	if report, err = migrate.Run(t.Context(), opts); err != nil || !report.Verified {
+		t.Fatalf("verify with the manifests in place = %v\n%s", err, report.Format())
 	}
 }
 
@@ -212,7 +239,7 @@ func TestADeletedFileGivesUpASharedID(t *testing.T) {
 		record(torrent("e1", fields{"files": placements{
 			"Old.mkv": gone, "New.mkv": file("New.mkv", "5555555555555555", 1),
 		}})),
-		record(torrent("e2", fields{"created_at_unix": created + 1})),
+		record(torrent("e2", fields{"created_at_unix": created + 1, "mount_path": "/legacy/__all__/Movie.2024"})),
 	)
 
 	report := run(t, opts)
@@ -306,13 +333,26 @@ func TestMountPathCollisions(t *testing.T) {
 		return torrent("e2", out)
 	}
 
-	blocked(t, options(t,
-		record(torrent("e1", fields{"mount_path": "/legacy/__all__/Movie.2023"})),
-		record(second(fields{"mount_path": "/legacy/__all__/Movie.2023"})),
-	), "is also the mount path of item e1")
+	for name, paths := range map[string][2]string{
+		"the same path":       {"/legacy/__all__/Movie.2023", "/legacy/__all__/Movie.2023"},
+		"another parent":      {"/legacy/__all__/Movie.2023", "/legacy/torrents/Movie.2023"},
+		"stored and derived":  {"/elsewhere/Movie.2023", ""},
+		"both folders derive": {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			blocked(t, options(t,
+				record(torrent("e1", fields{"mount_path": paths[0]})),
+				record(second(fields{"mount_path": paths[1]})),
+			), "which is also the folder of item e1")
+		})
+	}
 
-	opts := options(t, record(torrent("e1", nil)), record(second(nil)))
-	if report := run(t, opts); report.MigratedItems != 2 || !warned(report, "shares the mount folder") {
-		t.Errorf("derived folders: %s", report.Format())
+	opts := options(t,
+		record(torrent("e1", fields{"mount_path": "/legacy/__all__/Movie.2023"})),
+		record(second(fields{"mount_path": "/legacy/__all__/Movie.2024"})),
+	)
+	if report := run(t, opts); report.MigratedItems != 2 {
+		t.Errorf("distinct folders: %s", report.Format())
 	}
 }

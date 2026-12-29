@@ -1,5 +1,4 @@
 import { collectGeneral, populateGeneral } from "#ui/lib/config/general";
-import { collectHearsay, populateHearsay } from "#ui/lib/config/hearsay";
 import { mountSections } from "#ui/lib/config/mount";
 import { collectNotifications, populateNotifications } from "#ui/lib/config/notifications";
 import { collectPrune, populatePrune, prunePayload } from "#ui/lib/config/prune";
@@ -18,15 +17,13 @@ const sections: readonly Section[] = [
   { prefix: "notifications", populate: populateNotifications, collect: collectNotifications },
   { prefix: "repair", populate: populateRepair, collect: collectRepair },
   { prefix: "prune", populate: populatePrune, collect: collectPrune },
-  { prefix: "hearsay", populate: populateHearsay, collect: collectHearsay },
 ];
 
 const BODY_ORDER = [
   "",
   "virtual_folders",
   "debrids",
-  "arrs",
-  "queue_cleanup",
+  "profiles",
   "mount",
   "mount.dfs",
   "mount.rclone",
@@ -39,7 +36,6 @@ const BODY_ORDER = [
   "repair",
   "prune",
   "strm",
-  "hearsay",
 ] as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

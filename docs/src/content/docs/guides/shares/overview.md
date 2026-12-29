@@ -51,75 +51,9 @@ Virtual folders appear in every share and in the local mount. See
 
 ## Folder naming
 
-`folder_naming` sets how Decypharr names each item folder. It applies to every share and to the local
-mount:
+Each library item is a folder named after its release, with its files directly inside. The names are the same in every
+share and in the local mount, and they stay the same for the life of the item.
 
-```json
-{
-  "folder_naming": "filename"
-}
-```
-
-| Value                | Example                                             |
-|----------------------|------------------------------------------------------|
-| `filename`           | `Movie.2024.1080p.mkv`                              |
-| `original`           | `Original Torrent Name`                             |
-| `filename_no_ext`    | `Movie.2024.1080p`                                  |
-| `original_no_ext`    | `Original Torrent Name`                             |
-| `arr_submitted_name` | `Example Show Season 01 S01 1080p WEB-DL x265`      |
-| `infohash`           | `abc123def456...`                                   |
-
-`arr_submitted_name` uses the release name sent by Sonarr, Radarr, or another client, such as the `dn`
-value in a magnet link or the uploaded torrent/NZB filename. Decypharr sanitizes this value before
-creating the folder.
-
-:::caution
-Changing this renames every folder in the library. Media servers see the old paths disappear. Scan the
-library again after a change.
-:::
-
-## Share cache
-
-The share cache is an optional on-disk read cache. It serves the **NFS and SMB** servers. WebDAV does
-not use it.
-
-The cache is **off by default**. Turn it on to read through a local disk cache instead of streaming
-every byte from the source. NFS and SMB use one cache, because they export the same tree.
-
-The cache does not try to hold whole files. It keeps the parts that clients read more than once: file
-headers, and the recently played part of a stream. Without it, every seek and every library scan opens
-a new debrid session for bytes that were already fetched. Behind the cache, the source sees one
-sequential stream per file.
-
-Turn it on if clients seek a lot, if more than one client reads the same file, or if a media server
-scans the library often. Leave it off if disk space is short.
-
-This is separate from the DFS mount cache. It applies only to the NFS and SMB exports.
-
-Open **Settings → Shares → Cache** to configure it:
-
-| Setting         | Default                     | Description                                                        |
-|-----------------|-----------------------------|--------------------------------------------------------------------|
-| Enabled         | off                         | Turn the cache on. When off, reads stream straight from the source. |
-| Cache Directory | `<config dir>/share-cache`  | Where cached content is written.                                    |
-| Max Size        | 10GB                        | Disk budget for cached content.                                     |
-| Max Age         | 24h                         | Content that nothing reads for this long is dropped.                |
-| Chunk Size      | 4MB                         | Base fetch size. It doubles up to 16x while a stream stays sequential. |
-| Read Ahead      | 16MB                        | Fetched beyond each read, so a sequential stream does not stall.    |
-
-Give the cache a directory on a filesystem that supports hole punching, such as ext4, XFS, or APFS. To
-stay inside the budget while a client holds a large file open, the cache releases blocks behind the read
-head. ZFS and some overlay setups refuse this. There the size limit becomes advisory and the directory
-can grow past it. Decypharr writes a warning to the log when this happens. On those filesystems, set a
-smaller **Max Size**, or move the cache.
-
-## Performance
-
-A share without the cache streams straight from the source. Playback speed depends on the debrid
-provider, your network, and the client buffer. Seeks cost a new source request.
-
-To make streaming faster:
-
-- Turn on the [share cache](#share-cache) for NFS and SMB.
-- Raise the client readahead. See [Raise the readahead](../nfs/#raise-the-readahead) for NFS.
-- Use a DFS mount when the client is on the Decypharr host.
+`folder_naming` only matters for libraries of older versions, which could name folders in other ways.
+[`decypharr migrate`](../../configuration/#migrating-from-an-older-version) reads it to keep the folder names your media
+library already links to. New downloads ignore it.

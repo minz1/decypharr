@@ -8,28 +8,30 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/usenet"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/manifest"
-	"github.com/sirrobot01/decypharr/pkg/usenet/parser"
 )
 
 const (
 	exitError = 1
 	exitUsage = 2
 
-	defaultMaxConcurrent = 10
-	stopTimeout          = 10 * time.Second
-	ruleWidth            = 80
-	bytesPerMB           = 1024 * 1024
-	bytesPerGB           = 1024 * bytesPerMB
+	manifestID  = "test-parser"
+	stopTimeout = 10 * time.Second
+	ruleWidth   = 80
+	bytesPerMB  = 1024 * 1024
+	bytesPerGB  = 1024 * bytesPerMB
 )
 
 var errUsage = errors.New("usage")
@@ -81,6 +83,31 @@ func run(args []string, w io.Writer, log zerolog.Logger) error {
 	return parseAndProcess(w, log, nzbFile, content)
 }
 
+type kept struct{ manifest meta.Manifest }
+
+func (k *kept) Write(manifest meta.Manifest) error {
+	k.manifest = manifest
+	return nil
+}
+
+type counted struct {
+	usenet.Articles
+
+	fetches, stats, bytes atomic.Int64
+}
+
+func (c *counted) Fetch(ctx context.Context, messageID string) (usenet.Article, nntp.Answer, error) {
+	c.fetches.Add(1)
+	article, answer, err := c.Articles.Fetch(ctx, messageID)
+	c.bytes.Add(int64(len(article.Data)))
+	return article, answer, err
+}
+
+func (c *counted) Stat(ctx context.Context, messageID string) (nntp.Answer, error) {
+	c.stats.Add(1)
+	return c.Articles.Stat(ctx, messageID)
+}
+
 func parseAndProcess(w io.Writer, log zerolog.Logger, nzbFile string, content []byte) error {
 	cfg, err := config.Load("data/", os.LookupEnv)
 	if err != nil {
@@ -99,40 +126,38 @@ func parseAndProcess(w io.Writer, log zerolog.Logger, nzbFile string, content []
 		return fmt.Errorf("create NNTP client: %w", err)
 	}
 
-	maxConcurrent := cfg.Usenet.ProcessingMaxConnections
-	if maxConcurrent <= 0 {
-		maxConcurrent = defaultMaxConcurrent
-	}
-	p := parser.NewParser(client, maxConcurrent, log).WithFileFilter(cfg.ValidateFileAllowed)
-	parseStarted := time.Now()
-	parsed, err := p.Parse(context.Background(), nzbFile, content)
+	articles, stored := &counted{Articles: usenet.NewNNTPArticles(client)}, &kept{}
+	pipeline, err := usenet.NewPipeline(articles, stored,
+		usenet.Config{Connections: cfg.Usenet.ProcessingMaxConnections})
 	if err != nil {
-		return fmt.Errorf("parse NZB: %w", err)
+		return err
 	}
-	parseElapsed := time.Since(parseStarted)
-	processStarted := time.Now()
-	nzb, _, err := p.Process(context.Background(), parsed)
-	if err != nil {
-		return fmt.Errorf("process NZB: %w", err)
+	started := time.Now()
+	result := pipeline.Run(context.Background(), usenet.Request{
+		ID: manifestID, Filename: filepath.Base(nzbFile), Content: content,
+		Rules: usenet.Rules{
+			Allowed: cfg.AllowedExt, MinSize: cfg.GetMinFileSize(), MaxSize: cfg.GetMaxFileSize(),
+			AllowSamples: cfg.AllowSamples,
+		},
+	})
+	elapsed := time.Since(started)
+	printArticles(w, articles)
+	if len(result.Files) == 0 {
+		return fmt.Errorf("process NZB: %s (verdict %v)", result.FailureReason, result.ReleaseVerdict.Kind())
 	}
-	processElapsed := time.Since(processStarted)
-
-	printFileSummary(w, nzb, parseElapsed, processElapsed)
-	printMetrics(w, p.Metrics())
+	printFileSummary(w, &stored.manifest, elapsed)
 	log.Info().Msg("Parser test completed successfully")
 	return nil
 }
 
-func printFileSummary(w io.Writer, nzb *storage.NZB, parseElapsed, processElapsed time.Duration) {
+func printFileSummary(w io.Writer, nzb *meta.Manifest, elapsed time.Duration) {
 	_, _ = fmt.Fprintln(w, strings.Repeat("=", ruleWidth))
 	_, _ = fmt.Fprintln(w, "FILE SUMMARY")
 	_, _ = fmt.Fprintln(w, strings.Repeat("=", ruleWidth))
-	_, _ = fmt.Fprintf(w, "NZB ID:        %s\n", nzb.ID)
 	_, _ = fmt.Fprintf(w, "Name:          %s\n", nzb.Name)
 	_, _ = fmt.Fprintf(w, "Total Size:    %.2f GB\n", float64(nzb.TotalSize)/bytesPerGB)
 	_, _ = fmt.Fprintf(w, "Logical Files: %d\n", len(nzb.Files))
-	_, _ = fmt.Fprintf(w, "Parse Phase:   %s\n", parseElapsed.Round(time.Microsecond))
-	_, _ = fmt.Fprintf(w, "Process Phase: %s\n", processElapsed.Round(time.Microsecond))
+	_, _ = fmt.Fprintf(w, "Elapsed:       %s\n", elapsed.Round(time.Microsecond))
 
 	for i, file := range nzb.Files {
 		_, _ = fmt.Fprintf(w, "\n[%d] %s\n", i+1, file.Name)
@@ -142,7 +167,7 @@ func printFileSummary(w io.Writer, nzb *storage.NZB, parseElapsed, processElapse
 		if file.InternalPath != "" {
 			_, _ = fmt.Fprintf(w, "    Internal:     %s\n", file.InternalPath)
 		}
-		if file.IsStored {
+		if file.Stored {
 			_, _ = fmt.Fprintln(w, "    Compression:  Stored (seekable)")
 		} else {
 			_, _ = fmt.Fprintln(w, "    Compression:  Compressed")
@@ -160,18 +185,11 @@ func printFileSummary(w io.Writer, nzb *storage.NZB, parseElapsed, processElapse
 	}
 }
 
-func printMetrics(w io.Writer, metrics parser.ArticleMetrics) {
-	_, _ = fmt.Fprintf(w, "\nAnalyzer article traffic\n")
-	_, _ = fmt.Fprintf(w, "    Header requests: %d\n", metrics.HeaderRequests)
-	_, _ = fmt.Fprintf(w, "    Body requests:   %d\n", metrics.BodyRequests)
-	_, _ = fmt.Fprintf(w, "    STAT requests:   %d\n", metrics.StatRequests)
-	_, _ = fmt.Fprintf(w, "    Network BODY:    %d\n", metrics.NetworkBodies)
-	_, _ = fmt.Fprintf(w, "    Network STAT:    %d\n", metrics.NetworkStats)
-	_, _ = fmt.Fprintf(w, "    Cache hits:      %d\n", metrics.CacheHits)
-	_, _ = fmt.Fprintf(w, "    Shared loads:    %d\n", metrics.SharedLoads)
-	_, _ = fmt.Fprintf(w, "    Bytes fetched:   %d\n", metrics.BytesFetched)
-	_, _ = fmt.Fprintf(w, "    Cached bodies:   %d (%d bytes)\n", metrics.CachedBodies, metrics.CachedBodyBytes)
-	_, _ = fmt.Fprintf(w, "    Cached entries:  %d\n", metrics.CachedEntries)
+func printArticles(w io.Writer, articles *counted) {
+	_, _ = fmt.Fprintf(w, "\nArticle traffic\n")
+	_, _ = fmt.Fprintf(w, "    BODY requests: %d\n", articles.fetches.Load())
+	_, _ = fmt.Fprintf(w, "    STAT requests: %d\n", articles.stats.Load())
+	_, _ = fmt.Fprintf(w, "    Bytes fetched: %d\n", articles.bytes.Load())
 }
 
 func printManifestSummary(w io.Writer, filename string, decoded *manifest.Manifest, elapsed time.Duration) {

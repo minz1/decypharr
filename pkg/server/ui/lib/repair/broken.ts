@@ -1,6 +1,6 @@
 import { byId, cloneTemplate, field } from "#ui/lib/common/dom";
 import { cloneRows, fillFields } from "#ui/lib/repair/dom";
-import { brokenFileIds, formatFileSize, formatTimestamp, pageButtons, pageCount } from "#ui/lib/repair/format";
+import { deliveryText, formatFileSize, formatTimestamp, pageButtons, pageCount } from "#ui/lib/repair/format";
 import type { BrokenFile, BrokenView, EntryHealth } from "#ui/lib/repair/types";
 
 const BROKEN_PAGE_SIZE = 25;
@@ -14,35 +14,15 @@ const brokenView = (doc: Document): BrokenView => ({
   controls: byId("brokenPaginationControls", HTMLElement, doc),
 });
 
-const arrCell = (cell: HTMLElement, file: BrokenFile): void => {
-  if (file.arrName === "") {
-    const dash = document.createElement("span");
-    dash.classList.add("opacity-50");
-    dash.textContent = "—";
-    cell.replaceChildren(dash);
-    return;
-  }
-  cell.textContent = file.arrKind === "" ? file.arrName : `${file.arrName} (${file.arrKind})`;
-};
-
-const idsCell = (cell: HTMLElement, file: BrokenFile): void => {
-  const ids = brokenFileIds(file);
-  if (ids === "") {
-    return;
-  }
-  const span = document.createElement("span");
-  span.classList.add("font-mono", "text-[10px]", "opacity-70");
-  span.textContent = ids;
-  cell.replaceChildren(span);
-};
-
 const fileRow = (file: BrokenFile): DocumentFragment => {
   const row = cloneRows("repair-broken-file-row");
-  field(row, "name").textContent = file.fileName;
-  field(row, "reason").textContent = file.reason === "" ? "-" : file.reason;
-  field(row, "size").textContent = formatFileSize(file.size);
-  arrCell(field(row, "arr"), file);
-  idsCell(field(row, "ids"), file);
+  fillFields(row, {
+    name: file.fileName,
+    reason: file.reason === "" ? "-" : file.reason,
+    size: formatFileSize(file.size),
+    arr: file.arr === "" ? "-" : file.arr,
+    delivery: deliveryText(file.delivery, file.lastError),
+  });
   return row;
 };
 
@@ -58,24 +38,20 @@ const brokenFiles = (files: readonly BrokenFile[]): Node => {
   return table;
 };
 
-const nameButton = (button: HTMLElement, label: string, name: string): void => {
-  button.dataset["name"] = name;
-  button.setAttribute("aria-label", `${label} ${name}`);
-};
-
 const brokenRow = (entry: EntryHealth): DocumentFragment => {
   const row = cloneRows("repair-broken-row");
   fillFields(row, {
     name: entry.entryName,
     protocol: entry.protocol === "" ? "unknown" : entry.protocol,
+    provider: entry.provider === "" ? "-" : entry.provider,
     files: String(entry.fileCount),
     broken: String(entry.brokenCount),
     reason: entry.failureReason === "" ? "-" : entry.failureReason,
-    checked: formatTimestamp(entry.lastCheckedAt, "-"),
-    repaired: formatTimestamp(entry.lastRepairAt, "-"),
+    updated: formatTimestamp(entry.updatedAt, "-"),
   });
-  nameButton(field(row, "recheck"), "Recheck", entry.entryName);
-  nameButton(field(row, "fix"), "Fix", entry.entryName);
+  const check = field(row, "check");
+  Object.assign(check.dataset, { id: entry.itemId, name: entry.entryName });
+  check.setAttribute("aria-label", `Check ${entry.entryName} again`);
   field(row, "detail-body").replaceChildren(brokenFiles(entry.brokenFiles));
   return row;
 };

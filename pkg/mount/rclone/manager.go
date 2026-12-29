@@ -2,6 +2,7 @@ package rclone
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -24,7 +25,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/mount"
 	"github.com/sirrobot01/decypharr/pkg/mount/unmount"
 )
 
@@ -67,7 +68,6 @@ type Manager struct {
 	view atomic.Pointer[mountView]
 	// mountRefused counts moves the mount's table refused, and moves dropped after losing the swap twice.
 	mountRefused atomic.Uint64
-	manager      *manager.Manager
 	webdavURL    string
 	rcdLog       *lumberjack.Logger
 
@@ -116,13 +116,13 @@ type RCResponse struct {
 // NewManager creates a new rclone RC manager. When WebDAV is disabled rclone
 // has nothing to mount, so it returns a no-op manager — never a nil *Manager,
 // which would become a non-nil interface that panics on first use.
-func NewManager(mgr *manager.Manager, mainCfg *config.Config, _logger zerolog.Logger) manager.MountManager {
+func NewManager(tlsConfig *tls.Config, mainCfg *config.Config, _logger zerolog.Logger) mount.Manager {
 	cfg := mainCfg.Mount
 	configDir := filepath.Join(mainCfg.Dir(), "rclone")
 
 	if mainCfg.DisableWebDav {
 		_logger.Info().Msg("WebDAV support is disabled by configuration, can't use rclone with WebDAV features")
-		return manager.NewStubMountManager()
+		return mount.None()
 	}
 
 	// Ensure config directory exists
@@ -139,7 +139,7 @@ func NewManager(mgr *manager.Manager, mainCfg *config.Config, _logger zerolog.Lo
 	webdavURL, err := utils.JoinURL(baseURL, mainCfg.URLBase, "webdav")
 	if err != nil {
 		_logger.Error().Err(err).Msg("Invalid WebDAV URL, rclone mount disabled")
-		return manager.NewStubMountManager()
+		return mount.None()
 	}
 
 	if !strings.HasSuffix(webdavURL, "/") {
@@ -155,9 +155,8 @@ func NewManager(mgr *manager.Manager, mainCfg *config.Config, _logger zerolog.Lo
 		mountDirMode: mainCfg.SharedDirModeValue(),
 		unmounter:    unmount.New(_logger),
 		logger:       _logger,
-		client:       rclone.NewClient(rcServer, "", "", mgr.TLSConfig(), _logger),
+		client:       rclone.NewClient(rcServer, "", "", tlsConfig, _logger),
 		webdavURL:    webdavURL,
-		manager:      mgr,
 		// Lumberjack rotates rclone.log; rclone's own --log-file does not.
 		rcdLog: &lumberjack.Logger{
 			Filename:   filepath.Join(logsDir, "rclone.log"),
@@ -347,7 +346,7 @@ func (m *Manager) Type() string {
 	return "rclone"
 }
 
-var _ manager.RefusalReporter = (*Manager)(nil)
+var _ mount.RefusalReporter = (*Manager)(nil)
 
 // Refusals reports how many illegal moves each of the manager's state machines refused.
 func (m *Manager) Refusals() map[string]uint64 {

@@ -41,13 +41,13 @@ func contextGuard(t tree) []string {
 	}))
 }
 
-// providerDeleteGuard keeps provider torrent deletion in one place: the holder decides when a torrent is deleted,
-// and pkg/debrid implements the call. A DeleteTorrent call or method value of common.Client's two-argument shape
-// anywhere else skips the holder's recount.
+// providerDeleteGuard keeps provider torrent deletion in one place: the core outbox decides when a torrent is
+// deleted, and pkg/debrid implements the call for its own clean-up. A DeleteTorrent call or method value of common.Client's two-argument shape
+// anywhere else skips the outbox.
 func providerDeleteGuard(t tree) []string {
 	var found []string
 	for _, s := range governed(t) {
-		if under(s.name, "pkg/debrid/", coreDir) || s.name == "pkg/manager/holder_actor.go" {
+		if under(s.name, "pkg/debrid/", coreDir) {
 			continue
 		}
 		found = append(found, deleteSelectors(s)...)
@@ -57,20 +57,20 @@ func providerDeleteGuard(t tree) []string {
 
 func deleteSelectors(s source) []string {
 	var found []string
-	managerCalls := make(map[*ast.SelectorExpr]bool)
+	otherCalls := make(map[*ast.SelectorExpr]bool)
 	ast.Inspect(s.file, func(node ast.Node) bool {
 		if call, ok := node.(*ast.CallExpr); ok && len(call.Args) != 2 {
 			if sel, isSel := call.Fun.(*ast.SelectorExpr); isSel {
-				managerCalls[sel] = true
+				otherCalls[sel] = true
 			}
 		}
 		return true
 	})
 	ast.Inspect(s.file, func(node ast.Node) bool {
 		sel, ok := node.(*ast.SelectorExpr)
-		if ok && sel.Sel.Name == "DeleteTorrent" && !managerCalls[sel] {
+		if ok && sel.Sel.Name == "DeleteTorrent" && !otherCalls[sel] {
 			found = append(found, s.at(sel)+
-				": DeleteTorrent on a provider client; release the torrent through the holder")
+				": DeleteTorrent on a provider client; owe a provider_delete through the core outbox")
 		}
 		return true
 	})

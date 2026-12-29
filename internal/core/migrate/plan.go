@@ -38,6 +38,7 @@ type draft struct {
 	folder   string
 	skip     string
 	unproven bool
+	unserved error
 	warnings []string
 	blockers []string
 }
@@ -71,6 +72,7 @@ type planner struct {
 	report    Report
 	queue     map[string][]*legacyEntry
 	manifests manifests
+	served    manifests
 }
 
 func plan(ctx context.Context, opts Options) ([]Item, Report, error) {
@@ -80,6 +82,7 @@ func plan(ctx context.Context, opts Options) ([]Item, Report, error) {
 	}
 	p := &planner{
 		opts: opts, queue: map[string][]*legacyEntry{}, manifests: manifests{dir: manifestDir(opts)},
+		served: manifests{dir: cmp.Or(opts.ServedNZBMetaDir, manifestDir(opts))},
 	}
 	for _, grabbed := range source.queue {
 		if grabbed.fault == nil {
@@ -89,7 +92,7 @@ func plan(ctx context.Context, opts Options) ([]Item, Report, error) {
 	}
 	items, err := p.library(source.library)
 	p.queueOnly(source)
-	return items, p.report, errors.Join(err, p.manifests.close(), ctx.Err())
+	return items, p.report, errors.Join(err, p.manifests.close(), p.served.close(), ctx.Err())
 }
 
 func (p *planner) library(records []record) ([]Item, error) {
@@ -103,6 +106,7 @@ func (p *planner) library(records []record) ([]Item, error) {
 		return nil, err
 	}
 	p.assignAccounts(accepted)
+	p.reportUnserved(accepted)
 	items := make([]Item, 0, len(accepted))
 	for _, d := range accepted {
 		items = append(items, d.item)
@@ -238,9 +242,7 @@ func (p *planner) fill(d *draft) error {
 			d.skip = SkipNoManifest
 			return nil
 		}
-		if err := p.manifests.check(params.NZBMetaID, params.Files); err != nil {
-			d.blockf("NZB manifest of %q: %v", d.found.entry.name, err)
-		}
+		p.checkManifest(d)
 	} else {
 		reason, err := d.placements()
 		if err != nil || reason != "" {
@@ -250,6 +252,17 @@ func (p *planner) fill(d *draft) error {
 	}
 	d.mount(config.WebDavFolderNaming(p.opts.FolderNaming))
 	return nil
+}
+
+func (p *planner) checkManifest(d *draft) {
+	params := &d.item.Params
+	if err := p.manifests.check(params.NZBMetaID, params.Files); err != nil {
+		d.blockf("NZB manifest of %q: %v", d.found.entry.name, err)
+		return
+	}
+	if p.served.dir != p.manifests.dir {
+		d.unserved = p.served.check(params.NZBMetaID, params.Files)
+	}
 }
 
 func (d *draft) protocol() (grab.Protocol, bool) {
@@ -399,17 +412,27 @@ func (p *planner) claimMountPaths(drafts []*draft) error {
 			path = filepath.Join(p.opts.MountRoot, allFolder, d.folder)
 		}
 		d.item.Params.MountPath = path
-		other, taken := held[path]
-		switch {
-		case !taken:
-			held[path] = d
-		case d.found.entry.mountPath != "" || other.found.entry.mountPath != "":
-			p.report.blockf(d.id, "mount path %q is also the mount path of item %s", path, other.id)
-		default:
-			p.report.warnf(d.id, "shares the mount folder %q with item %s", path, other.id)
+		folder := store.MountFolder(path, d.id)
+		if other, taken := held[folder]; taken {
+			p.report.blockf(d.id, "it would be mounted as %q (%s), which is also the folder of item %s (%s)",
+				folder, path, other.id, other.item.Params.MountPath)
+			continue
 		}
+		held[folder] = d
 	}
 	return nil
+}
+
+func (p *planner) reportUnserved(drafts []*draft) {
+	for _, d := range drafts {
+		switch {
+		case d.unserved == nil:
+		case p.opts.Verify:
+			p.report.blockf(d.id, "the server would not find its NZB manifest in %s: %v", p.served.dir, d.unserved)
+		default:
+			p.report.warnf(d.id, "copy its NZB manifest to %s before the server starts: %v", p.served.dir, d.unserved)
+		}
+	}
 }
 
 func (p *planner) assignAccounts(drafts []*draft) {

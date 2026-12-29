@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 const pctHex = "0123456789ABCDEF"
@@ -129,7 +129,7 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
-func convertToXML(cleanPath string, currentInfo *manager.FileInfo, children []manager.FileInfo) []byte {
+func convertToXML(cleanPath string, currentInfo *library.FileInfo, children []library.FileInfo) []byte {
 	entries := make([]entryItem, 0, len(children)+1)
 	// AddOrUpdate the current file itself
 	if currentInfo != nil {

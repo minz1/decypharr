@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/fsutil"
 )
 
 type LibraryFile struct {
@@ -64,6 +66,14 @@ type LibraryItemSnapshot struct {
 	Placements []LibraryPlacementSnapshot
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+}
+
+func MountFolder(mountPath, itemID string) string {
+	folder := filepath.Base(mountPath)
+	if _, err := fsutil.JoinName("/", folder); err != nil {
+		return itemID
+	}
+	return folder
 }
 
 const (
@@ -291,20 +301,6 @@ func activateLibrary(
 	return err
 }
 
-func (s *Store) DeleteLibraryItem(ctx context.Context, itemID string, owed ...OutboxIntent) (bool, error) {
-	return writing(ctx, s, "delete library item "+itemID, func(tx *sql.Tx) (bool, error) {
-		_, found, err := findItem(ctx, tx, itemID)
-		if err != nil || !found {
-			return false, err
-		}
-		if err = insertItemIntents(ctx, tx, itemID, owed); err != nil {
-			return false, err
-		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM library_items WHERE id = :id", sql.Named("id", itemID))
-		return err == nil, err
-	})
-}
-
 func insertItemIntents(ctx context.Context, tx *sql.Tx, itemID string, owed []OutboxIntent) error {
 	for _, intent := range owed {
 		if intent.Intent.ItemID != itemID {
@@ -434,4 +430,34 @@ func upsertLibraryPlacement(ctx context.Context, tx *sql.Tx, itemID string, plac
 		sql.Named("account", placement.Key.AccountID), sql.Named("torrent", placement.Key.ProviderTorrentID),
 		sql.Named("files", files), sql.Named("downloaded_at", nanos(placement.DownloadedAt)))
 	return err
+}
+
+type DeleteLibraryFileParams struct {
+	ItemID            string
+	FileID            string
+	ExpectedUpdatedAt time.Time
+	UpdatedAt         time.Time
+}
+
+func (s *Store) DeleteLibraryFile(ctx context.Context, params DeleteLibraryFileParams) (LibraryItemSnapshot, error) {
+	return s.edit(ctx, "delete a file of", params.ItemID, params.ExpectedUpdatedAt, params.UpdatedAt,
+		func(tx *sql.Tx, item LibraryItemSnapshot, now time.Time) error {
+			held := slices.ContainsFunc(item.Files, func(file LibraryFileSnapshot) bool {
+				return file.ID == params.FileID && !file.Deleted
+			})
+			if !held {
+				return &NotFoundError{entityFile, params.FileID}
+			}
+			if err := notInUse(ctx, tx, item.ID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE library_files SET deleted = 1 WHERE item_id = :item AND file_id = :file",
+				sql.Named("item", item.ID), sql.Named("file", params.FileID)); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE library_items SET updated_at_ns = :now WHERE id = :id",
+				sql.Named("now", nanos(now)), sql.Named("id", item.ID))
+			return err
+		})
 }

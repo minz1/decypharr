@@ -17,8 +17,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/arr"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
 func TestMergeConfigUpdatePreservesOmittedFields(t *testing.T) {
@@ -100,17 +99,17 @@ func TestMergeConfigUpdateAllowsExplicitClear(t *testing.T) {
 
 func TestConfigHandlersUseSnapshots(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
+	svc, store := testService(t, func(cfg *config.Config) {
+		cfg.Profiles = []profile.Profile{arrProfile("sonarr", "http://example.test", "s-key")}
+	})
 	before := store.Get()
-	mgr.Arr().
-		AddOrUpdate(arr.Arr{Name: "manual", Host: "http://example.test", Token: "token", Source: arr.SourceManual})
-	server := &Server{manager: mgr, config: store}
+	server := &Server{service: svc, config: store}
 	response := httptest.NewRecorder()
 	server.handleGetConfig(response, httptest.NewRequest(http.MethodGet, "/api/config", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET status=%d", response.Code)
 	}
-	if len(before.Arrs) != 0 {
+	if before.Profiles[0].Arr.APIKey != "s-key" {
 		t.Fatal("GET changed the current snapshot")
 	}
 	response = httptest.NewRecorder()
@@ -142,29 +141,30 @@ func TestConfigHandlersUseSnapshots(t *testing.T) {
 	}
 }
 
-func TestUpdateConfigRemovingArrAppliesWithoutRestart(t *testing.T) {
+func TestUpdateConfigChangingProfilesNeedsARestart(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
-	server := &Server{manager: mgr, config: store}
-	postConfig(t, server, []byte(`{"arrs":[{"name":"sonarr","host":"http://sonarr.test","token":"token"}]}`))
-	if _, ok := mgr.Arr().Get("sonarr"); !ok {
-		t.Fatal("saved Arr was not registered")
+	svc, store := testService(t, nil)
+	restarts := 0
+	server := &Server{service: svc, config: store, restartFunc: func() { restarts++ }}
+	body := `{"profiles":[{"name":"tv","category":"tv","download_action":"symlink",` +
+		`"arr":{"type":"sonarr","host":"http://sonarr.test","api_key":"key"}}]}`
+	response := httptest.NewRecorder()
+	server.handleUpdateConfig(response, httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(body)))
+	if response.Code != http.StatusAccepted || restarts != 1 {
+		t.Fatalf("status = %d (%s), restarts = %d", response.Code, response.Body.String(), restarts)
 	}
-	if postConfig(t, server, []byte(`{"arrs":[]}`)) {
-		t.Fatal("removing an Arr restarted services")
-	}
-	if got, ok := mgr.Arr().Get("sonarr"); ok {
-		t.Fatalf("removed Arr still registered without a restart: %#v", got)
+	if got := store.Get().Profiles; len(got) != 1 || got[0].Name != "tv" || got[0].Arr.APIKey != "key" {
+		t.Fatalf("profiles = %+v", got)
 	}
 }
 
 func TestUpdateConfigKeepsAuthAndSessionSecret(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, store := testService(t, func(cfg *config.Config) {
 		cfg.Auth = &config.Auth{Username: "owner", Password: "hash", APIToken: "token"}
 	})
 	before := store.Get()
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	response := httptest.NewRecorder()
 	server.handleUpdateConfig(response, httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(`{
 		"app_url": "https://new.example.test",
@@ -239,15 +239,17 @@ func TestMergeConfigUpdateMatchesListItemsByName(t *testing.T) {
 func TestUpdateConfigRejectsUnloadableSettings(t *testing.T) {
 	t.Parallel()
 	for name, body := range map[string]string{
-		"bad shared mode":       `{"shared_dir_mode":"775x"}`,
-		"missing tls ca file":   `{"tls_ca_file":"/nonexistent/ca.pem"}`,
-		"bad dfs size":          `{"mount":{"dfs":{"chunk_size":"lots"}}}`,
-		"bad debrid proxy":      `{"debrids":[{"name":"rd","provider":"realdebrid","api_key":"k","proxy":"http://[::1"}]}`,
-		"bad hearsay blocklist": `{"hearsay":{"blocklist":["10.0.0.1"]}}`,
+		"bad shared mode":     `{"shared_dir_mode":"775x"}`,
+		"missing tls ca file": `{"tls_ca_file":"/nonexistent/ca.pem"}`,
+		"bad dfs size":        `{"mount":{"dfs":{"chunk_size":"lots"}}}`,
+		"bad debrid proxy":    `{"debrids":[{"name":"rd","provider":"realdebrid","api_key":"k","proxy":"http://[::1"}]}`,
+		"duplicate category":  `{"profiles":[{"name":"a","category":"tv"},{"name":"b","category":"tv"}]}`,
+		"arr without a key":   `{"profiles":[{"name":"a","arr":{"type":"sonarr","host":"http://sonarr"}}]}`,
+		"bad repair interval": `{"repair":{"enabled":true,"interval":"1s"}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			mgr, store := managertest.New(t, nil)
+			svc, store := testService(t, nil)
 			if err := store.Get().Save(); err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +257,7 @@ func TestUpdateConfigRejectsUnloadableSettings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+			server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 			response := httptest.NewRecorder()
 			server.handleUpdateConfig(
 				response,
@@ -280,7 +282,7 @@ func TestUpdateConfigRejectsUnloadableSettings(t *testing.T) {
 
 func TestUpdateConfigPruneWithStrmNamesStrm(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
+	svc, store := testService(t, nil)
 	if err := store.Get().Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +290,7 @@ func TestUpdateConfigPruneWithStrmNamesStrm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	response := httptest.NewRecorder()
 	body := `{"strm":{"enabled":true},"prune":{"enabled":true,"roots":["/data"]}}`
 	server.handleUpdateConfig(response, httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(body)))
@@ -306,13 +308,13 @@ func TestUpdateConfigPruneWithStrmNamesStrm(t *testing.T) {
 
 func TestUpdateConfigUntouchedPruneKeepsReport(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
+	svc, store := testService(t, nil)
 	if err := store.Get().Save(); err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
-	body := []byte(`{"prune":{"enabled":false,"mode":"report","schedule":"1h","grace":"168h",` +
-		`"max_per_run":100,"roots":[]}}`)
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
+	body := []byte(`{"prune":{"enabled":false,"mode":"report","interval":"1h","grace":"168h",` +
+		`"roots":[]}}`)
 	if postConfig(t, server, body) {
 		t.Fatal("an untouched prune section restarted services")
 	}
@@ -324,8 +326,8 @@ func TestUpdateConfigUntouchedPruneKeepsReport(t *testing.T) {
 func TestMergeConfigUpdatePreservesPrune(t *testing.T) {
 	t.Parallel()
 	current := config.Config{Prune: config.Prune{
-		Enabled: true, Mode: config.PruneModeDelete, Schedule: "1h", Grace: "168h",
-		MaxPerRun: 50, Roots: []string{"/data/library"},
+		Enabled: true, Mode: config.PruneModeDelete, Interval: "1h", Grace: "168h",
+		Roots: []string{"/data/library"},
 	}}
 	merged, err := mergeConfigUpdate(&current, strings.NewReader(`{"log_level":"debug"}`))
 	if err != nil {
@@ -381,17 +383,27 @@ func phase1Payload(t *testing.T, caFile string) []byte {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"allow_samples":    true,
-		"categories":       []string{"tv", "movies"},
 		"retries":          5,
 		"shared_dir_mode":  "2775",
 		"shared_file_mode": "0664",
 		"tls_ca_file":      caFile,
 		"debrids": []any{map[string]any{
-			"name": "rd", "provider": "realdebrid", "api_key": "k", "limit": 500,
+			"name": "rd", "provider": "realdebrid", "api_key": "k", "rate_limit": "10/minute",
 		}},
-		"arrs": []any{map[string]any{
-			"name": "sonarr", "host": "http://sonarr:8989", "token": "t", "import_webhook": false,
-		}},
+		"profiles": []any{
+			map[string]any{
+				"name":              "sonarr",
+				"category":          "sonarr",
+				"download_action":   "strm",
+				"download_uncached": true,
+				"arr": map[string]any{
+					"type":           "sonarr",
+					"host":           "http://sonarr:8989",
+					"api_key":        "t",
+					"import_webhook": false,
+				},
+			},
+		},
 		"usenet": map[string]any{
 			"stream_backup_wait":  "2s",
 			"socket_read_buffer":  "8MB",
@@ -419,14 +431,14 @@ func phase1Payload(t *testing.T, caFile string) []byte {
 
 func phase1Checks(got *config.Config, caFile string) map[string][2]any {
 	return map[string][2]any{
-		"allow_samples":         {got.AllowSamples, true},
-		"categories":            {got.Categories, []string{"tv", "movies"}},
-		"retries":               {got.Retries, 5},
-		"shared_dir_mode":       {got.SharedDirMode, "2775"},
-		"shared_file_mode":      {got.SharedFileMode, "0664"},
-		"tls_ca_file":           {got.TLSCAFile, caFile},
-		"debrids[].limit":       {len(got.Debrids) == 1 && got.Debrids[0].Limit == 500, true},
-		"arrs[].import_webhook": {len(got.Arrs) == 1 && !got.Arrs[0].ImportWebhook, true},
+		"allow_samples":        {got.AllowSamples, true},
+		"retries":              {got.Retries, 5},
+		"shared_dir_mode":      {got.SharedDirMode, "2775"},
+		"shared_file_mode":     {got.SharedFileMode, "0664"},
+		"tls_ca_file":          {got.TLSCAFile, caFile},
+		"debrids[].rate_limit": {len(got.Debrids) == 1 && got.Debrids[0].RateLimit == "10/minute", true},
+		"profiles[]": {len(got.Profiles) == 1 && got.Profiles[0].DownloadAction == profile.ActionSTRM &&
+			got.Profiles[0].DownloadUncached && !got.Profiles[0].Arr.ImportWebhook, true},
 		"usenet.providers[].tls_server_name": {
 			len(got.Usenet.Providers) == 1 && got.Usenet.Providers[0].TLSServerName == "news.reseller.example", true,
 		},
@@ -444,15 +456,17 @@ func phase1Checks(got *config.Config, caFile string) map[string][2]any {
 func TestUpdateConfigSettingsPagePhase1Fields(t *testing.T) {
 	t.Parallel()
 	caFile := writeTestCA(t)
-	mgr, store := managertest.New(t, func(c *config.Config) {
+	svc, store := testService(t, func(c *config.Config) {
 		c.Debrids = []config.Debrid{{Name: "rd", Provider: "realdebrid", APIKey: "k"}}
-		c.Arrs = []config.Arr{{Name: "sonarr", Host: "http://sonarr:8989", Token: "t", ImportWebhook: true}}
+		sonarr := arrProfile("sonarr", "http://sonarr:8989", "t")
+		sonarr.Arr.ImportWebhook = true
+		c.Profiles = []profile.Profile{sonarr}
 		c.Usenet.Providers = []config.UsenetProvider{{Host: "news.example", Port: 563, Username: "u", Password: "p"}}
 	})
 	if err := store.Get().Save(); err != nil {
 		t.Fatal(err)
 	}
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	saveWithoutEdits(t, server, store, "fresh config")
 
 	postConfig(t, server, phase1Payload(t, caFile))
@@ -485,61 +499,60 @@ func saveWithoutEdits(t *testing.T, server *Server, store *config.Store, step st
 	}
 }
 
-func TestConfigResponseCarriesArrsAndAuth(t *testing.T) {
+func TestConfigResponseCarriesProfilesAndAuth(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
 		LogLevel: "debug",
 		UseAuth:  true,
 		Auth:     &config.Auth{Username: "admin", APIToken: "token", TokenOnly: true},
-		Arrs:     []config.Arr{{Name: "stale"}},
+		Profiles: []profile.Profile{arrProfile("sonarr", "http://sonarr:8989", "key")},
 	}
-	body, err := json.Marshal(configResponse(cfg, []config.Arr{{Name: "sonarr", Host: "http://sonarr:8989"}}))
+	body, err := json.Marshal(configResponse(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got struct {
-		LogLevel      string       `json:"log_level"`
-		Arrs          []config.Arr `json:"arrs"`
-		APIToken      string       `json:"api_token"`
-		AuthUsername  string       `json:"auth_username"`
-		AuthTokenOnly bool         `json:"auth_token_only"`
+		LogLevel      string            `json:"log_level"`
+		Profiles      []profile.Profile `json:"profiles"`
+		APIToken      string            `json:"api_token"`
+		AuthUsername  string            `json:"auth_username"`
+		AuthTokenOnly bool              `json:"auth_token_only"`
 	}
 	if unmarshalErr := json.Unmarshal(body, &got); unmarshalErr != nil {
 		t.Fatal(unmarshalErr)
 	}
-	if got.LogLevel != "debug" || len(got.Arrs) != 1 || got.Arrs[0].Name != "sonarr" ||
+	if got.LogLevel != "debug" || len(got.Profiles) != 1 || got.Profiles[0].Arr.APIKey != redactedSecret ||
 		got.APIToken != redactedSecret || got.AuthUsername != "admin" || !got.AuthTokenOnly {
 		t.Fatalf("configResponse = %s", body)
 	}
-	if cfg.Arrs[0].Name != "stale" {
+	if cfg.Profiles[0].Arr.APIKey != "key" {
 		t.Fatal("configResponse changed the caller's config")
 	}
 }
 
 func TestMergeConfigUpdateClearsWhatTheSettingsPageEmpties(t *testing.T) {
 	t.Parallel()
-	inherit := true
 	current := config.Config{
-		Debrids: []config.Debrid{{Name: "torbox", APIKey: "tb-key", DownloadAPIKeys: []string{"a", "b"}}},
-		Arrs:    []config.Arr{{Name: "sonarr", Host: "http://sonarr", DownloadUncached: &inherit}},
+		Debrids:  []config.Debrid{{Name: "torbox", APIKey: "tb-key", DownloadAPIKeys: []string{"a", "b"}}},
+		Profiles: []profile.Profile{arrProfile("sonarr", "http://sonarr", "key")},
 	}
 	body := `{"debrids":[{"name":"torbox","download_api_keys":[]}],` +
-		`"arrs":[{"name":"sonarr","host":"http://sonarr","download_uncached":null}]}`
+		`"profiles":[{"name":"sonarr","arr":null}]}`
 	merged, err := mergeConfigUpdate(&current, strings.NewReader(body))
 	if err != nil {
 		t.Fatalf("merge config update: %v", err)
 	}
-	if len(merged.Debrids[0].DownloadAPIKeys) != 0 || merged.Arrs[0].DownloadUncached != nil {
-		t.Fatalf("download_api_keys = %v, download_uncached = %v; want both cleared",
-			merged.Debrids[0].DownloadAPIKeys, merged.Arrs[0].DownloadUncached)
+	if len(merged.Debrids[0].DownloadAPIKeys) != 0 || merged.Profiles[0].Arr != nil {
+		t.Fatalf("download_api_keys = %v, arr = %v; want both cleared",
+			merged.Debrids[0].DownloadAPIKeys, merged.Profiles[0].Arr)
 	}
 }
 
 // A new STRM secret sent through the settings save lands in secrets.json, never config.json.
 func TestUpdateConfigRotatesStrmSecretIntoSecretsFile(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	svc, store := testService(t, nil)
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	response := httptest.NewRecorder()
 	server.handleUpdateConfig(response, httptest.NewRequest(http.MethodPost, "/api/config",
 		strings.NewReader(`{"strm":{"secret":"rotated-strm-key"}}`)))
@@ -567,21 +580,21 @@ func TestUpdateConfigRotatesStrmSecretIntoSecretsFile(t *testing.T) {
 func TestUpdateConfigKeepsEnvOverridesOutOfConfigFile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	file := `{"arrs":[{"name":"sonarr","host":"http://sonarr:8989","token":"file-arr-token"}],` +
+	file := `{"profiles":[{"name":"sonarr","arr":{"type":"sonarr","host":"http://sonarr:8989","api_key":"file-arr-token"}}],` +
 		`"debrids":[{"name":"realdebrid","provider":"realdebrid"}]}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(dir, config.MapEnv(map[string]string{
-		"DECYPHARR_ARRS__0__TOKEN":      "env-arr-token",
-		"DECYPHARR_DEBRIDS__0__API_KEY": "env-debrid-key",
+		"DECYPHARR_PROFILES__SONARR__API_KEY": "env-arr-token",
+		"DECYPHARR_DEBRIDS__0__API_KEY":       "env-debrid-key",
 	}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	store := config.NewStore(cfg)
 	body := `{"log_level":"debug",` +
-		`"arrs":[{"name":"sonarr","host":"http://sonarr:8989","token":"env-arr-token"}],` +
+		`"profiles":[{"name":"sonarr","arr":{"type":"sonarr","host":"http://sonarr:8989","api_key":"env-arr-token"}}],` +
 		`"debrids":[{"name":"realdebrid","provider":"realdebrid","api_key":"env-debrid-key"}]}`
 	updated, err := store.Update(func(current *config.Config) error {
 		next, prepareErr := prepareConfigUpdate(current, []byte(body))
@@ -591,8 +604,8 @@ func TestUpdateConfigKeepsEnvOverridesOutOfConfigFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if updated.Arrs[0].Token != "env-arr-token" || updated.Debrids[0].APIKey != "env-debrid-key" {
-		t.Fatalf("running config lost the env values: %+v %+v", updated.Arrs, updated.Debrids)
+	if updated.Profiles[0].Arr.APIKey != "env-arr-token" || updated.Debrids[0].APIKey != "env-debrid-key" {
+		t.Fatalf("running config lost the env values: %+v %+v", updated.Profiles, updated.Debrids)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
 	if err != nil {
@@ -605,42 +618,8 @@ func TestUpdateConfigKeepsEnvOverridesOutOfConfigFile(t *testing.T) {
 	if saved.LogLevel != "debug" {
 		t.Fatalf("log_level = %q, want the edit saved", saved.LogLevel)
 	}
-	if saved.Arrs[0].Token != "file-arr-token" || saved.Debrids[0].APIKey != "" {
-		t.Fatalf("config.json arrs=%+v debrids=%+v, want the file's own values", saved.Arrs, saved.Debrids)
-	}
-}
-
-// Removing the env-overridden arr shifts the list; the arr that moves up keeps its own token.
-func TestUpdateConfigEnvOverrideFollowsItsArr(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	file := `{"arrs":[{"name":"sonarr","host":"http://sonarr:8989","token":"file-sonarr-token"},` +
-		`{"name":"radarr","host":"http://radarr:7878","token":"file-radarr-token"}]}`
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(file), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load(dir, config.MapEnv(map[string]string{"DECYPHARR_ARRS__0__TOKEN": "env-sonarr-token"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := `{"arrs":[{"name":"radarr","host":"http://radarr:7878","token":"file-radarr-token"}]}`
-	if _, err = config.NewStore(cfg).Update(func(current *config.Config) error {
-		next, prepareErr := prepareConfigUpdate(current, []byte(body))
-		*current = next
-		return prepareErr
-	}); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved config.Config
-	if unmarshalErr := json.Unmarshal(data, &saved); unmarshalErr != nil {
-		t.Fatal(unmarshalErr)
-	}
-	if len(saved.Arrs) != 1 || saved.Arrs[0].Name != "radarr" || saved.Arrs[0].Token != "file-radarr-token" {
-		t.Fatalf("config.json arrs = %+v, want radarr with its own token", saved.Arrs)
+	if saved.Profiles[0].Arr.APIKey != "file-arr-token" || saved.Debrids[0].APIKey != "" {
+		t.Fatalf("config.json profiles=%+v debrids=%+v, want the file's own values", saved.Profiles, saved.Debrids)
 	}
 }
 
@@ -648,8 +627,8 @@ func TestUpdateConfigEnvOverrideFollowsItsArr(t *testing.T) {
 func TestUpdateConfigKeepsEnvOverridesOutAfterListChanges(t *testing.T) {
 	t.Parallel()
 	const (
-		sonarr = `{"name":"sonarr","host":"http://sonarr:8989","token":"file-s"}`
-		radarr = `{"name":"radarr","host":"http://radarr:7878","token":"file-r"}`
+		sonarr = `{"name":"sonarr","arr":{"type":"sonarr","host":"http://sonarr:8989","api_key":"file-s"}}`
+		radarr = `{"name":"radarr","arr":{"type":"radarr","host":"http://radarr:7878","api_key":"file-r"}}`
 	)
 	tests := []struct {
 		name, file, body string
@@ -657,35 +636,39 @@ func TestUpdateConfigKeepsEnvOverridesOutAfterListChanges(t *testing.T) {
 		absent, present  []string
 	}{
 		{
-			name: "deleted arr before an env token", file: `{"arrs":[` + sonarr + `,` + radarr + `]}`,
-			env:    map[string]string{"DECYPHARR_ARRS__1__TOKEN": "ENV-R"},
-			body:   `{"arrs":[{"name":"radarr","host":"http://radarr:7878","token":"ENV-R"}]}`,
-			absent: []string{"ENV-R", "file-s"}, present: []string{`"file-r"`},
+			name:    "deleted arr before an env token",
+			file:    `{"profiles":[` + sonarr + `,` + radarr + `]}`,
+			env:     map[string]string{"DECYPHARR_PROFILES__RADARR__API_KEY": "ENV-R"},
+			body:    `{"profiles":[{"name":"radarr","arr":{"type":"radarr","host":"http://radarr:7878","api_key":"ENV-R"}}]}`,
+			absent:  []string{"ENV-R", "file-s"},
+			present: []string{`"file-r"`},
 		},
 		{
-			name: "unrelated save drops a token-less arr",
-			file: `{"arrs":[{"name":"sonarr","host":"http://sonarr:8989"},` + radarr + `]}`,
-			env:  map[string]string{"DECYPHARR_ARRS__1__TOKEN": "ENV-R"}, body: `{"log_level":"debug"}`,
-			absent: []string{"ENV-R"}, present: []string{`"file-r"`},
+			name: "reordered arrs",
+			file: `{"profiles":[` + sonarr + `,` + radarr + `]}`,
+			env: map[string]string{
+				"DECYPHARR_PROFILES__SONARR__API_KEY": "ENV-S",
+				"DECYPHARR_PROFILES__RADARR__API_KEY": "ENV-R",
+			},
+			body: `{"profiles":[{"name":"radarr","arr":{"type":"radarr","host":"http://radarr:7878","api_key":"ENV-R"}},` +
+				`{"name":"sonarr","arr":{"type":"sonarr","host":"http://sonarr:8989","api_key":"ENV-S"}}]}`,
+			absent:  []string{"ENV-R", "ENV-S"},
+			present: []string{`"file-r"`, `"file-s"`},
 		},
 		{
-			name: "reordered arrs", file: `{"arrs":[` + sonarr + `,` + radarr + `]}`,
-			env: map[string]string{"DECYPHARR_ARRS__0__TOKEN": "ENV-S", "DECYPHARR_ARRS__1__TOKEN": "ENV-R"},
-			body: `{"arrs":[{"name":"radarr","host":"http://radarr:7878","token":"ENV-R"},` +
-				`{"name":"sonarr","host":"http://sonarr:8989","token":"ENV-S"}]}`,
-			absent: []string{"ENV-R", "ENV-S"}, present: []string{`"file-r"`, `"file-s"`},
+			name: "arr inserted before an env token",
+			file: `{"profiles":[` + radarr + `]}`,
+			env:  map[string]string{"DECYPHARR_PROFILES__RADARR__API_KEY": "ENV-R"},
+			body: `{"profiles":[{"name":"lidarr","category":"lidarr","download_action":"symlink","arr":{"type":"lidarr","host":"http://lidarr:8686","api_key":"new-l"}},` +
+				`{"name":"radarr","arr":{"type":"radarr","host":"http://radarr:7878","api_key":"ENV-R"}}]}`,
+			absent:  []string{"ENV-R"},
+			present: []string{`"new-l"`, `"file-r"`},
 		},
 		{
-			name: "arr inserted before an env token", file: `{"arrs":[` + radarr + `]}`,
-			env: map[string]string{"DECYPHARR_ARRS__0__TOKEN": "ENV-R"},
-			body: `{"arrs":[{"name":"lidarr","host":"http://lidarr:8686","token":"new-l"},` +
-				`{"name":"radarr","host":"http://radarr:7878","token":"ENV-R"}]}`,
-			absent: []string{"ENV-R"}, present: []string{`"new-l"`, `"file-r"`},
-		},
-		{
-			name: "renamed arr", file: `{"arrs":[` + radarr + `]}`,
-			env:    map[string]string{"DECYPHARR_ARRS__0__TOKEN": "ENV-R"},
-			body:   `{"arrs":[{"name":"radarr4k","host":"http://radarr:7878","token":"ENV-R"}]}`,
+			name: "renamed arr", file: `{"profiles":[` + radarr + `]}`,
+			env: map[string]string{"DECYPHARR_PROFILES__RADARR__API_KEY": "ENV-R"},
+			body: `{"profiles":[{"name":"radarr4k","category":"radarr","download_action":"symlink",` +
+				`"arr":{"type":"radarr","host":"http://radarr:7878","api_key":"ENV-R"}}]}`,
 			absent: []string{"ENV-R"},
 		},
 		{
@@ -748,9 +731,10 @@ func TestUpdateConfigKeepsEnvOverridesOutAfterListChanges(t *testing.T) {
 			body: `{"debrids":[{"provider":"realdebrid","api_key":"ENV-RD"}]}`, absent: []string{"ENV-RD"},
 		},
 		{
-			name: "env-tokened arr renamed onto a deleted arr's name", file: `{"arrs":[` + sonarr + `,` + radarr + `]}`,
-			env:    map[string]string{"DECYPHARR_ARRS__0__TOKEN": "ENV-S"},
-			body:   `{"arrs":[{"name":"radarr","host":"http://sonarr:8989","token":"ENV-S"}]}`,
+			name:   "env-tokened arr renamed onto a deleted arr's name",
+			file:   `{"profiles":[` + sonarr + `,` + radarr + `]}`,
+			env:    map[string]string{"DECYPHARR_PROFILES__SONARR__API_KEY": "ENV-S"},
+			body:   `{"profiles":[{"name":"radarr","arr":{"type":"sonarr","host":"http://sonarr:8989","api_key":"ENV-S"}}]}`,
 			absent: []string{"ENV-S"},
 		},
 	}
@@ -826,10 +810,10 @@ func secretCases() []secretCase {
 			"http://rc:leak-debrid-rc-url@rc.test:5572", "http://rc:new@rc.test:5572", false},
 		{"debrid rc_pass", []any{"debrids", 0, "rc_pass"},
 			func(v *c) string { return v.Debrids[0].RcPass }, "leak-rc-pass", "new-rc-pass", false},
-		{"arr token", []any{"arrs", 0, "token"},
-			func(v *c) string { return v.Arrs[0].Token }, "leak-arr-token", "new-arr-token", true},
-		{"arr host credentials", []any{"arrs", 0, "host"},
-			func(v *c) string { return v.Arrs[0].Host },
+		{"arr token", []any{"profiles", 0, "arr", "api_key"},
+			func(v *c) string { return v.Profiles[0].Arr.APIKey }, "leak-arr-token", "new-arr-token", false},
+		{"arr host credentials", []any{"profiles", 0, "arr", "host"},
+			func(v *c) string { return v.Profiles[0].Arr.Host },
 			"http://basic:leak-arr-basic@sonarr.test:8989", "http://basic:new@sonarr.test:8989", false},
 		{"usenet password", []any{"usenet", "providers", 0, "password"},
 			func(v *c) string { return v.Usenet.Providers[0].Password }, "leak-nntp", "new-nntp", true},
@@ -869,7 +853,7 @@ func seedSecrets(cfg *config.Config) {
 		RcURL:           values["debrid rc_url"],
 		RcPass:          values["debrid rc_pass"],
 	}}
-	cfg.Arrs = []config.Arr{{Name: "sonarr", Host: values["arr host credentials"], Token: values["arr token"]}}
+	cfg.Profiles = []profile.Profile{arrProfile("sonarr", values["arr host credentials"], values["arr token"])}
 	cfg.Usenet.Providers = []config.UsenetProvider{
 		{Host: "news.test", Port: 563, Username: "u", Password: values["usenet password"]},
 	}
@@ -888,11 +872,11 @@ func seedSecrets(cfg *config.Config) {
 
 func seededServer(t *testing.T, seed func(*config.Config)) (*Server, *config.Store) {
 	t.Helper()
-	mgr, store := managertest.New(t, seed)
+	svc, store := testService(t, seed)
 	if err := store.Get().Save(); err != nil {
 		t.Fatal(err)
 	}
-	return &Server{manager: mgr, config: store, logger: zerolog.Nop()}, store
+	return &Server{service: svc, config: store, logger: zerolog.Nop()}, store
 }
 
 func getConfigBody(t *testing.T, server *Server) []byte {
@@ -974,9 +958,9 @@ func TestSaveKeepsAndRotatesEverySecret(t *testing.T) {
 			check := func(step, want string) {
 				t.Helper()
 				got := store.Get()
-				if len(got.Arrs) != 1 || len(got.Debrids) != 1 || len(got.Usenet.Providers) != 1 {
-					t.Fatalf("%s: an item was dropped: %d arrs, %d debrids, %d providers",
-						step, len(got.Arrs), len(got.Debrids), len(got.Usenet.Providers))
+				if len(got.Profiles) != 1 || len(got.Debrids) != 1 || len(got.Usenet.Providers) != 1 {
+					t.Fatalf("%s: an item was dropped: %d profiles, %d debrids, %d providers",
+						step, len(got.Profiles), len(got.Debrids), len(got.Usenet.Providers))
 				}
 				if value := c.stored(got); value != want {
 					t.Fatalf("%s: stored %q, want %q", step, value, want)
@@ -1002,7 +986,7 @@ func TestSecretLookingConfigFieldsAreRedacted(t *testing.T) {
 	t.Parallel()
 	looksSecret := regexp.MustCompile(`(?i)(api_keys?|token|pass|secret|webhook|callback|proxy|rc_url|host|app_url)`)
 	public := map[string]bool{
-		"usenet.providers[].host": true, "repair.breaker_percent": true, "auth_token_only": true,
+		"usenet.providers[].host": true, "auth_token_only": true, "profiles[].arr.api_key_env": true,
 	}
 	var leaves []configLeaf
 	if err := configPaths(reflect.TypeFor[config.Config](), "", &leaves); err != nil {
@@ -1031,7 +1015,7 @@ func TestSecretLookingConfigFieldsAreRedacted(t *testing.T) {
 		}
 		secrets = append(secrets, leaf.path)
 	}
-	body, err := json.Marshal(configResponse(cfg, cfg.Arrs))
+	body, err := json.Marshal(configResponse(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1047,9 +1031,9 @@ func twoOfEach(cfg *config.Config) {
 		{Name: "rd", Provider: "realdebrid", APIKey: "rd-key", DownloadAPIKeys: []string{"a", "b", "c"}},
 		{Name: "tb", Provider: "torbox", APIKey: "tb-key"},
 	}
-	cfg.Arrs = []config.Arr{
-		{Name: "sonarr", Host: "http://sonarr.test", Token: "s-token"},
-		{Name: "radarr", Host: "http://radarr.test", Token: "r-token"},
+	cfg.Profiles = []profile.Profile{
+		arrProfile("sonarr", "http://sonarr.test", "s-token"),
+		arrProfile("radarr", "http://radarr.test", "r-token"),
 	}
 	cfg.Usenet.Providers = []config.UsenetProvider{
 		{Host: "news.test", Port: 563, Username: "one", Password: "p-one"},
@@ -1075,8 +1059,8 @@ func secretsByItem(cfg *config.Config) map[string]string {
 	for _, d := range cfg.Debrids {
 		got[d.Name] = d.APIKey
 	}
-	for _, a := range cfg.Arrs {
-		got[a.Name] = a.Token
+	for _, p := range cfg.Profiles {
+		got[p.Name] = p.Arr.APIKey
 	}
 	for _, p := range cfg.Usenet.Providers {
 		got[p.Username] = p.Password
@@ -1093,7 +1077,7 @@ func TestSaveMatchesRedactedItems(t *testing.T) {
 		"reordered": {
 			edit: func(v map[string]any) {
 				slices.Reverse(listOf(v, "debrids"))
-				slices.Reverse(listOf(v, "arrs"))
+				slices.Reverse(listOf(v, "profiles"))
 				slices.Reverse(listOf(v, "usenet", "providers"))
 			},
 			want: map[string]string{
@@ -1104,7 +1088,7 @@ func TestSaveMatchesRedactedItems(t *testing.T) {
 		"removed": {
 			edit: func(v map[string]any) {
 				v["debrids"] = listOf(v, "debrids")[1:]
-				v["arrs"] = listOf(v, "arrs")[1:]
+				v["profiles"] = listOf(v, "profiles")[1:]
 				usenet, _ := v["usenet"].(map[string]any)
 				usenet["providers"] = listOf(v, "usenet", "providers")[1:]
 			},
@@ -1113,7 +1097,7 @@ func TestSaveMatchesRedactedItems(t *testing.T) {
 		"renamed": {
 			edit: func(v map[string]any) {
 				firstObject(listOf(v, "debrids"))["name"] = "rd2"
-				for _, item := range listOf(v, "arrs") {
+				for _, item := range listOf(v, "profiles") {
 					object, _ := item.(map[string]any)
 					if object["name"] == "sonarr" {
 						object["name"] = "tv"
@@ -1153,7 +1137,7 @@ func TestSaveRefusesUnresolvedPlaceholders(t *testing.T) {
 	t.Parallel()
 	for name, body := range map[string]string{
 		"new debrid":       `{"debrids":[{"name":"new","provider":"premiumize","api_key":"********"}]}`,
-		"new arr":          `{"arrs":[{"name":"new","host":"http://new.test","token":"********"}]}`,
+		"new arr":          `{"profiles":[{"name":"new","arr":{"type":"sonarr","host":"http://new.test","api_key":"********"}}]}`,
 		"moved provider":   `{"usenet":{"providers":[{"host":"evil.test","username":"one","password":"********"}]}}`,
 		"ambiguous":        `{"usenet":{"providers":[{"host":"news.test","username":"x","password":"********"}]}}`,
 		"download key gap": `{"debrids":[{"name":"rd","download_api_keys":["********#9"]}]}`,
@@ -1174,22 +1158,6 @@ func TestSaveRefusesUnresolvedPlaceholders(t *testing.T) {
 				t.Fatal("the refused save was written")
 			}
 		})
-	}
-}
-
-func TestSaveKeepsTokenOfArrKnownOnlyToTheService(t *testing.T) {
-	t.Parallel()
-	server, store := seededServer(t, nil)
-	server.manager.Arr().AddOrUpdate(arr.Arr{
-		Name: "auto", Host: "http://auto.test", Token: "live-token", Source: arr.SourceAuto,
-	})
-	loaded := getConfigBody(t, server)
-	if strings.Contains(string(loaded), "live-token") {
-		t.Fatalf("GET /api/config leaks a live Arr token: %s", loaded)
-	}
-	postConfig(t, server, loaded)
-	if got := store.Get().Arrs; len(got) != 1 || got[0].Token != "live-token" {
-		t.Fatalf("arrs = %+v", got)
 	}
 }
 

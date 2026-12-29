@@ -1,8 +1,8 @@
 import { byId } from "#ui/lib/common/dom";
 import { formatBytes, orElse } from "#ui/lib/common/format";
-import { asRecord, num, numOrZero, optBool, strOrEmpty } from "#ui/lib/common/json";
-import { formatNumber, formatPercent, formatUptime } from "#ui/lib/stats/format";
-import { listOrEmpty, optRecord, recordOrEmpty } from "#ui/lib/stats/read";
+import { numOrZero, optBool, strOrEmpty } from "#ui/lib/common/json";
+import { formatNumber, formatUptime } from "#ui/lib/stats/format";
+import { optRecord, recordOrEmpty } from "#ui/lib/stats/read";
 
 interface SystemStats {
   uptimeSeconds: number;
@@ -25,24 +25,11 @@ interface StorageStats {
 }
 
 interface RepairStats {
-  active: number;
-  pending: number;
-  completed: number;
-  failed: number;
-}
-
-interface HearsayStats {
   enabled: boolean;
-  participate: boolean;
-  publish: boolean;
-  adviceMode: string;
-  identity: string;
-  feeds: number;
-  peers: number;
-  evaluations: number;
-  known: number;
-  verified: number;
-  correct: number;
+  healthy: number;
+  broken: number;
+  lastRun: string;
+  lastError: string;
 }
 
 interface Overview {
@@ -50,12 +37,6 @@ interface Overview {
   storage: StorageStats | undefined;
   queuePending: number | undefined;
   repair: RepairStats | undefined;
-  hearsay: HearsayStats;
-}
-
-interface Badge {
-  text: string;
-  className: string;
 }
 
 const OVERVIEW_IDS = [
@@ -74,16 +55,10 @@ const OVERVIEW_IDS = [
   "db-size",
   "total-entries",
   "queue-pending",
-  "repair-active",
-  "repair-pending",
-  "repair-completed",
-  "repair-failed",
-  "hearsay-feeds",
-  "hearsay-peers",
-  "hearsay-coverage",
-  "hearsay-accuracy",
-  "hearsay-identity",
-  "hearsay-state",
+  "repair-healthy",
+  "repair-broken",
+  "repair-state",
+  "repair-last-run",
 ] as const;
 
 type OverviewId = (typeof OVERVIEW_IDS)[number];
@@ -108,49 +83,17 @@ const parseSystem = (record: Record<string, unknown>): SystemStats => ({
 const parseStorage = (record: Record<string, unknown> | undefined): StorageStats | undefined =>
   record && { dbSize: numOrZero(record, "db_size"), totalEntries: numOrZero(record, "total_entries") };
 
-const parseRepair = (record: Record<string, unknown> | undefined): RepairStats | undefined =>
-  record && {
-    active: numOrZero(record, "active_jobs"),
-    pending: numOrZero(record, "pending_jobs"),
-    completed: numOrZero(record, "completed_jobs"),
-    failed: numOrZero(record, "failed_jobs"),
-  };
-
-const sumValues = (record: Record<string, unknown>): number => {
-  let total = 0;
-  for (const key of Object.keys(record)) {
-    total += num(record, key);
-  }
-  return total;
-};
-
-const sumField = (items: readonly unknown[], path: string, keys: readonly string[]): number => {
-  let total = 0;
-  for (const item of items) {
-    const record = asRecord(item, path);
-    for (const key of keys) {
-      total += numOrZero(record, key);
+const parseRepair = (record: Record<string, unknown> | undefined): RepairStats | undefined => {
+  const health = record && recordOrEmpty(record, "health");
+  return (
+    health && {
+      enabled: optBool(record, "enabled") ?? false,
+      healthy: numOrZero(health, "healthy"),
+      broken: numOrZero(health, "broken"),
+      lastRun: strOrEmpty(record, "last_run"),
+      lastError: strOrEmpty(record, "last_error"),
     }
-  }
-  return total;
-};
-
-const parseHearsay = (record: Record<string, unknown>): HearsayStats => {
-  const advice = Object.values(recordOrEmpty(record, "advice"));
-  const torrents = listOrEmpty(recordOrEmpty(record, "transport"), "torrents");
-  return {
-    enabled: optBool(record, "enabled") ?? false,
-    participate: optBool(record, "participate") ?? false,
-    publish: optBool(record, "publish") ?? false,
-    adviceMode: strOrEmpty(record, "advice_mode"),
-    identity: strOrEmpty(record, "identity"),
-    feeds: sumValues(recordOrEmpty(record, "feeds")),
-    peers: sumField(torrents, "torrents", ["active_peers"]),
-    evaluations: sumField(advice, "advice", ["evaluations"]),
-    known: sumField(advice, "advice", ["positive", "negative"]),
-    verified: sumField(advice, "advice", ["verified"]),
-    correct: sumField(advice, "advice", ["correct"]),
-  };
+  );
 };
 
 const parseOverview = (stats: Record<string, unknown>): Overview => {
@@ -160,7 +103,6 @@ const parseOverview = (stats: Record<string, unknown>): Overview => {
     storage: parseStorage(optRecord(stats, "storage")),
     queuePending: queue && numOrZero(queue, "pending"),
     repair: parseRepair(optRecord(stats, "repair")),
-    hearsay: parseHearsay(recordOrEmpty(stats, "hearsay")),
   };
 };
 
@@ -179,6 +121,14 @@ const systemTexts = (sys: SystemStats): Entry[] => [
   ["go-version", orElse(sys.goVersion, "-")],
 ];
 
+const lastRunText = (repair: RepairStats): string => {
+  if (repair.lastRun === "") {
+    return "No check since the last restart";
+  }
+  const when = new Date(repair.lastRun).toLocaleString();
+  return repair.lastError === "" ? `Last check: ${when}` : `Last check failed: ${when}`;
+};
+
 const libraryTexts = (overview: Overview): Entry[] => [
   ...(overview.storage
     ? ([
@@ -191,39 +141,16 @@ const libraryTexts = (overview: Overview): Entry[] => [
     : ([["queue-pending", formatNumber(overview.queuePending)]] satisfies Entry[])),
   ...(overview.repair
     ? ([
-        ["repair-active", formatNumber(overview.repair.active)],
-        ["repair-pending", formatNumber(overview.repair.pending)],
-        ["repair-completed", formatNumber(overview.repair.completed)],
-        ["repair-failed", formatNumber(overview.repair.failed)],
+        ["repair-healthy", formatNumber(overview.repair.healthy)],
+        ["repair-broken", formatNumber(overview.repair.broken)],
+        ["repair-state", overview.repair.enabled ? "Scheduled" : "Manual"],
+        ["repair-last-run", lastRunText(overview.repair)],
       ] satisfies Entry[])
     : []),
 ];
 
-const ratio = (part: number, whole: number): string => (whole ? formatPercent(part / whole) : "-");
-
-const hearsayTexts = (hearsay: HearsayStats): Entry[] => [
-  ["hearsay-feeds", hearsay.enabled ? formatNumber(hearsay.feeds) : "-"],
-  ["hearsay-peers", hearsay.enabled ? formatNumber(hearsay.peers) : "-"],
-  ["hearsay-coverage", ratio(hearsay.known, hearsay.evaluations)],
-  ["hearsay-accuracy", ratio(hearsay.correct, hearsay.verified)],
-  ["hearsay-identity", hearsay.identity],
-];
-
 const overviewTexts = (overview: Overview): Map<OverviewId, string> =>
-  new Map([...systemTexts(overview.system), ...libraryTexts(overview), ...hearsayTexts(overview.hearsay)]);
-
-const hearsayBadge = (hearsay: HearsayStats): Badge => {
-  const mode = orElse(hearsay.adviceMode, "shadow");
-  if (!hearsay.enabled) {
-    return { text: "Off", className: "badge badge-ghost badge-sm ml-auto" };
-  }
-  if (!hearsay.participate) {
-    return { text: `Local · ${mode}`, className: "badge badge-ghost badge-sm ml-auto" };
-  }
-  return hearsay.publish
-    ? { text: `Sharing · ${mode}`, className: "badge badge-success badge-sm ml-auto" }
-    : { text: `Receive · ${mode}`, className: "badge badge-info badge-sm ml-auto" };
-};
+  new Map([...systemTexts(overview.system), ...libraryTexts(overview)]);
 
 const findOverview = (doc: Document): ReadonlyMap<string, HTMLElement> =>
   new Map(OVERVIEW_IDS.map((id) => [id, byId(id, HTMLElement, doc)]));
@@ -235,12 +162,6 @@ const renderOverview = (fields: ReadonlyMap<string, HTMLElement>, overview: Over
       element.textContent = value;
     }
   }
-  const state = fields.get("hearsay-state");
-  if (state) {
-    const badge = hearsayBadge(overview.hearsay);
-    state.textContent = badge.text;
-    state.className = badge.className;
-  }
 };
 
-export { findOverview, hearsayBadge, overviewTexts, parseOverview, renderOverview };
+export { findOverview, overviewTexts, parseOverview, renderOverview };

@@ -39,8 +39,8 @@ Arrs send NZB files to Decypharr's `/sabnzbd/api` endpoint. Decypharr:
 | **Password** | Arr's token(gotten from Arr's General -> Token) |
 | **Category** | `sonarr` / `radarr` |
 
-If Decypharr authentication is enabled, first save the Arr under **Settings** → **Arrs** in Decypharr.
-Use the saved Arr name as the category.
+If Decypharr authentication is enabled, first save the Arr as a client profile under **Settings** → **Client Profiles** in Decypharr.
+Use the category of the profile as the category in the Arr.
 You can also use your Decypharr username and password.
 To use a token, enter the Decypharr API token in the **API Key** field.
 See [Authentication](../../arrs/#authentication) for all options.
@@ -61,17 +61,18 @@ Decypharr implements these Sabnzbd API endpoints:
 
 ## Categories
 
-Categories organize downloads:
+The category decides which [client profile](../../configuration/#client-profiles) a download belongs to. Finished
+downloads appear in one folder per category:
 
 ```
-/mnt/decypharr/
+/mnt/downloads/
 ├── sonarr/
 ├── radarr/
 ├── lidarr/
 └── custom/
 ```
 
-Set in Arr's download client config.
+Set the category in the Arr's download client config. It must match the category of a profile.
 
 ## Status Mapping
 

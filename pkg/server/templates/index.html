@@ -20,9 +20,9 @@
                             <i class="bi bi-trash"></i>
                             <span class="hidden sm:inline">Delete Selected</span>
                         </button>
-                        <button class="btn btn-error btn-sm hidden" id="batchDeleteDebridBtn">
+                        <button class="btn btn-error btn-sm hidden" id="batchDeleteLibraryBtn">
                             <i class="bi bi-cloud-slash"></i>
-                            <span class="hidden sm:inline">Remove From Provider</span>
+                            <span class="hidden sm:inline">Delete With Library Files</span>
                         </button>
                         <button class="btn btn-outline btn-sm" id="refreshBtn">
                             <i class="bi bi-arrow-clockwise"></i>
@@ -94,9 +94,6 @@
                                     <i class="bi bi-speedometer2 mr-2"></i>Progress
                                 </th>
                                 <th class="font-semibold">
-                                    <i class="bi bi-download mr-2"></i>Speed
-                                </th>
-                                <th class="font-semibold">
                                     <i class="bi bi-tag mr-2"></i>Category
                                 </th>
                                 <th class="font-semibold">
@@ -104,9 +101,6 @@
                                 </th>
                                 <th class="font-semibold">
                                     <i class="bi bi-cloud mr-2"></i>Provider
-                                </th>
-                                <th class="font-semibold">
-                                    <i class="bi bi-people mr-2"></i>Seeders
                                 </th>
                                 <th class="font-semibold">
                                     <i class="bi bi-activity mr-2"></i>State
@@ -165,8 +159,8 @@
             </a>
         </li>
         <li>
-            <a class="menu-item text-sm text-error" data-action="delete-debrid">
-                <i class="bi bi-cloud-slash"></i> Remove from Provider
+            <a class="menu-item text-sm text-error" data-action="delete-library">
+                <i class="bi bi-cloud-slash"></i>Delete With Library Files
             </a>
         </li>
     </ul>
@@ -195,9 +189,6 @@
                             <span class="text-xs font-medium" data-field="percent"></span>
                         </div>
                     </td>
-                    <td>
-                        <span class="text-sm" data-field="speed"></span>
-                    </td>
                     <td data-field="category">
                         <span class="badge badge-sm badge-outline"></span>
                     </td>
@@ -208,23 +199,21 @@
                         <span class="badge badge-sm badge-primary"></span>
                     </td>
                     <td>
-                        <span class="text-sm" data-field="seeds"></span>
-                    </td>
-                    <td>
                         <span class="badge badge-sm" data-field="state"></span>
-                        <div class="text-xs opacity-70" data-field="retry"></div>
+                        <span class="badge badge-sm badge-error hidden" data-field="bad">Broken files</span>
+                        <div class="text-xs opacity-70" data-field="failure"></div>
+                        <div class="text-xs opacity-70" data-field="stalled"></div>
                         <div class="text-xs opacity-70" data-field="arr-fail"></div>
-                        <div class="text-xs opacity-70" data-field="deadline"></div>
                     </td>
                     <td>
                         <button class="btn btn-ghost btn-xs text-error"
-                                title="Delete Torrent"
+                                title="Delete entry"
                                 data-action="delete">
                             <i class="bi bi-trash"></i>
                         </button>
                         <button class="btn btn-ghost btn-xs text-error"
-                                title="Delete from Provider"
-                                data-action="delete-debrid">
+                                title="Delete with library files"
+                                data-action="delete-library">
                             <i class="bi bi-cloud-slash"></i>
                         </button>
                     </td>

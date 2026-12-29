@@ -9,15 +9,14 @@ import (
 
 func TestResolverAnswersLongPathsFromCatalog(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
 	// A release-style name pushes every file path well past the long-handle
 	// threshold.
 	release := "Some.Release.2023.2160p.UHD.BluRay.x265-" + strings.Repeat("GROUP", 16)
-	addEntry(t, mgr, release, map[string]int64{
+	shown := testLibrary(t, release, map[string]int64{
 		"Season 01/Episode 01.mkv": 100,
 	})
 
-	r := newResolver(mgr)
+	r := newResolver(shown)
 
 	filePath := "/__all__/" + release + "/Season 01/Episode 01.mkv"
 	if len(filePath) < longPathMin {
@@ -43,8 +42,8 @@ func TestResolverAnswersLongPathsFromCatalog(t *testing.T) {
 
 func TestResolverRateLimitsRebuilds(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
-	r := newResolver(mgr)
+	shown := testLibrary(t, "Example Show", nil)
+	r := newResolver(shown)
 
 	if _, ok := r.resolve(sha256.Sum256([]byte("/miss"))); ok {
 		t.Fatal("unexpected hit")

@@ -5,11 +5,12 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/mount"
 )
 
-// fakeMount is a MountManager with a fixed readiness and stats.
+var _ mount.Manager = (*fakeMount)(nil)
+
+// fakeMount is a mount.Manager with a fixed readiness and stats.
 type fakeMount struct {
 	ready bool
 	stats map[string]any
@@ -22,22 +23,11 @@ func (f *fakeMount) IsReady() bool            { return f.ready }
 func (f *fakeMount) Type() string             { return "fake" }
 func (f *fakeMount) Refresh(_ []string) error { return nil }
 
-var _ manager.MountManager = (*fakeMount)(nil)
-
-func newCollector(t *testing.T, mount manager.MountManager) (*Collector, *config.Config) {
-	t.Helper()
-	mgr, store := managertest.New(t, nil)
-	mgr.SetMountManager(mount)
-	return &Collector{mgr: mgr}, store.Get()
-}
-
 // A mount that is not ready used to be reported as just "not ready", hiding
 // that rcd had failed.
 func TestCollectMountShowsStateWhenNotReady(t *testing.T) {
 	t.Parallel()
-	c, cfg := newCollector(t, &fakeMount{stats: map[string]any{"state": "failed", "restarts": uint64(5)}})
-
-	got := c.collectMount(cfg)
+	got := collectMount(&config.Config{}, &fakeMount{stats: map[string]any{"state": "failed", "restarts": uint64(5)}})
 
 	if got.Ready {
 		t.Fatal("Ready with a mount that is not ready")
@@ -52,9 +42,7 @@ func TestCollectMountShowsStateWhenNotReady(t *testing.T) {
 
 func TestCollectMountReadyKeepsState(t *testing.T) {
 	t.Parallel()
-	c, cfg := newCollector(t, &fakeMount{ready: true, stats: map[string]any{"state": "ready"}})
-
-	got := c.collectMount(cfg)
+	got := collectMount(&config.Config{}, &fakeMount{ready: true, stats: map[string]any{"state": "ready"}})
 
 	if !got.Ready || got.State != "ready" {
 		t.Fatalf("mount stats = %+v, want ready", got)

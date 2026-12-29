@@ -11,7 +11,6 @@ import (
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 // Service manages and dispatches notifications to all configured notifiers.
@@ -66,20 +65,13 @@ func (s *Service) Refused() uint64 {
 }
 
 // Notify hands an event to every notifier's queue and returns at once. The
-// event's entry is copied first, so the caller may go on changing it.
+// event's release is copied first, so the caller may go on changing it.
 func (s *Service) Notify(event Event) {
 	if !s.IsEventEnabled(event.Type) || len(s.notifiers) == 0 {
 		return
 	}
-	if e := event.Entry; e != nil {
-		copied := &storage.Entry{
-			InfoHash:    e.InfoHash,
-			Name:        e.Name,
-			Category:    e.Category,
-			ContentPath: e.ContentPath,
-		}
-		copied.SetActive(e.ActiveProvider, true)
-		event.Entry = copied
+	if event.Release != nil {
+		event.Release = new(*event.Release)
 	}
 	for _, n := range s.notifiers {
 		err := s.runner.Send(n.Name(), msg{kind: msgEnqueue, ev: event})

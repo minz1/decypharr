@@ -8,10 +8,10 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	dfsconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs/ranges"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
@@ -110,10 +110,10 @@ type readAheadBackend struct {
 
 func (b *readAheadBackend) OpenStreamUntrackedForCache(
 	ctx context.Context,
-	entry *storage.Entry,
+	entry *library.Entry,
 	filename string,
 	offset int64,
-) (manager.StreamReader, error) {
+) (library.StreamReader, error) {
 	b.ahead <- reader.ReadAheadFrom(ctx)
 	return b.bytesBackend.OpenStreamUntrackedForCache(ctx, entry, filename, offset)
 }
@@ -126,11 +126,7 @@ func TestSourceReadsAheadOnlyToTheCacheWindow(t *testing.T) {
 	)
 	backend := &readAheadBackend{ahead: make(chan *reader.ReadAhead, 1)}
 	backend.content = make([]byte, fileSize)
-	backend.entry = &storage.Entry{
-		InfoHash: "hash",
-		Name:     "Movie",
-		Files:    map[string]*storage.File{filename: {Name: filename, Size: fileSize}},
-	}
+	backend.entry = librarytest.Entry("hash", "Movie", librarytest.File(filename, fileSize))
 	cfg := dfsconfig.DefaultFuseConfig()
 	cfg.CacheDir = t.TempDir()
 	cfg.CacheCleanupInterval = time.Hour

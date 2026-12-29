@@ -9,8 +9,10 @@ import (
 
 	"github.com/sourcegraph/conc/pool"
 
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/internal/nntp"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/internal/task"
+	"github.com/sirrobot01/decypharr/pkg/usenet/fs"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
@@ -30,18 +32,18 @@ type ProgressCallback func(downloaded int64, speed int64)
 // If progressCallback is provided, it will be called after each segment write with current progress.
 func (u *Usenet) Download(
 	ctx context.Context,
-	nzoID, filename string,
+	source Source,
 	writer io.Writer,
 	progressCallback ProgressCallback,
 ) error {
-	file, err := u.getFile(nzoID, filename)
+	file, err := u.resolve(source)
 	if err != nil {
 		return fmt.Errorf("failed to get file: %w", err)
 	}
 	if len(file.Segments) == 0 {
 		return fmt.Errorf("file has no segments: %s", file.Name)
 	}
-	if file.IsEncrypted {
+	if file.Encrypted {
 		// Raw segments hold AES ciphertext; only the streaming reader
 		// decrypts, so route encrypted archive members through it.
 		return u.downloadDecrypted(ctx, file, writer, progressCallback)
@@ -54,7 +56,7 @@ func (u *Usenet) Download(
 	}
 
 	u.logger.Info().
-		Str("file", filename).
+		Str("file", file.Name).
 		Int64("bytes", downloaded).
 		Msg("Download complete")
 	return nil
@@ -69,13 +71,13 @@ const (
 	downloadWindowPerWorker = 4
 )
 
-type segmentFetcher func(ctx context.Context, idx int, seg storage.NZBSegment) segmentResult
+type segmentFetcher func(ctx context.Context, idx int, seg meta.Segment) segmentResult
 
 // downloadSegments fetches segments with workers in parallel and writes them
 // to writer in order. It returns the bytes written.
 func downloadSegments(
 	ctx context.Context,
-	segments []storage.NZBSegment,
+	segments []meta.Segment,
 	workers int,
 	writer io.Writer,
 	progressCallback ProgressCallback,
@@ -112,7 +114,7 @@ func downloadSegments(
 
 // fetchDownloadSegment fetches one segment through provider failover and
 // trims it to the bytes this file uses.
-func (u *Usenet) fetchDownloadSegment(ctx context.Context, idx int, seg storage.NZBSegment) segmentResult {
+func (u *Usenet) fetchDownloadSegment(ctx context.Context, idx int, seg meta.Segment) segmentResult {
 	var data []byte
 	answer, err := u.nntp.ExecuteArticle(ctx, nntp.WorkloadDownload, func(conn *nntp.Connection) error {
 		d, e := conn.GetDecodedBody(seg.MessageID)
@@ -255,7 +257,7 @@ func (o *orderedSegmentWriter) flush() {
 // faster, so extend it with CBC decryption if encrypted downloads matter.
 func (u *Usenet) downloadDecrypted(
 	ctx context.Context,
-	file *storage.NZBFile,
+	file *meta.File,
 	writer io.Writer,
 	progressCallback ProgressCallback,
 ) error {
@@ -292,4 +294,29 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 		p.callback(p.written, int64(float64(p.written)/elapsed.Seconds()))
 	}
 	return n, err
+}
+
+// entryCleanupBudget bounds the wait for a one-shot entry's reader to stop.
+const entryCleanupBudget = 10 * time.Second
+
+// createEntry builds a standalone fs entry for one file. prefetchSize sets the
+// reader's read-ahead window. It holds a lease on the work group for its whole
+// body, so a stop waits for it and a stopped service refuses it with
+// [task.ErrStopped].
+func (u *Usenet) createEntry(file *meta.File, prefetchSize int64, retention Retention) (*fsEntry, error) {
+	leave, err := u.work.Enter("entry")
+	if err != nil {
+		return nil, fmt.Errorf("create entry for %s: %w", file.Name, err)
+	}
+	defer leave()
+	return u.buildEntry(file, prefetchSize, retention, fs.WithFailOnMissing())
+}
+
+// cleanupOneShot stops the reader of an entry that never entered the map
+// (decrypted download). The wait is bounded and does not end with the caller's
+// ctx: the reader's memory must be released either way.
+func (fe *fsEntry) cleanupOneShot(ctx context.Context) {
+	cleanupCtx, cancel := task.Detached(ctx, entryCleanupBudget)
+	defer cancel()
+	fe.cleanup(cleanupCtx)
 }

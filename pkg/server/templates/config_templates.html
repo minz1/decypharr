@@ -33,7 +33,6 @@
                         <input type="text"
                                class="input w-full"
                                data-field="name"
-                               data-action="debrid-name"
                                placeholder="realdebrid"
                                autocomplete="off">
                         <span class="text-sm opacity-70">A unique name for this debrid account</span>
@@ -87,16 +86,6 @@
                                 <span class="text-sm opacity-70">API rate limit for this service</span>
                             </div>
                             <div>
-                                <label class="label" data-label-for="repair_rate_limit">
-                                    <span class="font-medium">Repair Rate Limit</span>
-                                </label>
-                                <input type="text"
-                                       class="input w-full"
-                                       data-field="repair_rate_limit"
-                                       placeholder="100/minute">
-                                <span class="text-sm opacity-70">API rate limit for repair operations</span>
-                            </div>
-                            <div>
                                 <label class="label" data-label-for="download_rate_limit">
                                     <span class="font-medium">Download Rate Limit</span>
                                 </label>
@@ -127,17 +116,6 @@
                                 <span class="text-sm opacity-70">Custom User Agent for this debrid</span>
                             </div>
                             <div>
-                                <label class="label" data-label-for="minimum_free_slot">
-                                    <span class="font-medium">Minimum Free Slot</span>
-                                </label>
-                                <input type="number"
-                                       class="input w-full"
-                                       data-field="minimum_free_slot"
-                                       placeholder="1"
-                                       value="1">
-                                <span class="text-sm opacity-70">Minimum free slot for this debrid</span>
-                            </div>
-                            <div>
                                 <label class="label" data-label-for="priority">
                                     <span class="font-medium">Priority</span>
                                 </label>
@@ -148,43 +126,10 @@
                                        value="0">
                                 <span class="text-sm opacity-70">Lower numbers are tried first</span>
                             </div>
-                            <div>
-                                <label class="label" data-label-for="limit">
-                                    <span class="font-medium">Torrent List Limit</span>
-                                </label>
-                                <input type="number"
-                                       class="input w-full"
-                                       min="0"
-                                       data-field="limit"
-                                       placeholder="0">
-                                <span class="text-sm opacity-70">Real-Debrid only: most torrents to list from the account. Leave 0 on other providers: a listing that reaches the limit is treated as cut off, so removed torrents are not dropped</span>
-                            </div>
                         </div>
                     </div>
                 </div>
                 <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                    <div>
-                        <label class="label" data-label-for="torrents_refresh_interval">
-                            <span class="font-medium">Torrents Refresh Interval</span>
-                        </label>
-                        <input type="text"
-                               class="input webdav-field"
-                               data-field="torrents_refresh_interval"
-                               placeholder="10m"
-                               value="10m">
-                        <span class="text-sm opacity-70">How often to refresh torrents list</span>
-                    </div>
-                    <div>
-                        <label class="label" data-label-for="download_links_refresh_interval">
-                            <span class="font-medium">Links Refresh Interval</span>
-                        </label>
-                        <input type="text"
-                               class="input webdav-field"
-                               data-field="download_links_refresh_interval"
-                               placeholder="40m"
-                               value="40m">
-                        <span class="text-sm opacity-70">How often to refresh download links</span>
-                    </div>
                     <div>
                         <label class="label" data-label-for="auto_expire_links_after">
                             <span class="font-medium">Links Expiry</span>
@@ -197,131 +142,125 @@
                         <span class="text-sm opacity-70">Automatically expire links after this duration</span>
                     </div>
                 </div>
-                <div class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                    <div>
-                        <label class="label cursor-pointer justify-start gap-2">
-                            <input type="checkbox"
-                                   class="checkbox checkbox-primary"
-                                   data-field="download_uncached">
-                            <div>
-                                <span class="font-medium">Download Uncached</span>
-                                <div class="label-text-alt">Download uncached files</div>
-                            </div>
-                        </label>
-                    </div>
-                    <div>
-                        <label class="label cursor-pointer justify-start gap-2">
-                            <input type="checkbox"
-                                   class="checkbox checkbox-primary"
-                                   data-field="add_samples">
-                            <div>
-                                <span class="font-medium">Add Samples</span>
-                                <div class="label-text-alt">Include sample files</div>
-                            </div>
-                        </label>
-                    </div>
-                    <div>
-                        <label class="label cursor-pointer justify-start gap-2">
-                            <input type="checkbox"
-                                   class="checkbox checkbox-primary"
-                                   data-field="unpack_rar">
-                            <div>
-                                <span class="font-medium">Unpack RAR</span>
-                                <div class="label-text-alt">Preprocess RAR files</div>
-                            </div>
-                        </label>
-                    </div>
-                </div>
             </div>
         </div>
     </template>
-    <template id="config-arr">
-        <div class="card bg-base-100 border border-base-300 shadow-sm arr-config">
+    <template id="config-profile">
+        <div class="card bg-base-100 border border-base-300 shadow-sm profile-config">
             <div class="card-body p-4 gap-4">
                 <div class="flex items-start justify-between gap-3">
                     <h3 class="card-title text-base leading-tight min-w-0">
                         <i class="bi bi-collection text-warning shrink-0"></i>
                         <span class="min-w-0 break-words" data-card-title></span>
-                        <span class="badge badge-info badge-sm shrink-0" data-auto-badge>Auto-detected</span>
                     </h3>
                     <button type="button"
                             class="btn btn-error btn-sm btn-square shrink-0"
-                            data-action="remove-arr">
+                            aria-label="Remove client profile"
+                            data-action="remove-profile">
                         <i class="bi bi-trash"></i>
                     </button>
                 </div>
-                <input type="hidden" data-field="source" value="">
-                <div class="grid grid-cols-1 gap-3">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div>
                         <label class="label" data-label-for="name">
-                            <span class="font-medium">Service Name</span>
+                            <span class="font-medium">Name</span>
                         </label>
                         <input type="text"
-                               class="input"
+                               class="input w-full"
                                data-field="name"
                                required
-                               placeholder="sonarr, radarr, etc.">
+                               placeholder="sonarr">
                     </div>
                     <div>
-                        <label class="label" data-label-for="host">
-                            <span class="font-medium">Host URL</span>
+                        <label class="label" data-label-for="category">
+                            <span class="font-medium">Category</span>
+                        </label>
+                        <input type="text"
+                               class="input w-full"
+                               data-field="category"
+                               placeholder="Same as the name">
+                    </div>
+                    <div>
+                        <label class="label" data-label-for="download_action">
+                            <span class="font-medium">Download Action</span>
+                        </label>
+                        <select class="select w-full" data-field="download_action">
+                            <option value="symlink">Create Symlink</option>
+                            <option value="download">Download Files</option>
+                            <option value="strm">Create STRM Files</option>
+                            <option value="none">No Action</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="label" data-label-for="arr.type">
+                            <span class="font-medium">Arr</span>
+                        </label>
+                        <select class="select w-full" data-field="arr.type" data-action="arr-type">
+                            <option value="">No Arr</option>
+                            <option value="sonarr">Sonarr</option>
+                            <option value="radarr">Radarr</option>
+                            <option value="lidarr">Lidarr</option>
+                            <option value="readarr">Readarr</option>
+                        </select>
+                    </div>
+                </div>
+                <label class="label cursor-pointer justify-start gap-2 p-0">
+                    <input type="checkbox"
+                           class="checkbox checkbox-sm checkbox-primary"
+                           data-field="download_uncached">
+                    <span class="text-sm leading-tight">Download uncached torrents</span>
+                </label>
+                <div class="hidden space-y-3" data-arr-fields>
+                    <div>
+                        <label class="label" data-label-for="arr.host">
+                            <span class="font-medium">Arr Host URL</span>
                         </label>
                         <input type="url"
-                               class="input"
-                               data-field="host"
-                               required
+                               class="input w-full"
+                               data-field="arr.host"
                                placeholder="http://localhost:8989">
                     </div>
                     <div>
-                        <label class="label" data-label-for="token">
-                            <span class="font-medium">API Token</span>
+                        <label class="label" data-label-for="arr.api_key">
+                            <span class="font-medium">Arr API Key</span>
                         </label>
                         <div class="password-toggle-container">
                             <input type="password"
                                    class="input input-has-toggle"
-                                   data-field="token"
-                                   autocomplete="new-password"
-                                   required>
+                                   data-field="arr.api_key"
+                                   autocomplete="new-password">
                             <button type="button" class="password-toggle-btn">
-                                <i class="bi bi-eye" data-icon-for="token"></i>
+                                <i class="bi bi-eye" data-icon-for="arr.api_key"></i>
                             </button>
                         </div>
                     </div>
                     <div>
-                        <label class="label" data-label-for="selected_debrid">
-                            <span class="font-medium">Preferred Provider(debrid)</span>
+                        <label class="label" data-label-for="arr.api_key_env">
+                            <span class="font-medium">API Key Variable
+                                <span class="opacity-60 font-normal">(optional)</span>
+                            </span>
                         </label>
-                        <select class="select w-full" data-field="selected_debrid"></select>
-                        <span class="text-sm opacity-70">Which debrid service this Arr should prefer</span>
+                        <input type="text"
+                               class="input w-full font-mono"
+                               data-field="arr.api_key_env"
+                               placeholder="SONARR_API_KEY">
+                        <span class="text-sm opacity-70">Environment variable that holds the key. When it is set, it wins over the key saved above</span>
                     </div>
-                </div>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
-                    <div class="rounded-box bg-base-200/50 px-3 py-2">
-                        <label class="label cursor-pointer justify-start gap-2 p-0">
-                            <input type="checkbox"
-                                   class="checkbox checkbox-sm checkbox-primary"
-                                   data-field="skip_repair">
-                            <span class="text-sm leading-tight">Skip Repair</span>
-                        </label>
-                    </div>
-                    <div class="rounded-box bg-base-200/50 px-3 py-2">
+                    <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
                         <label class="label cursor-pointer justify-start gap-2 p-0"
-                               title="This arr calls /webhooks/arr/{name} on import, so imports are handled at once instead of on the next poll">
+                               title="A release that turns out bad is blocklisted in the Arr, which then searches for another one">
                             <input type="checkbox"
                                    class="checkbox checkbox-sm checkbox-primary"
-                                   data-field="import_webhook">
-                            <span class="text-sm leading-tight">Import Webhook</span>
+                                   data-field="arr.auto_fail_bad_releases">
+                            <span class="text-sm leading-tight">Fail bad releases in the Arr</span>
                         </label>
-                    </div>
-                    <div class="rounded-box bg-base-200/50 px-3 py-2">
-                        <label class="label p-0 pb-1" data-label-for="download_uncached">
-                            <span class="text-sm leading-tight">Uncached Torrents</span>
+                        <label class="label cursor-pointer justify-start gap-2 p-0"
+                               title="The Arr calls /webhooks/arr/{profile name} when it imports a file">
+                            <input type="checkbox"
+                                   class="checkbox checkbox-sm checkbox-primary"
+                                   data-field="arr.import_webhook">
+                            <span class="text-sm leading-tight">Accept import webhook</span>
                         </label>
-                        <select class="select select-sm w-full" data-field="download_uncached">
-                            <option value="">Inherit provider setting</option>
-                            <option value="true">Allow for this Arr</option>
-                            <option value="false">Require cached for this Arr</option>
-                        </select>
                     </div>
                 </div>
             </div>
@@ -441,53 +380,11 @@
             </div>
         </div>
     </template>
-    <template id="config-repair-arr">
-        <label class="flex cursor-pointer items-center gap-3 rounded-lg px-3 py-2 hover:bg-base-200">
-            <input class="checkbox checkbox-primary checkbox-sm"
-                   type="checkbox"
-                   name="repair.arrs[]">
-            <span class="min-w-0 truncate text-sm" data-arr-name></span>
-        </label>
-    </template>
-    <template id="config-repair-arrs-empty">
-        <p class="px-3 py-2 text-sm opacity-60">No eligible Arrs configured.</p>
-    </template>
-    <template id="config-queue-catalog-row">
-        <div class="grid grid-cols-1 md:grid-cols-5 gap-2 md:items-center px-3 py-3 even:bg-base-200/40">
-            <span class="md:col-span-3 text-sm leading-snug min-w-0" data-rule-label></span>
-            <select class="md:col-span-2 select select-sm w-full queue-cleanup-action">
-                <option value="">Ignore (leave in queue)</option>
-                <option value="import">Force import</option>
-                <option value="blacklist">Blacklist only</option>
-                <option value="blacklist_research">Blacklist + research</option>
-            </select>
-        </div>
-    </template>
-    <template id="config-queue-custom-row">
-        <div class="grid grid-cols-1 md:grid-cols-12 gap-2 queue-cleanup-custom-row">
-            <input type="text"
-                   class="md:col-span-7 input input-sm w-full min-w-0 queue-cleanup-match"
-                   placeholder="text in status message, e.g. stalled">
-            <select class="md:col-span-4 select select-sm w-full queue-cleanup-action">
-                <option value="">Ignore (leave in queue)</option>
-                <option value="import">Force import</option>
-                <option value="blacklist">Blacklist only</option>
-                <option value="blacklist_research">Blacklist + research</option>
-            </select>
-            <button type="button"
-                    class="md:col-span-1 btn btn-sm btn-square btn-ghost text-error queue-cleanup-remove"
-                    aria-label="Remove custom queue cleanup rule"
-                    title="Remove rule"
-                    data-action="remove-rule">
-                <i class="bi bi-trash"></i>
-            </button>
-        </div>
-    </template>
     <template id="config-prune-empty">
         <p class="text-sm opacity-70">No run since decypharr started.</p>
     </template>
     <template id="config-prune-report">
-        <p class="text-sm" data-prune-started></p>
+        <p class="text-sm" data-prune-ran></p>
         <div class="alert alert-warning text-sm mt-2" data-prune-aborted></div>
         <dl class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-sm mt-2"
             data-prune-counts>

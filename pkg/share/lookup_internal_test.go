@@ -4,18 +4,18 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 type emptyCatalog struct{}
 
-func (emptyCatalog) RootInfo() *manager.FileInfo    { return &manager.FileInfo{} }
-func (emptyCatalog) GetEntries() []manager.FileInfo { return nil }
-func (emptyCatalog) GetEntryChildren(string) (*manager.FileInfo, []manager.FileInfo) {
+func (emptyCatalog) RootInfo() *library.FileInfo    { return &library.FileInfo{} }
+func (emptyCatalog) GetEntries() []library.FileInfo { return nil }
+func (emptyCatalog) GetEntryChildren(string) (*library.FileInfo, []library.FileInfo) {
 	return nil, nil
 }
 
-func (emptyCatalog) GetTorrentChildren(string) (*manager.FileInfo, []manager.FileInfo) {
+func (emptyCatalog) GetTorrentChildren(string) (*library.FileInfo, []library.FileInfo) {
 	return nil, nil
 }
 

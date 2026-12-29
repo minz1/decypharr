@@ -148,6 +148,12 @@ func (r *Runtime) download(
 		}
 		request.Link = link
 	}
+	select {
+	case r.fetching <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-r.fetching }()
 	return out.write(planned, func(into io.Writer) error {
 		bounded, cancel := context.WithCancel(ctx)
 		defer cancel()

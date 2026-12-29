@@ -3,13 +3,17 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/service"
 )
 
 type debugTask struct {
@@ -41,36 +45,80 @@ func (s *Server) handleDebugTasks(w http.ResponseWriter, _ *http.Request) {
 	utils.JSONResponse(w, map[string]any{"tasks": tasks, "actors": actors, "refused_moves": refused}, http.StatusOK)
 }
 
-func (s *Server) handleIngests(w http.ResponseWriter, _ *http.Request) {
-	ingests, err := s.manager.GetIngests()
-	if err != nil {
-		s.logger.Error().Err(err).Msg("Failed to get ingests")
-		http.Error(w, "Failed to get ingests: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+type ingestView struct {
+	Name     string `json:"name"`
+	Hash     string `json:"hash"`
+	Size     int64  `json:"size"`
+	Provider string `json:"provider"`
+}
 
-	utils.JSONResponse(w, ingests, http.StatusOK)
+func (s *Server) handleIngests(w http.ResponseWriter, _ *http.Request) {
+	utils.JSONResponse(w, s.ingests(""), http.StatusOK)
 }
 
 func (s *Server) handleIngestsByDebrid(w http.ResponseWriter, r *http.Request) {
-	debridName := chi.URLParam(r, "debrid")
-	if debridName == "" {
-		http.Error(w, "Provider name is required", http.StatusBadRequest)
-		return
-	}
-	ingests, err := s.manager.GetIngestsByDebrid(debridName)
-	if err != nil {
-		s.logger.Error().Err(err).Str("debrid", debridName).Msg("Failed to get ingests by debrid")
-		http.Error(w, "Failed to get ingests: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+	utils.JSONResponse(w, s.ingests(chi.URLParam(r, "debrid")), http.StatusOK)
+}
 
-	utils.JSONResponse(w, ingests, http.StatusOK)
+func (s *Server) ingests(provider string) []ingestView {
+	out := []ingestView{}
+	for _, entry := range s.service.Library.All() {
+		held := provider == "" || slices.ContainsFunc(entry.Placements, func(p store.LibraryPlacementSnapshot) bool {
+			return p.Key.Provider == provider
+		})
+		if held {
+			out = append(out, ingestView{
+				Name: entry.Name, Hash: entry.ID, Size: entry.Size, Provider: entry.Active.Provider,
+			})
+		}
+	}
+	slices.SortFunc(out, func(a, b ingestView) int { return strings.Compare(a.Hash, b.Hash) })
+	return out
+}
+
+type outboxView struct {
+	ID        int64             `json:"id"`
+	Kind      grab.IntentKind   `json:"kind"`
+	State     store.IntentState `json:"state"`
+	GrabID    string            `json:"grab_id,omitempty"`
+	ItemID    string            `json:"item_id,omitempty"`
+	Arr       string            `json:"arr,omitempty"`
+	Provider  string            `json:"provider,omitempty"`
+	Reason    string            `json:"reason"`
+	Attempts  int               `json:"attempts"`
+	NextAt    time.Time         `json:"next_attempt_at,omitzero"`
+	LastError string            `json:"last_error,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+	UpdatedAt time.Time         `json:"updated_at"`
+}
+
+func (s *Server) handleDebugOutbox(w http.ResponseWriter, r *http.Request) {
+	filter := store.OutboxFilter{
+		GrabID: r.URL.Query().Get("grab_id"), ItemID: r.URL.Query().Get("item_id"),
+	}
+	for state := range strings.FieldsSeq(r.URL.Query().Get("state")) {
+		filter.States = append(filter.States, store.IntentState(state))
+	}
+	held, err := s.service.Runtime.OutboxIntents(r.Context(), filter)
+	if err != nil {
+		s.sendJSONError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	out := make([]outboxView, 0, len(held))
+	for _, owed := range held {
+		intent := owed.Intent
+		out = append(out, outboxView{
+			ID: owed.ID, Kind: intent.Kind, State: owed.State, GrabID: intent.GrabID, ItemID: intent.ItemID,
+			Arr: intent.Arr, Provider: intent.Provider, Reason: intent.Reason, Attempts: owed.Attempts,
+			NextAt: owed.NextAttemptAt, LastError: owed.LastError, CreatedAt: owed.CreatedAt, UpdatedAt: owed.UpdatedAt,
+		})
+	}
+	utils.JSONResponse(w, out, http.StatusOK)
 }
 
 // handleSpeedTest runs a speed test for a specific provider.
 func (s *Server) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
-	var req manager.SpeedTestRequest
+	var req service.SpeedTestRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid request body: "+err.Error(), http.StatusBadRequest)
 		return
@@ -85,6 +133,6 @@ func (s *Server) handleSpeedTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := s.manager.SpeedTest(r.Context(), req)
+	result := s.service.SpeedTest(r.Context(), req)
 	utils.JSONResponse(w, result, http.StatusOK)
 }

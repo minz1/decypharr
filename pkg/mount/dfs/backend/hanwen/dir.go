@@ -4,6 +4,7 @@ package hanwen
 
 import (
 	"context"
+	"errors"
 	"path"
 	"sync/atomic"
 	"syscall"
@@ -13,8 +14,9 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/rs/zerolog"
 
+	"github.com/sirrobot01/decypharr/internal/core/runtime"
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs"
 )
@@ -53,7 +55,7 @@ type Dir struct {
 type dirListing struct {
 	generation uint64
 	at         time.Time
-	byName     map[string]*manager.FileInfo
+	byName     map[string]*library.FileInfo
 }
 
 var _ = (fs.NodeOnForgetter)((*Dir)(nil))
@@ -120,7 +122,7 @@ func (d *Dir) childStableAttr(name string, mode uint32) fs.StableAttr {
 }
 
 // newNode creates a new fuse node from a FileInfo, caching it on the FileInfo.
-func (d *Dir) newNode(info *manager.FileInfo) fs.InodeEmbedder {
+func (d *Dir) newNode(info *library.FileInfo) fs.InodeEmbedder {
 	// Check if we have a cached node
 	if cached, ok := info.Sys().(fs.InodeEmbedder); ok {
 		return cached
@@ -209,7 +211,7 @@ func (d *Dir) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.
 // refreshExistingChild returns the already-known child inode for name after
 // refreshing its metadata from a fresh manager lookup, or nil if there is no
 // retained child of the matching kind.
-func (d *Dir) refreshExistingChild(name string, info *manager.FileInfo) *fs.Inode {
+func (d *Dir) refreshExistingChild(name string, info *library.FileInfo) *fs.Inode {
 	child := d.GetChild(name)
 	if child == nil {
 		return nil
@@ -235,7 +237,7 @@ func (d *Dir) refreshExistingChild(name string, info *manager.FileInfo) *fs.Inod
 	return child
 }
 
-func (d *Dir) nodeModTime(info *manager.FileInfo, node fs.InodeEmbedder) uint64 {
+func (d *Dir) nodeModTime(info *library.FileInfo, node fs.InodeEmbedder) uint64 {
 	if modTime := info.ModTime(); !modTime.IsZero() {
 		return unixSeconds(modTime)
 	}
@@ -251,7 +253,7 @@ func (d *Dir) nodeModTime(info *manager.FileInfo, node fs.InodeEmbedder) uint64 
 }
 
 // lookupChild looks up a child by name using O(1) lookups where possible.
-func (d *Dir) lookupChild(name string) (*manager.FileInfo, syscall.Errno) {
+func (d *Dir) lookupChild(name string) (*library.FileInfo, syscall.Errno) {
 	if l := d.listing.Load(); l != nil {
 		if l.generation == d.invalidations.Load() && time.Since(l.at) < EntryTimeout {
 			if info, ok := l.byName[name]; ok {
@@ -267,7 +269,7 @@ func (d *Dir) lookupChild(name string) (*manager.FileInfo, syscall.Errno) {
 	case LevelRoot:
 		// Root level: small static list (~6 entries), O(n) is acceptable
 		// These are __all__, __bad__, torrents, nzbs, custom folders, version.txt
-		entries := d.vfs.GetManager().GetEntries()
+		entries := d.vfs.Library().GetEntries()
 		for i := range entries {
 			if entries[i].Name() == name {
 				return &entries[i], 0
@@ -277,7 +279,7 @@ func (d *Dir) lookupChild(name string) (*manager.FileInfo, syscall.Errno) {
 
 	case LevelTorrent:
 		// Torrent level: O(1) lookup by name
-		info, err := d.vfs.GetManager().GetEntryInfo(name)
+		info, err := d.vfs.Library().GetTorrentEntry(name)
 		if err != nil {
 			return nil, syscall.ENOENT
 		}
@@ -285,7 +287,7 @@ func (d *Dir) lookupChild(name string) (*manager.FileInfo, syscall.Errno) {
 
 	case LevelFile:
 		// File level: O(1) lookup specific file in torrent
-		info, err := d.vfs.GetManager().GetTorrentFile(d.name, name)
+		info, err := d.vfs.Library().GetTorrentFile(d.name, name)
 		if err != nil {
 			return nil, syscall.ENOENT
 		}
@@ -297,7 +299,7 @@ func (d *Dir) lookupChild(name string) (*manager.FileInfo, syscall.Errno) {
 }
 
 // setEntryOut sets the attributes for an entry.
-func (d *Dir) setEntryOut(info *manager.FileInfo, out *fuse.EntryOut, modTime uint64) {
+func (d *Dir) setEntryOut(info *library.FileInfo, out *fuse.EntryOut, modTime uint64) {
 	if info.IsDir() {
 		out.Attr.Mode = fuse.S_IFDIR | dirPerm
 		out.Attr.Nlink = 2
@@ -344,8 +346,8 @@ func (d *Dir) Readdir(_ context.Context) (fs.DirStream, syscall.Errno) {
 	return fs.NewListDirStream(fuseEntries), 0
 }
 
-func (d *Dir) publishListing(generation uint64, entries []manager.FileInfo) {
-	byName := make(map[string]*manager.FileInfo, len(entries))
+func (d *Dir) publishListing(generation uint64, entries []library.FileInfo) {
+	byName := make(map[string]*library.FileInfo, len(entries))
 	for i := range entries {
 		byName[entries[i].Name()] = &entries[i]
 	}
@@ -353,20 +355,20 @@ func (d *Dir) publishListing(generation uint64, entries []manager.FileInfo) {
 }
 
 // listChildren returns the children of this directory.
-func (d *Dir) listChildren() ([]manager.FileInfo, syscall.Errno) {
+func (d *Dir) listChildren() ([]library.FileInfo, syscall.Errno) {
 	switch d.level {
 	case LevelRoot:
-		return d.vfs.GetManager().GetEntries(), 0
+		return d.vfs.Library().GetEntries(), 0
 
 	case LevelTorrent:
-		_, children := d.vfs.GetManager().GetEntryChildren(d.name)
+		_, children := d.vfs.Library().GetEntryChildren(d.name)
 		if children == nil {
 			return nil, 0
 		}
 		return children, 0
 
 	case LevelFile:
-		_, children := d.vfs.GetManager().GetTorrentChildren(d.name)
+		_, children := d.vfs.Library().GetTorrentChildren(d.name)
 		if children == nil {
 			return nil, 0
 		}
@@ -417,41 +419,48 @@ func (d *Dir) RefreshChild(name string) {
 }
 
 // Unlink removes a child from this directory.
-func (d *Dir) Unlink(_ context.Context, name string) syscall.Errno {
+func (d *Dir) Unlink(ctx context.Context, name string) syscall.Errno {
 	if d.level != LevelFile {
 		return syscall.EPERM
 	}
 
-	info, err := d.vfs.GetManager().GetTorrentFile(d.name, name)
+	info, err := d.vfs.Library().GetTorrentFile(d.name, name)
 	if err != nil {
 		return syscall.ENOENT
 	}
 
-	if removeEntryErr := d.vfs.GetManager().RemoveEntry(info); removeEntryErr != nil {
+	if removeEntryErr := d.vfs.Remove(ctx, info); removeEntryErr != nil {
 		d.logger.Error().Err(removeEntryErr).Str("dir", d.name).Str("file", info.Name()).
 			Msg("Failed to remove file from source")
-		return syscall.EIO
+		return removeErrno(removeEntryErr)
 	}
 
 	return 0
 }
 
 // Rmdir removes a directory from this directory.
-func (d *Dir) Rmdir(_ context.Context, name string) syscall.Errno {
+func (d *Dir) Rmdir(ctx context.Context, name string) syscall.Errno {
 	if d.level != LevelTorrent {
 		return syscall.EPERM
 	}
 
-	info, err := d.vfs.GetManager().GetTorrentEntry(name)
+	info, err := d.vfs.Library().GetTorrentEntry(name)
 	if err != nil {
 		return syscall.ENOENT
 	}
 
-	if removeEntryErr := d.vfs.GetManager().RemoveEntry(info); removeEntryErr != nil {
+	if removeEntryErr := d.vfs.Remove(ctx, info); removeEntryErr != nil {
 		d.logger.Error().Err(removeEntryErr).Str("dir", d.name).Str("torrent", name).
 			Msg("Failed to remove torrent from source")
-		return syscall.EIO
+		return removeErrno(removeEntryErr)
 	}
 
 	return 0
+}
+
+func removeErrno(err error) syscall.Errno {
+	if errors.Is(err, runtime.ErrItemInUse) {
+		return syscall.EBUSY
+	}
+	return syscall.EIO
 }

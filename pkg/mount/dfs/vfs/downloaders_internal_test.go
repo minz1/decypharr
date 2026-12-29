@@ -13,7 +13,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager/link"
+	"github.com/sirrobot01/decypharr/pkg/library/link"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs/ranges"
 )
 
@@ -201,7 +201,7 @@ func TestDownloadWaitsOutStoppingThenFailsClosed(t *testing.T) {
 		ctx:       ctx,
 		cancel:    cancel,
 		stopping:  true,
-		manager:   &persistedNZBBackend{},
+		backend:   &persistedNZBBackend{},
 		item: &CacheItem{
 			info: ItemInfo{Size: 1 * testMiB},
 		},

@@ -115,18 +115,12 @@ func (d *DiscordNotifier) getHeader(event config.NotificationEvent) string {
 		return "[Decypharr] Download Completed"
 	case config.EventDownloadFailed:
 		return "[Decypharr] Download Failed"
-	case config.EventRepairPending:
-		return "[Decypharr] Repair Completed, Awaiting action"
 	case config.EventRepairComplete:
 		return "[Decypharr] Repair Complete"
 	case config.EventRepairFailed:
 		return "[Decypharr] Repair Failed"
-	case config.EventRepairCancelled:
-		return "[Decypharr] Repair Cancelled"
 	case config.EventRepairBreaker:
 		return "[Decypharr] Repair Held: provider outage suspected"
-	case config.EventReacquireNeedsAttention:
-		return "[Decypharr] Reacquire Needs Attention"
 	default:
 		// Split the event string and capitalize the first letter of each word
 		// (strings.ToTitle would upper-case every letter).

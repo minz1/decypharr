@@ -14,8 +14,8 @@ func TestRushedStopCleansAnEntryStoredUnderALease(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		u, root := newLifecycleUsenet(t, 1, 1) // nothing is dialled: the entry is never read
-		addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
-		file, err := u.getFile("nzb", "movie.mkv")
+		source := addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
+		file, err := u.resolve(source)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -36,7 +36,7 @@ func TestRushedStopCleansAnEntryStoredUnderALease(t *testing.T) {
 		_ = root.Stop(expired) // rushed: reports the lease as still running
 		synctest.Wait()        // finalize has run as far as it can
 
-		stored, err := u.storeEntry(t.Context(), entryKey("nzb", "movie.mkv", RetentionWindow), entry)
+		stored, err := u.storeEntry(t.Context(), retentionKey(source.key(), RetentionWindow), entry)
 		if err != nil {
 			t.Fatal(err)
 		}

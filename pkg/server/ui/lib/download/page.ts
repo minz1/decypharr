@@ -18,11 +18,10 @@ interface DownloadElements {
   torrentFiles: HTMLInputElement;
   nzbURL: HTMLTextAreaElement;
   nzbFile: HTMLInputElement;
-  arr: HTMLInputElement;
+  category: HTMLSelectElement;
   downloadAction: HTMLSelectElement;
-  downloadUncached: HTMLInputElement;
+  downloadUncached: HTMLSelectElement;
   rmTrackerUrls: HTMLInputElement;
-  downloadFolder: HTMLInputElement;
   debrid: HTMLSelectElement | undefined;
   submit: HTMLButtonElement;
 }
@@ -40,26 +39,26 @@ const fileList = (files: readonly File[]): FileList => {
   return transfer.files;
 };
 
-const applyOptions = (elements: DownloadElements, defaultFolder: string): void => {
-  const options = loadDownloadOptions(localStorage, defaultFolder);
-  elements.arr.value = options.category;
-  elements.downloadAction.value = options.action;
-  elements.downloadUncached.checked = options.uncached;
-  if (!elements.rmTrackerUrls.disabled) {
-    elements.rmTrackerUrls.checked = options.rmTrackerUrls;
-  }
-  elements.downloadFolder.value = options.folder;
+const choose = (select: HTMLSelectElement, value: string): void => {
+  const index = [...select.options].findIndex((option) => option.value === value);
+  select.selectedIndex = Math.max(index, 0);
+};
+
+const applyOptions = (elements: DownloadElements): void => {
+  const options = loadDownloadOptions(localStorage);
+  choose(elements.category, options.category);
+  choose(elements.downloadAction, options.action);
+  choose(elements.downloadUncached, options.uncached);
+  elements.rmTrackerUrls.checked = options.rmTrackerUrls;
 };
 
 const storeOptions = (elements: DownloadElements): void => {
-  const options = {
-    category: elements.arr.value,
+  saveDownloadOptions(localStorage, {
+    category: elements.category.value,
     action: elements.downloadAction.value,
-    uncached: elements.downloadUncached.checked,
+    uncached: elements.downloadUncached.value,
     rmTrackerUrls: elements.rmTrackerUrls.checked,
-    folder: elements.downloadFolder.value,
-  };
-  saveDownloadOptions(localStorage, options, !elements.rmTrackerUrls.disabled);
+  });
 };
 
 const refusal = (body: string): string => {
@@ -101,10 +100,9 @@ const submitDownloads = async (elements: DownloadElements): Promise<void> => {
     torrentFiles: filesOf(elements.torrentFiles),
     nzbURLs: elements.nzbURL.value,
     nzbFiles: filesOf(elements.nzbFile),
-    arr: elements.arr.value,
-    downloadFolder: elements.downloadFolder.value,
+    category: elements.category.value,
     action: elements.downloadAction.value,
-    downloadUncached: elements.downloadUncached.checked,
+    downloadUncached: elements.downloadUncached.value,
     rmTrackerUrls: elements.rmTrackerUrls.checked,
     debrid: elements.debrid?.value,
   });
@@ -170,20 +168,22 @@ const loadMagnetFromURL = (elements: DownloadElements): void => {
   createToast("Magnet link loaded from URL", "info");
 };
 
-const bindDownloadPage = (elements: DownloadElements, defaultFolder: string): void => {
-  applyOptions(elements, defaultFolder);
+const bindDownloadPage = (elements: DownloadElements): void => {
+  applyOptions(elements);
   elements.form.addEventListener("submit", (event) => {
     event.preventDefault();
     void submitDownloads(elements);
   });
-  for (const control of [elements.arr, elements.downloadAction, elements.downloadUncached, elements.rmTrackerUrls]) {
+  for (const control of [
+    elements.category,
+    elements.downloadAction,
+    elements.downloadUncached,
+    elements.rmTrackerUrls,
+  ]) {
     control.addEventListener("change", () => {
       storeOptions(elements);
     });
   }
-  elements.downloadFolder.addEventListener("change", () => {
-    storeOptions(elements);
-  });
   elements.torrentFiles.addEventListener("change", () => {
     announceSelection("torrent", filesOf(elements.torrentFiles));
   });

@@ -20,8 +20,6 @@ const STREAM_FIELDS = [
   "body_pipeline_depth",
   "processing_timeout",
   "conn_idle_timeout",
-  "availability_sample_percent",
-  "import_availability_sample_percent",
   "disk_path",
   "buffer_memory",
   "socket_read_buffer",
@@ -34,7 +32,6 @@ const DEFAULT_PROVIDER_CONNECTIONS = 100;
 const DEFAULT_PROCESSING_CONNECTIONS = 15;
 const DEFAULT_PIPELINE_DEPTH = 2;
 const MAX_PIPELINE_DEPTH = 4;
-const DEFAULT_SAMPLE_PERCENT = 10;
 
 const providerContainer = (doc: Document): HTMLElement => byId("usenetProviders", HTMLElement, doc);
 
@@ -132,8 +129,6 @@ const collectUsenet = (doc: Document): Record<string, unknown> => {
     body_pipeline_depth: pipelineDepth(doc),
     processing_timeout: orDefault(text("processing_timeout"), "5m"),
     conn_idle_timeout: orDefault(text("conn_idle_timeout"), ""),
-    availability_sample_percent: intOr(text("availability_sample_percent"), DEFAULT_SAMPLE_PERCENT),
-    import_availability_sample_percent: intOr(text("import_availability_sample_percent"), 1),
     disk_path: text("disk_path")?.trim() ?? "",
     buffer_memory: orDefault(text("buffer_memory"), ""),
     socket_read_buffer: text("socket_read_buffer") ?? "",

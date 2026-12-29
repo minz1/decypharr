@@ -121,36 +121,4 @@ func TestSizesAndNames(t *testing.T) {
 			t.Errorf("%d: %q, want %q", size, got, want)
 		}
 	}
-	for filename, want := range map[string][2]string{
-		"Show.nzb":          {"Show", ""},
-		`C:\dir\Show.NZB`:   {"Show", ""},
-		"Show {{p w&}}.nzb": {"Show", "p w&"},
-		"{{only}}.nzb":      {"{{only}}", ""},
-		"Show {{open.nzb":   {"Show {{open", ""},
-		"Show.S01.mkv":      {"Show.S01.mkv", ""},
-	} {
-		if name, password := releaseName(filename); name != want[0] || password != want[1] {
-			t.Errorf("%q: %q %q", filename, name, password)
-		}
-	}
-}
-
-func TestInspectRefusesWhatIsPlainlyNoNZB(t *testing.T) {
-	t.Parallel()
-	for name, content := range map[string]string{
-		"empty": "", "html": "<html></html>", "text": "not xml <", "no segments": "<nzb></nzb>",
-	} {
-		if _, err := inspect([]byte(content)); err == nil {
-			t.Errorf("%s was accepted", name)
-		}
-	}
-	latin := "<?xml version=\"1.0\" encoding=\"iso-8859-1\"?><nzb><file subject=\"caf\xe9\">" +
-		`<segments><segment bytes="3">a</segment><segment bytes="-9">b</segment></segments></file></nzb>`
-	if size, err := inspect([]byte(latin)); err != nil || size != 3 {
-		t.Errorf("latin-1: %d, %v", size, err)
-	}
-	cut := `<nzb><file><segments><segment bytes="5">a</segment><broken`
-	if size, err := inspect([]byte(cut)); err != nil || size != 5 {
-		t.Errorf("a damaged tail is for the usenet parser to judge: %d, %v", size, err)
-	}
 }

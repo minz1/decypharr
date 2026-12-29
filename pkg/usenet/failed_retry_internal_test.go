@@ -8,10 +8,10 @@ import (
 
 	"github.com/puzpuzpuz/xsync/v4"
 
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
@@ -22,9 +22,10 @@ const (
 )
 
 type retryRig struct {
-	srv *nntpd.Server
-	u   *Usenet
-	key string
+	srv    *nntpd.Server
+	u      *Usenet
+	source Source
+	key    string
 }
 
 func newRetryRig(t *testing.T, opts ...nntp.ClientOption) retryRig {
@@ -39,18 +40,19 @@ func newReplyRig(t *testing.T, reply func(command, messageID string) string, opt
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
-	file := storage.NZBFile{
-		Name: retryFile, Size: retrySegSize, FileType: storage.NZBFileTypeMedia, IsStored: true,
-		Segments: []storage.NZBSegment{{
+	file := meta.File{
+		Name: retryFile, Size: retrySegSize, Type: meta.TypeMedia, Stored: true,
+		Segments: []meta.Segment{{
 			Number: 1, MessageID: retryArticle, Bytes: retrySegSize, EndOffset: retrySegSize - 1,
 		}},
 	}
-	return retryRig{srv: srv, u: newReadAheadUsenet(t, srv, file, opts...), key: fsKey("nzb", retryFile)}
+	u, source := newReadAheadUsenet(t, srv, file, opts...)
+	return retryRig{srv: srv, u: u, source: source, key: source.key()}
 }
 
 func (r retryRig) open(t *testing.T) (*FileHandle, error) {
 	t.Helper()
-	h, err := r.u.OpenFileWithRetention(t.Context(), "nzb", retryFile, RetentionDelivery)
+	h, err := r.u.OpenFile(t.Context(), r.source, RetentionDelivery)
 	if err == nil {
 		t.Cleanup(func() { _ = h.Close() })
 	}

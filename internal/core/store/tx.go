@@ -30,6 +30,7 @@ func (e *ConflictError) Error() string {
 const (
 	entityGrab   = "grab"
 	entityItem   = "library item"
+	entityFile   = "library file"
 	entityIntent = "outbox intent"
 	emptyObject  = "{}"
 	emptyList    = "[]"

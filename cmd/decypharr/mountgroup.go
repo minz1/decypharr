@@ -10,7 +10,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/mount"
 )
 
 // mountSliceBudget is the share of the generation's teardown the mount gets:
@@ -73,16 +73,14 @@ type backendStopTaker interface {
 }
 
 // startMountGroup makes the generation's mount group: "run" starts the mount
-// once the manager is ready and stops it after its own children (the rcd, the
-// DFS groups) have ended; "stopping", made last, so it stops first, arms the
-// slice and closes the gate before anything of the mount stops. A failed mount
-// start is logged and the generation goes on without a mount. backendStopped,
-// closed when the WebDAV server stops, goes to a manager that takes it.
+// and stops it after its own children (the rcd, the DFS groups) have ended;
+// "stopping", made last, so it stops first, arms the slice before anything of
+// the mount stops. A failed mount start is logged and the generation goes on
+// without a mount. backendStopped, closed when the WebDAV server stops, goes to
+// a manager that takes it.
 func startMountGroup(
 	root *task.Group,
-	mm manager.MountManager,
-	ready <-chan struct{},
-	gate *manager.MountGate,
+	mm mount.Manager,
 	slice *mountSlice,
 	backendStopped <-chan struct{},
 	log zerolog.Logger,
@@ -100,12 +98,8 @@ func startMountGroup(
 	run := mountG.Child("run")
 	stopping := mountG.Child("stopping")
 	if err := run.Go("mount", func(ctx context.Context) error {
-		select {
-		case <-ready:
-			if err := startMount(mm, run, log); err != nil {
-				log.Error().Err(err).Msg("Failed to start mount manager, continuing without mounting")
-			}
-		case <-ctx.Done():
+		if err := startMount(mm, run, log); err != nil {
+			log.Error().Err(err).Msg("Failed to start mount manager, continuing without mounting")
 		}
 		<-ctx.Done()
 		log.Info().Msg("Stopping mount manager")
@@ -116,20 +110,19 @@ func startMountGroup(
 	}); err != nil {
 		return fmt.Errorf("start the mount group: %w", err)
 	}
-	if err := stopping.Go("gate", func(ctx context.Context) error {
+	if err := stopping.Go("slice", func(ctx context.Context) error {
 		<-ctx.Done()
 		slice.begin()
-		gate.BeginStop()
 		return nil
 	}); err != nil {
-		return fmt.Errorf("start the mount stop gate: %w", err)
+		return fmt.Errorf("start the mount stop slice: %w", err)
 	}
 	return nil
 }
 
 // startMount runs the mount's Start. A panic is logged with its stack and
 // returned as the start's error, so the stop still runs.
-func startMount(mm manager.MountManager, run *task.Group, log zerolog.Logger) error {
+func startMount(mm mount.Manager, run *task.Group, log zerolog.Logger) error {
 	var failure error
 	func() {
 		defer func() {

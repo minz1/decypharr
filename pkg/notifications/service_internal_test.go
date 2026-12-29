@@ -12,7 +12,6 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 // captureNotifier keeps every event it is sent.
@@ -68,7 +67,7 @@ func TestNoNotifiersNeedsNoGroup(t *testing.T) {
 	s.Notify(Event{Type: config.EventDownloadComplete})
 }
 
-func TestNotifyNilEntryAndError(t *testing.T) {
+func TestNotifyNilReleaseAndError(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		c := &captureNotifier{}
@@ -76,35 +75,35 @@ func TestNotifyNilEntryAndError(t *testing.T) {
 		s.Notify(Event{Type: config.EventDownloadComplete, Status: "success"})
 		synctest.Wait()
 		got := c.got()
-		if len(got) != 1 || got[0].Entry != nil || got[0].Error != nil {
-			t.Fatalf("sent %+v, want one event with no entry and no error", got)
+		if len(got) != 1 || got[0].Release != nil || got[0].Error != nil {
+			t.Fatalf("sent %+v, want one event with no release and no error", got)
 		}
 	})
 }
 
-func TestNotifySnapshotsEntry(t *testing.T) {
+func TestNotifySnapshotsRelease(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		c := &captureNotifier{}
 		s := newTestService(t, &config.Notifications{Enabled: true}, c)
-		entry := &storage.Entry{
-			InfoHash: "abc", Name: "Show", Category: "tv", ActiveProvider: "rd", ContentPath: "/mnt/Show",
+		release := &Release{
+			Hash: "abc", Name: "Show", Category: "tv", Provider: "rd", ContentPath: "/mnt/Show",
 		}
 		failure := errors.New("boom")
-		s.Notify(Event{Type: config.EventDownloadFailed, Status: "error", Entry: entry, Error: failure})
-		entry.Name = "changed after Notify"
+		s.Notify(Event{Type: config.EventDownloadFailed, Status: "error", Release: release, Error: failure})
+		release.Name = "changed after Notify"
 		synctest.Wait()
 		got := c.got()
 		if len(got) != 1 {
 			t.Fatalf("sent %d events, want 1", len(got))
 		}
-		e := got[0].Entry
-		if e == entry {
-			t.Fatal("the notifier got the caller's entry, want a copy")
+		e := got[0].Release
+		if e == release {
+			t.Fatal("the notifier got the caller's release, want a copy")
 		}
-		if e.InfoHash != "abc" || e.Name != "Show" || e.Category != "tv" || e.ActiveProvider != "rd" ||
+		if e.Hash != "abc" || e.Name != "Show" || e.Category != "tv" || e.Provider != "rd" ||
 			e.ContentPath != "/mnt/Show" {
-			t.Fatalf("entry snapshot = %+v, want the fields as they were at Notify", e)
+			t.Fatalf("release snapshot = %+v, want the fields as they were at Notify", e)
 		}
 		if !errors.Is(got[0].Error, failure) {
 			t.Fatalf("error = %v, want %v", got[0].Error, failure)

@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 // longPathMin is the shortest path length worth indexing. facetfs embeds
@@ -83,7 +83,7 @@ func (r *resolver) rebuildLocked() {
 
 // addTorrentFiles indexes a torrent's files. File names may nest
 // ("a/b/c.mkv"); every prefix is a directory clients can hold a handle to.
-func addTorrentFiles(add func(string), torrentPath string, files []manager.FileInfo) {
+func addTorrentFiles(add func(string), torrentPath string, files []library.FileInfo) {
 	for j := range files {
 		name := files[j].Name()
 		add(torrentPath + "/" + name)

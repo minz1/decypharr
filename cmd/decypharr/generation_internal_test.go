@@ -26,7 +26,6 @@ func TestGenerationTransitionTable(t *testing.T) {
 		[]genState{genStarting, genServing, genDraining, genRestarting, genStopped, genFailed},
 		[]statetest.Edge[genState]{
 			{From: genStarting, To: genServing},
-			{From: genStarting, To: genDraining},
 			{From: genStarting, To: genFailed},
 			{From: genServing, To: genDraining},
 			{From: genDraining, To: genRestarting},
@@ -155,9 +154,9 @@ func awaitRun(t *testing.T, done <-chan error) error {
 	}
 }
 
-// service adds a child group with one task that runs until its context ends
+// fakeService adds a child group with one task that runs until its context ends
 // and then does onStop.
-func service(t *testing.T, gen *generation, name string, onStop func()) {
+func fakeService(t *testing.T, gen *generation, name string, onStop func()) {
 	t.Helper()
 	child := gen.root.Child(name)
 	if err := child.Go("run", func(ctx context.Context) error {
@@ -183,7 +182,7 @@ func TestConfigSavedDuringDrainReachesTheNextGeneration(t *testing.T) {
 	h := newHarness(t)
 	build := func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
 		h.record(cfg, gen)
-		service(t, gen, "http", func() {
+		fakeService(t, gen, "http", func() {
 			// a save that lands after the restart was requested
 			h.disk.Store(configFor(t, "v2"))
 			h.event("drained")
@@ -223,14 +222,14 @@ func TestConfigSavedDuringDrainReachesTheNextGeneration(t *testing.T) {
 }
 
 // Services stop newest first, whether the generation ends on a signal or a
-// restart: a signal must not cancel the manager while the server still serves
+// restart: a signal must not cancel the service while the server still serves
 // requests that use it. Cleanup runs after all of them.
 func TestServicesStopNewestFirstThenCleanUp(t *testing.T) {
 	t.Parallel()
 	for _, ending := range []string{"signal", "restart"} {
 		t.Run(ending, func(t *testing.T) {
 			t.Parallel()
-			want := []string{"stopped share", "stopped mount", "stopped http", "stopped manager", "cleanup"}
+			want := []string{"stopped share", "stopped mount", "stopped http", "stopped service", "cleanup"}
 			if got := shutdownOrder(t, ending == "restart"); !slices.Equal(got, want) {
 				t.Fatalf("shutdown order = %v, want %v", got, want)
 			}
@@ -250,8 +249,8 @@ func shutdownOrder(t *testing.T, restart bool) []string {
 		if builds.Add(1) > 1 {
 			return noop, nil
 		}
-		for _, name := range []string{"manager", "http", "mount", "share"} {
-			service(t, gen, name, func() {
+		for _, name := range []string{"service", "http", "mount", "share"} {
+			fakeService(t, gen, name, func() {
 				h.event("stopped " + name)
 				time.Sleep(10 * time.Millisecond)
 			})
@@ -281,57 +280,6 @@ func shutdownOrder(t *testing.T, restart bool) []string {
 
 func noop() {}
 
-// The generation serves only once the manager is ready; a restart asked for
-// before that still drains it, and a failure before that fails it.
-func TestServingWaitsForTheManagerToBeReady(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	ready := make(chan struct{})
-	sup := h.supervisor(func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
-		h.record(cfg, gen)
-		gen.WaitReady(ready)
-		return noop, nil
-	})
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := h.runAsync(ctx, sup)
-	gen := h.nextGeneration()
-	time.Sleep(50 * time.Millisecond)
-	if got := gen.State(); got != genStarting {
-		t.Fatalf("state = %v before the manager is ready, want starting", got)
-	}
-	close(ready)
-	deadline := time.After(waitFor)
-	for gen.State() != genServing {
-		select {
-		case <-deadline:
-			t.Fatalf("state = %v after the manager became ready, want serving", gen.State())
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-	cancel()
-	if err := awaitRun(t, done); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A manager that fails to start fails the generation while it is still
-// starting; the process exits with that error.
-func TestManagerStartFailureWhileStartingFailsTheGeneration(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	failure := errors.New("failed to start Arr indexer")
-	sup := h.supervisor(func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
-		h.record(cfg, gen)
-		gen.WaitReady(make(chan struct{})) // never ready
-		return nil, gen.root.Child("manager").GoCritical("run", func(context.Context) error { return failure })
-	})
-	err := awaitRun(t, h.runAsync(t.Context(), sup))
-	if !errors.Is(err, failure) {
-		t.Fatalf("run returned %v, want the manager failure", err)
-	}
-}
-
 // A restart whose configuration does not load leaves the running services
 // serving and tells the owner of the configuration; a later request retries.
 func TestRestartWithUnloadableConfigKeepsServing(t *testing.T) {
@@ -344,7 +292,7 @@ func TestRestartWithUnloadableConfigKeepsServing(t *testing.T) {
 	sup := h.supervisor(func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
 		h.record(cfg, gen)
 		gen.OnRestartRejected(func(err error) { rejected.Store(&err) })
-		service(t, gen, "http", func() { stopped <- struct{}{} })
+		fakeService(t, gen, "http", func() { stopped <- struct{}{} })
 		return noop, nil
 	})
 	sup.load = func() (*config.Config, error) {
@@ -437,7 +385,7 @@ func TestCriticalServiceFailureEndsTheGenerationWithAnError(t *testing.T) {
 	var cleaned atomic.Bool
 	build := func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
 		h.record(cfg, gen)
-		service(t, gen, "manager", func() { close(siblingStopped) })
+		fakeService(t, gen, "service", func() { close(siblingStopped) })
 		serve := gen.root.Child("http")
 		if err := serve.GoCritical("serve", func(context.Context) error { return failure }); err != nil {
 			return nil, err
@@ -470,7 +418,7 @@ func TestBuildFailureFailsTheGeneration(t *testing.T) {
 	started := make(chan struct{})
 	var cleaned atomic.Bool
 	build := func(gen *generation, _ *config.Config, _ *logger.Factory) (func(), error) {
-		service(t, gen, "manager", func() { close(started) })
+		fakeService(t, gen, "service", func() { close(started) })
 		return func() { cleaned.Store(true) }, failure
 	}
 	err := awaitRun(t, h.runAsync(t.Context(), h.supervisor(build)))
@@ -532,7 +480,7 @@ func TestReloadFailureAfterDrainFallsBackToTheValidatedConfig(t *testing.T) {
 	drained := make(chan struct{})
 	sup := h.supervisor(func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
 		h.record(cfg, gen)
-		service(t, gen, "http", func() {
+		fakeService(t, gen, "http", func() {
 			select {
 			case <-drained:
 			default:
@@ -579,7 +527,7 @@ func TestSignalStopsTheProcessCleanly(t *testing.T) {
 	var cleaned atomic.Bool
 	sup := h.supervisor(func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
 		h.record(cfg, gen)
-		service(t, gen, "http", func() {})
+		fakeService(t, gen, "http", func() {})
 		return func() { cleaned.Store(true) }, nil
 	})
 	ctx, cancel := context.WithCancel(t.Context())

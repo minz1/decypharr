@@ -16,6 +16,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
 	"github.com/sirrobot01/decypharr/internal/core/store"
+	"github.com/sirrobot01/decypharr/internal/fsutil"
 	"github.com/sirrobot01/decypharr/pkg/strm"
 )
 
@@ -78,15 +79,12 @@ func (d grabDir) close() { _ = errors.Join(d.root.Close(), d.parent.Close()) }
 
 func (d grabDir) removeIfEmpty() { _ = d.parent.Remove(d.name) }
 
-func (r *Runtime) checkRoot() (fs.FileInfo, error) {
-	linked, err := os.Lstat(filepath.Clean(r.config.DownloadRoot))
+func (r *Runtime) openDownloadRoot() (*os.Root, error) {
+	root, err := fsutil.OpenRoot(r.config.DownloadRoot)
 	if err != nil {
-		return nil, fmt.Errorf("inspect the download root: %w", err)
+		return nil, fmt.Errorf("open the download root: %w", err)
 	}
-	if !linked.IsDir() {
-		return nil, errors.New("the download root is a symlink or no directory")
-	}
-	return linked, nil
+	return root, nil
 }
 
 func (r *Runtime) grabPath(st grab.State) ([]string, error) {
@@ -109,19 +107,12 @@ func (r *Runtime) openGrabDir(st grab.State, create bool) (grabDir, error) {
 	if err != nil {
 		return grabDir{}, err
 	}
-	linked, err := r.checkRoot()
+	parent, err := r.openDownloadRoot()
 	if err != nil {
 		return grabDir{}, err
-	}
-	parent, err := os.OpenRoot(filepath.Clean(r.config.DownloadRoot))
-	if err != nil {
-		return grabDir{}, err
-	}
-	if opened, statErr := parent.Stat("."); statErr != nil || !os.SameFile(linked, opened) {
-		return grabDir{}, errors.Join(errors.New("the download root changed while it was opened"), parent.Close())
 	}
 	for i, part := range parts {
-		child, stepErr := r.descend(parent, part, create)
+		child, stepErr := fsutil.OpenDir(parent, part, r.config.DirMode, create)
 		if stepErr != nil {
 			return grabDir{}, errors.Join(
 				fmt.Errorf("open %q: %w", filepath.Join(parts[:i+1]...), stepErr),
@@ -135,39 +126,6 @@ func (r *Runtime) openGrabDir(st grab.State, create bool) (grabDir, error) {
 		parent = child
 	}
 	return grabDir{}, parent.Close()
-}
-
-func (r *Runtime) descend(at *os.Root, name string, create bool) (*os.Root, error) {
-	made := false
-	info, err := at.Lstat(name)
-	if create && errors.Is(err, fs.ErrNotExist) {
-		err = at.Mkdir(name, r.config.DirMode.Perm())
-		made = err == nil
-		if made || errors.Is(err, fs.ErrExist) {
-			info, err = at.Lstat(name)
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !info.IsDir() {
-		return nil, errors.New("it is a symlink or no directory")
-	}
-	child, err := at.OpenRoot(name)
-	if err != nil {
-		return nil, err
-	}
-	opened, err := child.Stat(".")
-	if err == nil && !os.SameFile(info, opened) {
-		err = errors.New("it changed while it was opened")
-	}
-	if err == nil && made && r.config.DirMode&fs.ModeSetgid != 0 {
-		err = child.Chmod(".", opened.Mode().Perm()|fs.ModeSetgid)
-	}
-	if err != nil {
-		return nil, errors.Join(err, child.Close())
-	}
-	return child, nil
 }
 
 type output struct {
@@ -277,14 +235,16 @@ func (o output) complete(name string, size int64) bool {
 
 type catalog struct {
 	mountRoot string
+	itemID    string
+	streams   func(text string) (strm.Identity, bool)
 	known     bool
 	targets   map[string]bool
 	fileIDs   map[string]bool
 }
 
-func (r *Runtime) catalogOf(item store.LibraryItemSnapshot, known bool) catalog {
+func (r *Runtime) catalogOf(itemID string, item store.LibraryItemSnapshot, known bool) catalog {
 	out := catalog{
-		mountRoot: filepath.Clean(r.config.MountRoot), known: known,
+		mountRoot: filepath.Clean(r.config.MountRoot), known: known, itemID: itemID, streams: r.ownStream,
 		targets: map[string]bool{}, fileIDs: map[string]bool{},
 	}
 	for _, file := range item.Files {
@@ -310,8 +270,18 @@ func (c catalog) dangles(root *os.Root, name string, entry fs.DirEntry) bool {
 	if err != nil {
 		return false
 	}
-	_, fileID, ours := strm.ParseURL(string(text))
-	return ours && (!c.known || !c.fileIDs[fileID])
+	named, ours := c.streams(string(text))
+	return ours && named.ItemID == c.itemID && (!c.known || !c.fileIDs[named.FileID])
+}
+
+func (r *Runtime) ownStream(text string) (strm.Identity, bool) {
+	named, ok := strm.ParseURL(text)
+	if !ok {
+		return strm.Identity{}, false
+	}
+	built := r.config.StreamURL(named.ItemID, store.LibraryFile{ID: named.FileID})
+	base, _, _ := strings.Cut(built, strm.Route+named.ItemID+"/")
+	return strm.Owned(base, text)
 }
 
 func (r *Runtime) dropDangling(ctx context.Context, st grab.State) error {
@@ -331,7 +301,7 @@ func (r *Runtime) dropDangling(ctx context.Context, st grab.State) error {
 		return err
 	}
 	defer dir.close()
-	held := r.catalogOf(item, known)
+	held := r.catalogOf(st.LookupKey, item, known)
 	var dangling []string
 	err = fs.WalkDir(dir.root.FS(), ".", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr == nil && !entry.IsDir() && held.dangles(dir.root, name, entry) {

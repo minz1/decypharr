@@ -9,7 +9,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/logger"
 )
 
-// When the manager fails to start, the services created after it find the root already stopped and say so with a
+// When the service fails to start, the services created after it find the root already stopped and say so with a
 // bare ErrStopped. The failure that stopped the root is the one reported, not that echo.
 func TestBuildFailureReportsTheRootFailure(t *testing.T) {
 	t.Parallel()
@@ -17,7 +17,7 @@ func TestBuildFailureReportsTheRootFailure(t *testing.T) {
 	failure := errors.New("start: the Arr indexer is closed")
 	sup := h.supervisor(func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
 		h.record(cfg, gen)
-		if err := gen.root.Child("manager").
+		if err := gen.root.Child("service").
 			GoCritical("start", func(context.Context) error { return failure }); err != nil {
 			return noop, err
 		}

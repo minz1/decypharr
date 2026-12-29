@@ -1,4 +1,4 @@
-// Package share exposes the manager's library catalog as a facetfs.FileSystem
+// Package share exposes the library as a facetfs.FileSystem
 // so it can be served over the facetfs protocol packages (NFSv4 today; SFTP
 // and SMB share the same adapter later). The export is read-only: every
 // mutating call fails with [fs.ErrPermission].
@@ -23,7 +23,7 @@ import (
 
 	"github.com/sirrobot01/facetfs"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 const (
@@ -36,10 +36,10 @@ const (
 )
 
 type catalog interface {
-	RootInfo() *manager.FileInfo
-	GetEntries() []manager.FileInfo
-	GetEntryChildren(string) (*manager.FileInfo, []manager.FileInfo)
-	GetTorrentChildren(string) (*manager.FileInfo, []manager.FileInfo)
+	RootInfo() *library.FileInfo
+	GetEntries() []library.FileInfo
+	GetEntryChildren(string) (*library.FileInfo, []library.FileInfo)
+	GetTorrentChildren(string) (*library.FileInfo, []library.FileInfo)
 }
 
 // lookupCacheTTL bounds staleness of memoized path resolutions. Matches the
@@ -53,7 +53,7 @@ type lookupCacheEntry struct {
 }
 
 type node struct {
-	info    *manager.FileInfo
+	info    *library.FileInfo
 	name    string
 	size    int64
 	modTime time.Time
@@ -62,7 +62,7 @@ type node struct {
 
 type filesystem struct {
 	catalog catalog
-	open    func(*manager.FileInfo, fs.FileInfo) (facetfs.File, error)
+	open    func(*library.FileInfo, fs.FileInfo) (facetfs.File, error)
 
 	// lookups memoizes lookupAbsolute results for a short TTL: resolution
 	// linear-scans catalog listings and one protocol request can resolve the
@@ -75,7 +75,7 @@ type filesystem struct {
 	nextSweep atomic.Int64
 }
 
-func newFilesystem(c catalog, open func(*manager.FileInfo, fs.FileInfo) (facetfs.File, error)) *filesystem {
+func newFilesystem(c catalog, open func(*library.FileInfo, fs.FileInfo) (facetfs.File, error)) *filesystem {
 	return &filesystem{catalog: c, open: open}
 }
 
@@ -262,7 +262,7 @@ func (f *filesystem) torrentChildren(torrent, prefix string) []node {
 	return result
 }
 
-func nodes(entries []manager.FileInfo) []node {
+func nodes(entries []library.FileInfo) []node {
 	result := make([]node, len(entries))
 	for i := range entries {
 		result[i] = *makeNode(&entries[i])
@@ -270,7 +270,7 @@ func nodes(entries []manager.FileInfo) []node {
 	return result
 }
 
-func makeNode(info *manager.FileInfo) *node {
+func makeNode(info *library.FileInfo) *node {
 	return &node{
 		info:    info,
 		name:    info.Name(),
@@ -314,7 +314,7 @@ func (i nodeInfo) Sys() any           { return nil }
 var _ facetfs.FileSystem = (*filesystem)(nil)
 
 // findNode returns the entry called name, or nil.
-func findNode(entries []manager.FileInfo, name string) *node {
+func findNode(entries []library.FileInfo, name string) *node {
 	for i := range entries {
 		if entries[i].Name() == name {
 			return makeNode(&entries[i])

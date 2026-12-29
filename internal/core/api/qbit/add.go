@@ -1,16 +1,10 @@
 package qbit
 
 import (
-	"bytes"
 	"context"
-	"errors"
 	"mime"
 	"net/http"
-	"path"
-	"slices"
 	"strings"
-
-	"github.com/anacrolix/torrent/metainfo"
 
 	"github.com/sirrobot01/decypharr/internal/core/api"
 	"github.com/sirrobot01/decypharr/internal/core/grab"
@@ -18,16 +12,14 @@ import (
 )
 
 const (
-	magnetPrefix     = "magnet:"
-	codeBadTorrent   = "invalid_torrent"
-	codeBadCategory  = "invalid_category"
-	codeDuplicate    = "duplicate_torrent"
-	codeAwaitingArr  = "failed_torrent_pending"
-	codeFetch        = "fetch_failed"
-	codeInternal     = "internal_error"
-	fieldURLs        = "urls"
-	fieldTorrents    = "torrents"
-	torrentExtension = ".torrent"
+	codeBadTorrent  = "invalid_torrent"
+	codeBadCategory = "invalid_category"
+	codeDuplicate   = "duplicate_torrent"
+	codeAwaitingArr = "failed_torrent_pending"
+	codeFetch       = "fetch_failed"
+	codeInternal    = "internal_error"
+	fieldURLs       = "urls"
+	fieldTorrents   = "torrents"
 )
 
 type addFailure struct {
@@ -99,15 +91,7 @@ func (h *handler) sources(c call, options addOptions) []source {
 	}
 	for _, upload := range c.form.Files(fieldTorrents) {
 		out = append(out, func(context.Context) (api.AddRequest, *addFailure) {
-			name := path.Base(upload.Filename)
-			if strings.EqualFold(path.Ext(name), torrentExtension) {
-				name = name[:len(name)-len(torrentExtension)]
-			}
-			if text := strings.TrimSpace(string(upload.Content)); strings.HasPrefix(text, magnetPrefix) {
-				first, _, _ := strings.Cut(text, "\n")
-				return fromMagnet(strings.TrimSpace(first), options)
-			}
-			return fromTorrent(upload.Content, name, options)
+			return badTorrent(options.base.WithTorrentUpload(upload.Filename, upload.Content, options.strip))
 		})
 	}
 	return out
@@ -140,8 +124,8 @@ func (h *handler) admit(ctx context.Context, read source) *addFailure {
 }
 
 func (h *handler) fromURL(ctx context.Context, link string, options addOptions) (api.AddRequest, *addFailure) {
-	if strings.HasPrefix(link, magnetPrefix) {
-		return fromMagnet(link, options)
+	if strings.HasPrefix(link, api.MagnetPrefix) {
+		return badTorrent(options.base.WithMagnet(link, options.strip))
 	}
 	if !strings.HasPrefix(link, "http://") && !strings.HasPrefix(link, "https://") {
 		return api.AddRequest{}, permanent(http.StatusBadRequest, codeBadTorrent, "not a magnet or http link")
@@ -151,67 +135,14 @@ func (h *handler) fromURL(ctx context.Context, link string, options addOptions) 
 		return api.AddRequest{}, transient(http.StatusBadGateway, codeFetch, err.Error())
 	}
 	if fetched.Magnet != "" {
-		return fromMagnet(fetched.Magnet, options)
+		return badTorrent(options.base.WithMagnet(fetched.Magnet, options.strip))
 	}
-	return fromTorrent(fetched.Content, "", options)
+	return badTorrent(options.base.WithTorrent("", fetched.Content, options.strip))
 }
 
-func fromMagnet(uri string, options addOptions) (api.AddRequest, *addFailure) {
-	magnet, err := metainfo.ParseMagnetUri(uri)
+func badTorrent(request api.AddRequest, err error) (api.AddRequest, *addFailure) {
 	if err != nil {
-		return api.AddRequest{}, permanent(http.StatusBadRequest, codeBadTorrent, "the magnet link is invalid")
-	}
-	if options.strip {
-		magnet.Trackers = nil
-		uri = magnet.String()
-	}
-	request := options.base
-	request.InfoHash, request.Magnet = magnet.InfoHash.HexString(), uri
-	request.ReleaseName = strings.TrimSpace(magnet.DisplayName)
-	if request.ReleaseName == "" {
-		request.ReleaseName = request.InfoHash
+		return api.AddRequest{}, permanent(http.StatusBadRequest, codeBadTorrent, err.Error())
 	}
 	return request, nil
-}
-
-func fromTorrent(content []byte, name string, options addOptions) (api.AddRequest, *addFailure) {
-	meta, info, err := parseTorrent(content)
-	if err != nil {
-		return api.AddRequest{}, permanent(http.StatusBadRequest, codeBadTorrent, "the torrent file is invalid")
-	}
-	if options.strip {
-		meta.Announce, meta.AnnounceList = "", nil
-		var rewritten bytes.Buffer
-		if err = meta.Write(&rewritten); err != nil {
-			return api.AddRequest{}, permanent(http.StatusBadRequest, codeBadTorrent, "the torrent file is invalid")
-		}
-		content = rewritten.Bytes()
-	}
-	hash := meta.HashInfoBytes()
-	request := options.base
-	request.InfoHash, request.Source = hash.HexString(), content
-	request.Magnet = metainfo.Magnet{
-		InfoHash: hash, DisplayName: info.BestName(), Trackers: slices.Concat(meta.UpvertedAnnounceList()...),
-	}.String()
-	request.Size = info.TotalLength()
-	request.ReleaseName = strings.TrimSpace(name)
-	if request.ReleaseName == "" {
-		request.ReleaseName = strings.TrimSpace(info.BestName())
-	}
-	return request, nil
-}
-
-func parseTorrent(content []byte) (*metainfo.MetaInfo, metainfo.Info, error) {
-	meta, err := metainfo.Load(bytes.NewReader(content))
-	if err != nil {
-		return nil, metainfo.Info{}, err
-	}
-	info, err := meta.UnmarshalInfo()
-	if err != nil {
-		return nil, metainfo.Info{}, err
-	}
-	if !info.HasV1() {
-		return nil, metainfo.Info{}, errors.New("not a v1 torrent")
-	}
-	return meta, info, nil
 }

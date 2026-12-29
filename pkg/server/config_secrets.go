@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
 const (
@@ -53,10 +54,14 @@ func debridSecrets(d *config.Debrid) []secretRef {
 	}
 }
 
-func arrSecrets(a *config.Arr) []secretRef {
+func profileSecrets(p *profile.Profile) []secretRef {
+	held := p.Arr
+	if held == nil {
+		held = &profile.ArrConfig{}
+	}
 	return []secretRef{
-		{"api token", &a.Token, secretRequired},
-		{"host", &a.Host, secretURL},
+		{"api_key", &held.APIKey, secretOptional},
+		{"host", &held.Host, secretURL},
 	}
 }
 
@@ -66,15 +71,16 @@ func providerSecrets(p *config.UsenetProvider) []secretRef {
 
 func redactConfig(cfg *config.Config) {
 	cfg.Debrids = slices.Clone(cfg.Debrids)
-	cfg.Arrs = slices.Clone(cfg.Arrs)
+	cfg.Profiles = slices.Clone(cfg.Profiles)
 	cfg.Usenet.Providers = slices.Clone(cfg.Usenet.Providers)
 	redactRefs(globalSecrets(cfg))
 	for i := range cfg.Debrids {
 		redactRefs(debridSecrets(&cfg.Debrids[i]))
 		cfg.Debrids[i].DownloadAPIKeys = redactKeys(cfg.Debrids[i].DownloadAPIKeys)
 	}
-	for i := range cfg.Arrs {
-		redactRefs(arrSecrets(&cfg.Arrs[i]))
+	for i := range cfg.Profiles {
+		detachArr(&cfg.Profiles[i])
+		redactRefs(profileSecrets(&cfg.Profiles[i]))
 	}
 	for i := range cfg.Usenet.Providers {
 		redactRefs(providerSecrets(&cfg.Usenet.Providers[i]))
@@ -218,46 +224,56 @@ func debridRules() itemRules[config.Debrid] {
 	}
 }
 
-func arrRules() itemRules[config.Arr] {
-	redacted := func(a config.Arr) bool { return carriesPlaceholder(arrSecrets(&a)) }
-	named := func(name, host string) string {
-		if name == "" || host == "" {
-			return ""
-		}
-		return name + "\x00" + host
+func detachArr(p *profile.Profile) {
+	if p.Arr != nil {
+		p.Arr = new(*p.Arr)
 	}
-	return itemRules[config.Arr]{
-		tiers: []itemTier[config.Arr]{
-			{key: func(a config.Arr) string { return named(a.Name, redactURL(a.Host)) }},
-			{
-				key:     func(a config.Arr) string { return redactURL(a.Host) },
-				applies: func(a config.Arr) bool { return a.Host != "" && (a.Token == "" || redacted(a)) },
-			},
-			{key: func(a config.Arr) string {
-				if a.Host == "" {
+}
+
+func arrHost(p profile.Profile) string {
+	if p.Arr == nil {
+		return ""
+	}
+	return p.Arr.Host
+}
+
+func arrKey(p profile.Profile) string {
+	if p.Arr == nil {
+		return ""
+	}
+	return p.Arr.APIKey
+}
+
+func profileRules() itemRules[profile.Profile] {
+	redacted := func(p profile.Profile) bool { return carriesPlaceholder(profileSecrets(&p)) }
+	return itemRules[profile.Profile]{
+		tiers: []itemTier[profile.Profile]{
+			{key: func(p profile.Profile) string {
+				if p.Name == "" || arrHost(p) == "" {
 					return ""
 				}
-				return named(a.Name, destination(a.Host))
+				return p.Name + "\x00" + redactURL(arrHost(p))
 			}},
-			{
-				key:     func(a config.Arr) string { return a.Name },
-				applies: func(a config.Arr) bool { return a.Host == "" || a.Token != "" && !redacted(a) },
-			},
+			{key: func(p profile.Profile) string { return redactURL(arrHost(p)) }, applies: redacted},
+			{key: func(p profile.Profile) string { return p.Name }},
+			{key: func(p profile.Profile) string { return p.Category }},
 		},
 		redacted: redacted,
-		unbind: func(next config.Arr, kept *config.Arr) {
-			if movedFrom(next.Host, kept.Host) {
-				kept.Token = ""
+		unbind: func(next profile.Profile, kept *profile.Profile) {
+			detachArr(kept)
+			if kept.Arr != nil && movedFrom(arrHost(next), kept.Arr.Host) {
+				kept.Arr.APIKey = ""
 			}
 		},
-		restore: func(next, stored *config.Arr) error {
-			if err := restoreRefs(arrSecrets(next), arrSecrets(stored)); err != nil {
-				return fmt.Errorf("arr %q: %w", next.Name, err)
+		restore: func(next, stored *profile.Profile) error {
+			if err := restoreRefs(profileSecrets(next), profileSecrets(stored)); err != nil {
+				return fmt.Errorf("profile %q: %w", next.Name, err)
 			}
 			return nil
 		},
-		lost: func(next, old config.Arr) bool {
-			return destination(next.Host) != destination(old.Host) && old.Token != "" && next.Token == ""
+		lost: func(next, old profile.Profile) bool {
+			return next.Arr != nil && next.Arr.APIKey == "" && next.Arr.APIKeyEnv == "" && arrKey(old) != "" &&
+				destination(arrHost(next)) != destination(arrHost(old))
 		},
 	}
 }

@@ -155,7 +155,7 @@ type Client struct {
 
 	// repairPool bounds the BatchStat chunks running at once across every
 	// BatchStat call. Sized at construction from
-	// cfg.Repair.NNTPConnectionPercent.
+	// repairConnectionPercent.
 	repairPool *RepairPool
 
 	// TCP socket buffer sizes (bytes) applied to every new connection. 0 means
@@ -345,7 +345,7 @@ func NewClient(g *task.Group, cfg *config.Config, log zerolog.Logger, opts ...Cl
 			cm.streamBackupWait = d
 		}
 	}
-	cm.repairPool = cm.newRepairPool(repairGroup, cfg.Repair.NNTPConnectionPercent)
+	cm.repairPool = cm.newRepairPool(repairGroup, repairConnectionPercent)
 
 	if err := cm.start(); err != nil {
 		return nil, err

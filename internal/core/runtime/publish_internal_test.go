@@ -32,7 +32,9 @@ func idle(tb testing.TB, now func() time.Time, changes ...func(*Config)) *Runtim
 	config := Config{
 		Store: held, Profiles: registry, DownloadRoot: filepath.Join(tb.TempDir(), "downloads"), MountRoot: "/mnt",
 		Stager: api.NewFileStager(tb.TempDir()), Now: now,
-		StreamURL: func(string, store.LibraryFile) string { return "" },
+		StreamURL: func(itemID string, file store.LibraryFile) string {
+			return "http://decypharr/stream/" + itemID + "/" + file.ID + "/" + file.Name
+		},
 	}
 	for _, change := range changes {
 		change(&config)

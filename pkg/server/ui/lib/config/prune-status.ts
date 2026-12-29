@@ -8,7 +8,6 @@ import { createToast } from "#ui/lib/common/toast";
 interface PruneCandidate {
   name: string;
   provider: string;
-  excluded: string;
   size: number;
   unreferencedSince: string;
   eligibleAt: string;
@@ -16,20 +15,18 @@ interface PruneCandidate {
 
 interface PruneReport {
   record: Record<string, unknown>;
-  startedAt: string;
+  ranAt: string;
   candidates: PruneCandidate[];
 }
 
 const SHOWN_CANDIDATES = 100;
 const HTTP_CONFLICT = 409;
-const TIERS = { eligible: 0, waiting: 1, excluded: 2 } as const;
 
 const parseCandidate = (value: unknown): PruneCandidate => {
   const record = asRecord(value, "candidate");
   return {
     name: optStr(record, "name") ?? "",
     provider: optStr(record, "provider") ?? "",
-    excluded: optStr(record, "excluded") ?? "",
     size: optNum(record, "size") ?? 0,
     unreferencedSince: optStr(record, "unreferenced_since") ?? "",
     eligibleAt: optStr(record, "eligible_at") ?? "",
@@ -41,34 +38,22 @@ const parsePruneReport = (value: unknown): PruneReport | undefined => {
     return undefined;
   }
   const record = asRecord(value, "prune report");
-  const startedAt = optStr(record, "started_at") ?? "";
+  const ranAt = optStr(record, "ran_at") ?? "";
   const candidates = record["candidates"] ?? [];
-  return startedAt === ""
+  return ranAt === ""
     ? undefined
-    : { record, startedAt, candidates: asArray(candidates, "candidates").map((item) => parseCandidate(item)) };
+    : { record, ranAt, candidates: asArray(candidates, "candidates").map((item) => parseCandidate(item)) };
 };
 
 const when = (stamp: string): string => (stamp === "" ? "" : new Date(stamp).toLocaleString());
-
-const isEligible = (candidate: PruneCandidate, started: number): boolean =>
-  candidate.excluded === "" && Date.parse(candidate.eligibleAt) <= started;
-
-const tier = (candidate: PruneCandidate, started: number): number => {
-  if (isEligible(candidate, started)) {
-    return TIERS.eligible;
-  }
-  return candidate.excluded === "" ? TIERS.waiting : TIERS.excluded;
-};
 
 const eligibleTime = (candidate: PruneCandidate): number => {
   const parsed = Date.parse(candidate.eligibleAt);
   return Number.isNaN(parsed) ? 0 : parsed;
 };
 
-const sortCandidates = (candidates: readonly PruneCandidate[], started: number): PruneCandidate[] =>
-  candidates.toSorted(
-    (left, right) => tier(left, started) - tier(right, started) || eligibleTime(left) - eligibleTime(right),
-  );
+const sortCandidates = (candidates: readonly PruneCandidate[]): PruneCandidate[] =>
+  candidates.toSorted((left, right) => eligibleTime(left) - eligibleTime(right));
 
 const countText = (record: Record<string, unknown>, key: string): string => {
   const value = optNum(record, key);
@@ -76,19 +61,18 @@ const countText = (record: Record<string, unknown>, key: string): string => {
 };
 
 const counts = (report: PruneReport, sorted: readonly PruneCandidate[]): (readonly [string, string])[] => {
-  const started = Date.parse(report.startedAt);
+  const ran = Date.parse(report.ranAt);
   const { record } = report;
   return [
     ["Links", countText(record, "links")],
     ["Referenced", countText(record, "referenced")],
     ["Dangling", countText(record, "dangling")],
-    ["Newly unreferenced", countText(record, "newly_unreferenced")],
-    ["Missing referenced", countText(record, "missing_referenced")],
+    ["Newly unreferenced", countText(record, "marked")],
+    ["Referenced again", countText(record, "cleared")],
+    ["Unknown", countText(record, "unknown")],
     ["Candidates", String(sorted.length)],
-    ["Eligible", String(sorted.filter((candidate) => isEligible(candidate, started)).length)],
+    ["Eligible", String(sorted.filter((candidate) => eligibleTime(candidate) <= ran).length)],
     ["Deleted", countText(record, "deleted")],
-    ["Failed", countText(record, "failed")],
-    ["Freed", formatBytes(optNum(record, "bytes_freed") ?? 0)],
   ];
 };
 
@@ -115,7 +99,7 @@ const candidateRow = (doc: Document, candidate: PruneCandidate): HTMLTableRowEle
     candidate.provider,
     formatBytes(candidate.size),
     when(candidate.unreferencedSince),
-    candidate.excluded === "" ? when(candidate.eligibleAt) : `Excluded: ${candidate.excluded}`,
+    when(candidate.eligibleAt),
   ];
   for (const [index, cell] of [...row.cells].entries()) {
     cell.textContent = cells[index] ?? "";
@@ -132,10 +116,9 @@ const fillOrRemove = (node: Element | null, text: string): void => {
 };
 
 const fillSummary = (node: DocumentFragment, report: PruneReport): void => {
-  const baseline = optBool(report.record, "accepted_baseline") === true ? ", baseline accepted" : "";
   fillOrRemove(
-    node.querySelector("[data-prune-started]"),
-    `Started ${when(report.startedAt)}, mode ${optStr(report.record, "mode") ?? ""}${baseline}`,
+    node.querySelector("[data-prune-ran]"),
+    `Ran ${when(report.ranAt)}, mode ${optStr(report.record, "mode") ?? ""}`,
   );
   const aborted = optStr(report.record, "aborted") ?? "";
   fillOrRemove(node.querySelector("[data-prune-aborted]"), aborted === "" ? "" : `Aborted: ${aborted}`);
@@ -153,7 +136,7 @@ const fillCandidates = (doc: Document, node: DocumentFragment, sorted: readonly 
 
 const reportNode = (doc: Document, report: PruneReport): DocumentFragment => {
   const node = cloneTemplate("config-prune-report", doc);
-  const sorted = sortCandidates(report.candidates, Date.parse(report.startedAt));
+  const sorted = sortCandidates(report.candidates);
   fillSummary(node, report);
   node.querySelector("[data-prune-counts]")?.append(...counts(report, sorted).map((count) => countNode(doc, count)));
   fillCandidates(doc, node, sorted);
@@ -212,7 +195,7 @@ const confirmsRun = async (
 ): Promise<boolean> =>
   optBool(saved, "enabled") !== true ||
   optStr(saved, "mode") !== "delete" ||
-  confirm(`Run prune now in delete mode? It deletes up to ${String(optNum(saved, "max_per_run"))} eligible entries.`);
+  confirm("Run prune now in delete mode? It deletes every eligible library item.");
 
 const reportRefusal = async (response: Response): Promise<void> => {
   if (response.status === HTTP_CONFLICT) {

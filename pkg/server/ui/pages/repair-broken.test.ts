@@ -1,7 +1,6 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
-import { click, mutations, stubReload } from "#ui/lib/testing/api";
-import { answerConfirm } from "#ui/lib/testing/confirm";
+import { click, mutations } from "#ui/lib/testing/api";
 import { element } from "#ui/lib/testing/dom";
 import { bootRepair, brokenEntry } from "#ui/lib/testing/repair";
 import { toasts } from "#ui/lib/testing/toast";
@@ -34,7 +33,7 @@ describe("the broken entries modal", () => {
       url: requests.at(-1)?.url,
       open: element("#brokenModal", HTMLDialogElement).open,
       names: visibleNames(),
-      labels: [...document.querySelectorAll("#brokenTableBody [data-action='recheck-entry']")].map((button) =>
+      labels: [...document.querySelectorAll("#brokenTableBody [data-action='check-entry']")].map((button) =>
         button.getAttribute("aria-label"),
       ),
       images: document.querySelectorAll("#brokenModal img").length,
@@ -44,7 +43,7 @@ describe("the broken entries modal", () => {
       url: "/api/repair/health?status=broken",
       open: true,
       names: [XSS, "a.show"],
-      labels: [`Recheck ${XSS}`, "Recheck a.show"],
+      labels: [`Check ${XSS} again`, "Check a.show again"],
       images: 0,
       counts: ["2", "Showing 1-2 of 2"],
       pages: [],
@@ -62,7 +61,7 @@ describe("the broken entries modal", () => {
       caret: element("#brokenTableBody i.bi-chevron-right", HTMLElement).style.transform,
     }).toStrictEqual({
       hidden: false,
-      cells: ["a.show.mkv", "404", "1.5 KB", "sonarr", "media:4"],
+      cells: ["a.show.mkv", "404", "1.5 KB", "sonarr", "waiting to be sent: refused"],
       caret: "rotate(90deg)",
     });
   });
@@ -104,46 +103,37 @@ describe("paging broken entries", () => {
   });
 });
 
-describe("acting on one broken entry", () => {
-  it("rechecks it and refreshes shortly after", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    onTestFinished(() => {
-      vi.useRealTimers();
+describe("checking one broken entry again", () => {
+  it("says how it is and reloads the list", async () => {
+    const requests = await openBroken([brokenEntry("a.show")], {
+      "POST /api/repair/health/id%2Fa.show/check": () =>
+        Response.json({ entry_name: "a.show", status: "healthy", file_count: 3, broken_count: 0 }),
     });
-    const requests = await openBroken([brokenEntry("a/b c")], {
-      "POST /api/repair/health/a%2Fb%20c/check": () => new Response("", { status: 202 }),
-    });
-    await click("#brokenTableBody [data-action='recheck-entry']");
     const before = requests.length;
-    await vi.advanceTimersByTimeAsync(800);
+    await click("#brokenTableBody [data-action='check-entry']");
 
     expect({
       posted: mutations(requests),
       toasts: toasts("success"),
       detailHidden: element("#brokenTableBody > tr:nth-child(2)", HTMLElement).classList.contains("hidden"),
       refreshed: requests
-        .slice(before)
+        .slice(before + 1)
         .map((request) => request.url)
         .toSorted(),
     }).toStrictEqual({
-      posted: [{ url: "/api/repair/health/a%2Fb%20c/check", method: "POST", body: "" }],
-      toasts: ["Recheck started for a/b c"],
+      posted: [{ url: "/api/repair/health/id%2Fa.show/check", method: "POST", body: "" }],
+      toasts: ["a.show is healthy"],
       detailHidden: true,
       refreshed: ["/api/repair/health?status=broken", "/api/repair/status"],
     });
   });
 
-  it("fixes it after asking", async () => {
-    const requests = await openBroken([brokenEntry(XSS)], { "POST /api/repair/fix": () => Response.json({}) });
-    const reloads = stubReload();
-    await click("#brokenTableBody [data-action='fix-entry']");
-    const asked = await answerConfirm("ok");
-
-    expect({ asked, posted: mutations(requests), reloads: reloads.count, toasts: toasts("success") }).toStrictEqual({
-      asked: `Send delete + re-search for "${XSS}" to its Arr?`,
-      posted: [{ url: "/api/repair/fix", method: "POST", body: JSON.stringify({ names: [XSS] }) }],
-      reloads: 1,
-      toasts: [`Fix started for ${XSS}`],
+  it("reports a refusal", async () => {
+    await openBroken([brokenEntry("a")], {
+      "POST /api/repair/health/id%2Fa/check": () => Response.json({ error: "busy" }, { status: 409 }),
     });
+    await click("#brokenTableBody [data-action='check-entry']");
+
+    expect(toasts("error")).toStrictEqual(["Check failed: busy"]);
   });
 });

@@ -76,6 +76,9 @@ func (r *Runtime) moved(ctx context.Context, from, to grab.State) {
 	r.log.Info().Str("grab_id", to.ID).Str("release", to.ReleaseName).Stringer("from", from.Phase).
 		Stringer("to", to.Phase).Str("reason", to.FailureReason).Stringer("verdict", to.FailureVerdict).
 		Msg("A grab moved")
+	if r.config.OnMove != nil {
+		r.config.OnMove(from, to)
+	}
 	if from.Phase == grab.PhaseProvider {
 		r.slotFreed(ctx, from.Active.Provider())
 	}

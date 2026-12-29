@@ -11,10 +11,10 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
@@ -56,20 +56,20 @@ func TestOpenFileFollowsTheReadAheadInItsContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
-	file := storage.NZBFile{Name: "movie.mkv", Size: size, FileType: storage.NZBFileTypeMedia, IsStored: true}
+	file := meta.File{Name: "movie.mkv", Size: size, Type: meta.TypeMedia, Stored: true}
 	for i := range segCount {
 		off := int64(i * segSize)
 		id := fmt.Sprintf("<ahead-%d@nntpd>", i)
 		srv.AddArticle(id, nntpd.Encode(nntpd.Pattern(off, segSize), "movie.mkv", i+1, size, off))
-		file.Segments = append(file.Segments, storage.NZBSegment{
+		file.Segments = append(file.Segments, meta.Segment{
 			Number: i + 1, MessageID: id, Bytes: segSize, StartOffset: off, EndOffset: off + segSize - 1,
 		})
 	}
-	u := newReadAheadUsenet(t, srv, file)
+	u, source := newReadAheadUsenet(t, srv, file)
 
 	ahead := &reader.ReadAhead{}
 	ahead.Set(0, size, 0)
-	h, err := u.OpenFileWithRetention(reader.WithReadAhead(t.Context(), ahead), "nzb", file.Name, RetentionDelivery)
+	h, err := u.OpenFile(reader.WithReadAhead(t.Context(), ahead), source, RetentionDelivery)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,9 +97,9 @@ func TestOpenFileFollowsTheReadAheadInItsContext(t *testing.T) {
 func newReadAheadUsenet(
 	t *testing.T,
 	srv *nntpd.Server,
-	file storage.NZBFile,
+	file meta.File,
 	opts ...nntp.ClientOption,
-) *Usenet {
+) (*Usenet, Source) {
 	t.Helper()
 	g := task.NewRoot(t.Context(), "test", zerolog.Nop())
 	t.Cleanup(func() {
@@ -114,10 +114,8 @@ func newReadAheadUsenet(
 	if err != nil {
 		t.Fatal(err)
 	}
-	metaStore := &NZBStorage{metaDir: t.TempDir(), codec: testCodec(t), logger: zerolog.Nop()}
-	if addErr := metaStore.AddNZB(&storage.NZB{ID: "nzb", Files: []storage.NZBFile{file}}); addErr != nil {
-		t.Fatal(addErr)
-	}
+	manifests := testManifests(t)
+	source := addManifest(t, manifests, "nzb", file)
 	scheduler, err := reader.NewFetchScheduler(g.Child("scheduler"), 4)
 	if err != nil {
 		t.Fatal(err)
@@ -131,10 +129,10 @@ func newReadAheadUsenet(
 		bufferPools:    pools,
 		fetchScheduler: scheduler,
 		nntp:           client,
-		nzbStorage:     metaStore,
+		manifests:      manifests,
 		logger:         zerolog.Nop(),
 		prefetchSize:   1 << 20,
 		failedFiles:    xsync.NewMap[string, failedFile](),
 		fs:             xsync.NewMap[string, *fsEntry](),
-	}
+	}, source
 }

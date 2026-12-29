@@ -11,12 +11,10 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 	"github.com/rs/zerolog"
 
-	internalconfig "github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	mountconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 func TestChildStableAttrIsDeterministic(t *testing.T) {
@@ -121,8 +119,7 @@ func TestRefreshExistingChildUpdatesRetainedDirModTime(t *testing.T) {
 		t.Fatal("failed to add test child")
 	}
 
-	var managerInstance manager.Manager
-	info := managerInstance.RootInfo()
+	info := librarytest.New(t).RootInfo()
 
 	retained := root.refreshExistingChild("shows", info)
 	if retained != inode {
@@ -145,15 +142,14 @@ func TestRefreshExistingChildRejectsKindMismatch(t *testing.T) {
 		t.Fatal("failed to add test child")
 	}
 
-	var managerInstance manager.Manager
-	if root.refreshExistingChild("video.mkv", managerInstance.RootInfo()) != nil {
+	if root.refreshExistingChild("video.mkv", librarytest.New(t).RootInfo()) != nil {
 		t.Fatal("directory info must not refresh a retained file node")
 	}
 }
 
 func TestSetEntryOutUsesFileTimestampFallback(t *testing.T) {
 	t.Parallel()
-	info := &manager.FileInfo{}
+	info := &library.FileInfo{}
 	mountConfig := &mountconfig.FuseConfig{}
 	dir := &Dir{config: mountConfig}
 	file := NewFile(nil, mountConfig, info, logger.NewRateLimitedLogger())
@@ -181,28 +177,11 @@ func TestSetEntryOutUsesFileTimestampFallback(t *testing.T) {
 	}
 }
 
-func testRemoteFileInfo(t *testing.T, size int64, addedOn time.Time) *manager.FileInfo {
+func testRemoteFileInfo(t *testing.T, size int64, addedOn time.Time) *library.FileInfo {
 	t.Helper()
-	managerInstance, _ := managertest.New(t, nil)
-
-	entry := &storage.Entry{
-		Protocol: internalconfig.ProtocolTorrent,
-		InfoHash: "test-hash",
-		Name:     "test-entry",
-		Size:     size,
-		Files: map[string]*storage.File{
-			"video.mkv": {
-				Name:     "video.mkv",
-				Size:     size,
-				InfoHash: "test-hash",
-				AddedOn:  addedOn,
-			},
-		},
-	}
-	if err := managerInstance.Storage().AddOrUpdate(entry); err != nil {
-		t.Fatalf("add test entry: %v", err)
-	}
-	info, err := managerInstance.GetTorrentFile(entry.Name, "video.mkv")
+	item := librarytest.Item("test-hash", "test-entry", librarytest.File("video.mkv", size))
+	item.CreatedAt = addedOn
+	info, err := librarytest.New(t, item).GetTorrentFile("test-entry", "video.mkv")
 	if err != nil {
 		t.Fatalf("get test file metadata: %v", err)
 	}
@@ -213,7 +192,7 @@ func TestLookupChildServesFreshListing(t *testing.T) {
 	t.Parallel()
 	info := testRemoteFileInfo(t, 1024, time.Unix(1_700_000_000, 0))
 	d := newDir(nil, "test-entry", "/__all__/test-entry", LevelFile, 0, nil, zerolog.Nop(), nil)
-	d.listing.Store(&dirListing{at: time.Now(), byName: map[string]*manager.FileInfo{info.Name(): info}})
+	d.listing.Store(&dirListing{at: time.Now(), byName: map[string]*library.FileInfo{info.Name(): info}})
 
 	got, errno := d.lookupChild(info.Name())
 	if errno != 0 {
@@ -235,7 +214,7 @@ func TestLookupChildServesFreshListing(t *testing.T) {
 func TestLookupChildDropsExpiredListing(t *testing.T) {
 	t.Parallel()
 	d := newDir(nil, "test-entry", "/__all__/test-entry", -1, 0, nil, zerolog.Nop(), nil)
-	d.listing.Store(&dirListing{at: time.Now().Add(-EntryTimeout), byName: map[string]*manager.FileInfo{"x": {}}})
+	d.listing.Store(&dirListing{at: time.Now().Add(-EntryTimeout), byName: map[string]*library.FileInfo{"x": {}}})
 
 	if _, errno := d.lookupChild("x"); errno == 0 {
 		t.Fatal("lookupChild served an expired listing")

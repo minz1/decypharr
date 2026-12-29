@@ -15,7 +15,6 @@ describe("the stats snapshot", () => {
       queue: {},
       arrs: { count: 0, names: [] },
       repair: {},
-      hearsay: { enabled: false },
     });
 
     expect({

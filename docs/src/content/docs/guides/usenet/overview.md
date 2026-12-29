@@ -161,35 +161,16 @@ provider aggressively drops idle sessions.
 }
 ```
 
-- `max_active_downloads`: Shared active-download limit for torrents and NZBs
+- `max_active_downloads`: How many files are copied into the download folder at once, torrents and NZBs together.
+  NZBs are read and checked two at a time, whatever this is set to
 - `processing_timeout`: Mark as bad if processing exceeds this
 
-### Availability Checking
+### Bad NZBs
 
-```json
-{
-  "usenet": {
-    "availability_sample_percent": 10,
-    "import_availability_sample_percent": 1
-  }
-}
-```
-
-Use `availability_sample_percent` for repair checks and
-`import_availability_sample_percent` for the availability gate when adding an NZB.
-
-- `100`: Check all segments (slow but accurate)
-- `10`: Check 10% (fast but may miss issues)
-- `1`: Quick import check (default)
-
-### Content Verification
-
-The availability check only proves that the articles exist. After it passes,
-decypharr also reads the head of each video file through the streaming stack
-and checks for a valid media container signature. This catches NZBs whose
-articles all exist but assemble into a broken stream (for example, RAR volumes
-in the wrong order). If the check fails, the NZB is marked failed and the Arr
-grabs a replacement release. The check reads one article per video file.
+Decypharr reads the NZB's articles to find its files before it reports the download as complete. When every provider
+answers that an article is missing, or an archive is broken, encrypted or of an unsupported kind, the NZB fails. With
+`auto_fail_bad_releases` on the [client profile](../../configuration/#client-profiles), the Arr then blocklists the
+release and searches again. Connection errors are retried and never fail a release.
 
 ## Disk Buffer
 
@@ -205,12 +186,9 @@ The default empty `disk_path` keeps the bounded streaming window in memory. Set 
 
 ## Health Checks and Replacement
 
-The health checker samples NZB article availability and can optionally validate
-each media file's container signature. If a file is definitively broken and is
-linked to an Arr item, `auto_repair` deletes it through Arr and triggers a
-replacement search. Connection and provider errors remain inconclusive and do
-not trigger replacement. See the [Health Checker & Repair guide](../repair/) for
-configuration and API details.
+A repair run checks that the articles of each NZB file still exist. When a file is definitively broken and its category
+belongs to a client profile with an Arr, Decypharr deletes it through the Arr and starts a search for a replacement.
+Connection and provider errors are inconclusive and never trigger a replacement. See the [Repair guide](../../repair/).
 
 ## Arr Integration
 
@@ -235,8 +213,7 @@ See [Sabnzbd Integration](./sabnzbd/) for details.
 ### Processing Timeouts
 
 - Increase `processing_timeout` for large files
-- Reduce `availability_sample_percent` for faster checks
-- Increase `max_active_downloads` if the system and providers have capacity
+- Increase `processing_max_connections` if your providers have capacity
 
 ### Incomplete Downloads
 
@@ -267,7 +244,6 @@ Full Usenet config with optimal settings:
     "read_ahead": "32MB",
     "body_pipeline_depth": 2,
     "processing_timeout": "15m",
-    "availability_sample_percent": 5,
     "disk_path": "/cache/usenet"
   }
 }

@@ -1,23 +1,24 @@
 package webdav
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 const streamCopyBufSize = 1 << 20
 
 func (h *Handler) StreamResponse(
-	entry *storage.Entry,
+	entry *library.Entry,
 	name string,
 	size int64,
 	w http.ResponseWriter,
@@ -42,14 +43,17 @@ func (h *Handler) StreamResponse(
 		client = "Unknown"
 	}
 
-	owner := manager.RewindOwnerApplication
+	owner := library.RewindOwnerApplication
 	cfg := h.config.Get()
 	if cfg.Mount.Type == config.MountTypeRclone &&
 		strings.EqualFold(cfg.Mount.Rclone.VfsCacheMode, "full") &&
 		strings.HasPrefix(strings.ToLower(client), "rclone/") {
-		owner = manager.RewindOwnerDownstream
+		owner = library.RewindOwnerDownstream
 	}
-	stream, err := h.manager.OpenStreamWithRewindOwner(r.Context(), entry, name, start, client, owner)
+	stream, err := h.library.OpenStreamWithRewindOwner(r.Context(), entry, name, start, client, owner)
+	if errors.Is(err, syscall.ESTALE) {
+		return customerror.NewError(err, http.StatusNotFound, "stale_file", false, false)
+	}
 	if err != nil {
 		return customerror.NewError(err, http.StatusInternalServerError, "server.internal_error", false, false)
 	}

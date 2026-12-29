@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 	"github.com/sirrobot01/decypharr/internal/core/runtime"
 	"github.com/sirrobot01/decypharr/internal/core/usenet"
+	"github.com/sirrobot01/decypharr/internal/task"
 )
 
 func TestAStopEndsARunNobodyCancelled(t *testing.T) {
@@ -148,6 +150,51 @@ func (p *sulkingPipeline) Run(ctx context.Context, _ usenet.Request) usenet.Pipe
 	p.runs++
 	<-ctx.Done()
 	return usenet.PipelineResult{FailureReason: "the release is no good"}
+}
+
+type deafPipeline struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *deafPipeline) Run(context.Context, usenet.Request) usenet.PipelineResult {
+	close(p.entered)
+	<-p.release
+	return usenet.PipelineResult{}
+}
+
+func TestWaitReturnsOnlyOnceEveryActorHas(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		deaf := &deafPipeline{entered: make(chan struct{}), release: make(chan struct{})}
+		h.config.Usenet, h.config.Timing.StopTimeout = deaf, time.Second
+		built, err := runtime.New(h.config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.runtime = built
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ended := make(chan error, 1)
+		var running sync.WaitGroup
+		defer running.Wait()
+		running.Go(func() { ended <- built.Run(ctx) })
+		settle()
+		h.add(nzbOf(h.site.post("Show.S01E02.mkv", video(partSize))))
+		<-deaf.entered
+		cancel()
+		after(time.Minute)
+		select {
+		case err = <-ended:
+			t.Errorf("Run returned %v while an actor was still running", err)
+		default:
+		}
+		close(deaf.release)
+		if err = <-ended; !errors.Is(err, task.ErrStopTimeout) {
+			t.Errorf("Run = %v, want ErrStopTimeout", err)
+		}
+	})
 }
 
 func TestAJudgementAfterTheDeadlineIsNotBelieved(t *testing.T) {

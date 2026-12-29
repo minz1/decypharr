@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 // fakeSession is one sequential body over data, the shape a manager session
@@ -56,7 +56,7 @@ func newTestReader(data []byte, mutate func(*fakeSession)) (*streamReader, *atom
 	r := &streamReader{
 		ctx:  context.Background(),
 		size: int64(len(data)),
-		dial: func(_ context.Context, off int64) (manager.StreamReader, error) {
+		dial: func(_ context.Context, off int64) (library.StreamReader, error) {
 			opens.Add(1)
 			s := &fakeSession{data: data, pos: off, failAt: -1}
 			if mutate != nil {

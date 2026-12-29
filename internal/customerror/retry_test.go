@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
-	"github.com/sirrobot01/decypharr/pkg/manager/link"
+	"github.com/sirrobot01/decypharr/pkg/library/link"
 )
 
 func TestRetryClassificationUsesWrappedMetadata(t *testing.T) {

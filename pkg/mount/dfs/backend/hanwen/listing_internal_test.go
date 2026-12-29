@@ -11,31 +11,19 @@ import (
 
 	"github.com/rs/zerolog"
 
-	internalconfig "github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	mountconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 func TestReaddirLeavesOutDeletedFiles(t *testing.T) {
 	t.Parallel()
-	mgr, _ := managertest.New(t, nil)
-	entry := &storage.Entry{
-		Protocol: internalconfig.ProtocolTorrent,
-		InfoHash: "test-hash",
-		Name:     "test-entry",
-		Files: map[string]*storage.File{
-			"kept.mkv": {Name: "kept.mkv", Size: 1, InfoHash: "test-hash", AddedOn: time.Unix(1_700_000_000, 0)},
-			"gone.mkv": {Name: "gone.mkv", Size: 1, InfoHash: "test-hash", Deleted: true},
-		},
-	}
-	if err := mgr.Storage().AddOrUpdate(entry); err != nil {
-		t.Fatal(err)
-	}
+	gone := librarytest.File("gone.mkv", 1)
+	gone.Deleted = true
+	shown := librarytest.New(t, librarytest.Item("test-hash", "test-entry", librarytest.File("kept.mkv", 1), gone))
 	fuseConfig := mountconfig.DefaultFuseConfig()
 	fuseConfig.CacheDir = t.TempDir()
 	root := task.NewRoot(context.WithoutCancel(t.Context()), "test", zerolog.Nop())
@@ -46,7 +34,7 @@ func TestReaddirLeavesOutDeletedFiles(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	vfsManager, err := vfs.NewManager(root.Child("vfs"), mgr, fuseConfig, logger.Discard())
+	vfsManager, err := vfs.NewManager(root.Child("vfs"), shown, fuseConfig, logger.Discard())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,20 +77,19 @@ func TestListingPublishedAfterAnInvalidationIsNotServed(t *testing.T) {
 		group.level = -1
 		generation := group.invalidations.Load()
 		invalidate()
-		group.publishListing(generation, []manager.FileInfo{*testDirInfo(t)})
+		group.publishListing(generation, []library.FileInfo{*testDirInfo(t)})
 		if _, errno := group.lookupChild(testDirInfo(t).Name()); errno == 0 {
 			t.Errorf("after invalidating %s, a listing read before it was served", name)
 		}
 	}
 
-	group.publishListing(group.invalidations.Load(), []manager.FileInfo{*testDirInfo(t)})
+	group.publishListing(group.invalidations.Load(), []library.FileInfo{*testDirInfo(t)})
 	if _, errno := group.lookupChild(testDirInfo(t).Name()); errno != 0 {
 		t.Errorf("a current listing was not served: %v", errno)
 	}
 }
 
-func testDirInfo(t *testing.T) *manager.FileInfo {
+func testDirInfo(t *testing.T) *library.FileInfo {
 	t.Helper()
-	var managerInstance manager.Manager
-	return managerInstance.RootInfo()
+	return librarytest.New(t).RootInfo()
 }

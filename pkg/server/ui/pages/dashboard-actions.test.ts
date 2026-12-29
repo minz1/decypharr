@@ -17,12 +17,12 @@ import { XSS } from "#ui/lib/testing/xss";
 
 const threePages = (): Response => page([torrent("aaaaaaaaaaaa", "One"), torrent("bbbbbbbbbbbb", "Two")], 3);
 
-const deletesOK = (url: string): Response => (url.includes("removeFromDebrid") ? new Response("") : twoTorrents());
+const deletesOK = (url: string): Response => (url.includes("removeFromLibrary") ? new Response("") : twoTorrents());
 
-const batchDeletesOK = (url: string): Response => (url.includes("hashes") ? new Response("") : twoTorrents());
+const batchDeletesOK = (url: string): Response => (url.includes("ids=") ? new Response("") : twoTorrents());
 
 const deletesFail = (url: string): Response =>
-  url.includes("removeFromDebrid") ? new Response("no", { status: 500 }) : twoTorrents();
+  url.includes("removeFromLibrary") ? new Response("no", { status: 500 }) : twoTorrents();
 
 const openMenu = (): HTMLElement => {
   rowControl(0, "td", HTMLElement).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
@@ -91,16 +91,17 @@ describe("the dashboard's filters", () => {
 });
 
 describe("deleting one torrent", () => {
-  it("asks, then deletes it under its category", async () => {
+  it("asks, then deletes it with its library files", async () => {
     const requests = await bootDashboard(deletesOK);
     await waitForRows(2);
-    rowControl(1, '[data-action="delete-debrid"]', HTMLButtonElement).click();
+    rowControl(1, '[data-action="delete-library"]', HTMLButtonElement).click();
     const asked = await answerConfirm("ok");
     await waitForAnyToast();
 
     expect({ asked, request: requests[1], toasts: toasts() }).toStrictEqual({
-      asked: "Are you sure you want to delete this torrent?",
-      request: { url: "/api/torrents/radarr/bbbbbbbbbbbb?removeFromDebrid=true", method: "DELETE" },
+      asked:
+        "Are you sure you want to delete this entry? This also removes the files from the library and the provider.",
+      request: { url: "/api/torrents/id-Movie.2024?removeFromLibrary=true", method: "DELETE" },
       toasts: ["Item deleted successfully"],
     });
   });
@@ -133,7 +134,7 @@ describe("the dashboard's selection", () => {
     check(rowControl(0, ".torrent-select", HTMLInputElement));
 
     expect({
-      batch: ["#batchDeleteBtn", "#batchDeleteDebridBtn"].map((id) =>
+      batch: ["#batchDeleteBtn", "#batchDeleteLibraryBtn"].map((id) =>
         element(id, HTMLButtonElement).classList.contains("hidden"),
       ),
       all: element("#selectAll", HTMLInputElement).checked,
@@ -150,7 +151,10 @@ describe("the dashboard's selection", () => {
 
     expect({ asked, request: requests[1], toasts: toasts() }).toStrictEqual({
       asked: "Delete 2 selected items?",
-      request: { url: "/api/torrents?hashes=aaaaaaaaaaaa,bbbbbbbbbbbb&removeFromDebrid=false", method: "DELETE" },
+      request: {
+        url: `/api/torrents?ids=${encodeURIComponent(`id-${XSS}`)},id-Movie.2024&removeFromLibrary=false`,
+        method: "DELETE",
+      },
       toasts: ["Deleted 2 items successfully"],
     });
   });
@@ -194,21 +198,21 @@ describe("deleting from the dashboard's context menu", () => {
     await waitForAnyToast();
 
     expect(requests[1]).toStrictEqual({
-      url: "/api/torrents/sonarr/aaaaaaaaaaaa?removeFromDebrid=false",
+      url: `/api/torrents/${encodeURIComponent(`id-${XSS}`)}?removeFromLibrary=false`,
       method: "DELETE",
     });
   });
 
-  it("removes the row's torrent from the provider", async () => {
+  it("removes the row's library files with it", async () => {
     const requests = await bootDashboard(deletesOK);
     await waitForRows(2);
     openMenu();
-    element('#torrentContextMenu [data-action="delete-debrid"]', HTMLElement).click();
+    element('#torrentContextMenu [data-action="delete-library"]', HTMLElement).click();
     await answerConfirm("ok");
     await waitForAnyToast();
 
     expect(requests[1]).toStrictEqual({
-      url: "/api/torrents/sonarr/aaaaaaaaaaaa?removeFromDebrid=true",
+      url: `/api/torrents/${encodeURIComponent(`id-${XSS}`)}?removeFromLibrary=true`,
       method: "DELETE",
     });
   });

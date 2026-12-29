@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
 // newStore loads a fresh installation in a temporary directory.
@@ -24,24 +25,24 @@ func TestUpdatePublishesIndependentSnapshots(t *testing.T) {
 	t.Parallel()
 	store := newStore(t)
 	before := store.Get()
-	beforeCategories := slices.Clone(before.Categories)
+	beforeTypes := slices.Clone(before.AllowedExt)
 	beforeToken := before.GetAuth().APIToken
 	var edited *config.Config
 	after, err := store.Update(func(next *config.Config) error {
 		edited = next
-		next.Categories = append(next.Categories, "added")
+		next.AllowedExt = append(next.AllowedExt, "added")
 		next.Auth.APIToken = "updated"
 		return next.SaveAuth(next.Auth)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited.Categories[len(edited.Categories)-1] = "mutated after publication"
+	edited.AllowedExt[len(edited.AllowedExt)-1] = "mutated after publication"
 	edited.Auth.APIToken = "mutated after publication"
-	if !slices.Equal(before.Categories, beforeCategories) || before.GetAuth().APIToken != beforeToken {
+	if !slices.Equal(before.AllowedExt, beforeTypes) || before.GetAuth().APIToken != beforeToken {
 		t.Fatal("previous snapshot changed")
 	}
-	if after.Categories[len(after.Categories)-1] != "added" || after.GetAuth().APIToken != "updated" {
+	if after.AllowedExt[len(after.AllowedExt)-1] != "added" || after.GetAuth().APIToken != "updated" {
 		t.Fatal("published snapshot shares mutable data with its editor")
 	}
 	auth := after.GetAuth()
@@ -58,13 +59,13 @@ func TestConcurrentConfigUpdatesKeepAllChanges(t *testing.T) {
 	t.Parallel()
 	store := newStore(t)
 	before := store.Get()
-	initialCount := len(before.Categories)
+	initialCount := len(before.AllowedExt)
 	var wg sync.WaitGroup
 	for i := range 12 {
 		wg.Go(func() {
 			_, err := store.Update(
 				func(next *config.Config) error {
-					next.Categories = append(next.Categories, strconv.Itoa(i))
+					next.AllowedExt = append(next.AllowedExt, strconv.Itoa(i))
 					return nil
 				},
 			)
@@ -75,16 +76,16 @@ func TestConcurrentConfigUpdatesKeepAllChanges(t *testing.T) {
 		wg.Go(func() {
 			for range 100 {
 				current := store.Get()
-				_ = slices.Clone(current.Categories)
+				_ = slices.Clone(current.AllowedExt)
 				_ = current.GetAuth()
 			}
 		})
 	}
 	wg.Wait()
-	if got := len(store.Get().Categories); got != initialCount+12 {
-		t.Fatalf("categories=%d, want %d", got, initialCount+12)
+	if got := len(store.Get().AllowedExt); got != initialCount+12 {
+		t.Fatalf("types=%d, want %d", got, initialCount+12)
 	}
-	if len(before.Categories) != initialCount {
+	if len(before.AllowedExt) != initialCount {
 		t.Fatal("old snapshot changed")
 	}
 }
@@ -112,7 +113,7 @@ func TestFailedSaveDoesNotPublishConfig(t *testing.T) {
 func TestStartupSettingsRequireRestart(t *testing.T) {
 	t.Parallel()
 	for _, field := range []string{
-		"workers", "retries", "schedule", "notifications", "categories", "download_folder", "always_rm_tracker_urls",
+		"workers", "retries", "schedule", "notifications", "profiles", "download_folder",
 	} {
 		t.Run(field, func(t *testing.T) {
 			t.Parallel()
@@ -124,15 +125,13 @@ func TestStartupSettingsRequireRestart(t *testing.T) {
 			case "retries":
 				after.Retries = 2
 			case "schedule":
-				after.RefreshInterval = "5m"
+				after.Repair.Interval = "5h"
 			case "notifications":
 				after.Notifications.Enabled = true
-			case "categories":
-				after.Categories = []string{"anime"}
+			case "profiles":
+				after.Profiles = []profile.Profile{{Name: "anime"}}
 			case "download_folder":
 				after.DownloadFolder = "/downloads/new"
-			case "always_rm_tracker_urls":
-				after.AlwaysRmTrackerUrls = true
 			}
 			if !before.RequiresRestart(&after) {
 				t.Fatal("startup setting did not require restart")

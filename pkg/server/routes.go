@@ -11,6 +11,7 @@ const gzipLevel = 5
 
 func (s *Server) WebRoutes() http.Handler {
 	r := chi.NewRouter()
+	r.Use(s.sameOriginMiddleware)
 
 	// Apply setup redirect middleware globally
 	r.Use(s.setupRedirectMiddleware)
@@ -43,48 +44,28 @@ func (s *Server) WebRoutes() http.Handler {
 		r.With(pageGzip).Get("/browse", s.BrowseHandler)
 		r.With(pageGzip).Get("/download", s.DownloadHandler)
 		r.With(pageGzip).Get("/repair", s.RepairHandler)
-		r.With(pageGzip).Get("/repair/reacquire", s.ReacquireHandler)
 		r.With(pageGzip).Get("/stats", s.StatsHandler)
 		r.With(pageGzip).Get("/settings", s.ConfigHandler)
 
 		// API routes
 		r.Route("/api", func(r chi.Router) {
-			// Arr management
-			r.Get("/arrs", s.handleGetArrs)
+			r.Get("/profiles", s.handleGetProfiles)
 			r.Post("/add", s.handleAddContent)
-			r.Get("/arr/reacquire/jobs", s.handleListArrReacquireJobs)
-			r.Get("/arr/reacquire/jobs/{id}", s.handleGetArrReacquireJob)
-			r.Post("/arr/reacquire/jobs/{id}/acknowledge", s.handleAcknowledgeArrReacquireJob)
-			r.Delete("/arr/reacquire/jobs", s.handleDeleteArrReacquireJobs)
-			r.Post("/arr/reacquire", s.handleArrReacquire)
-			r.Post("/arr/index/refresh", s.handleRefreshArrIndex)
-			r.Get("/arr/index", s.handleGetArrIndex)
-			r.Get("/arr/bindings", s.handleSearchArrBindings)
 
 			r.Get("/prune/status", s.handlePruneStatus)
 			r.Post("/prune/run", s.handlePruneRun)
 
-			// Repair / health-checker operations
-			r.Get("/repair/config", s.handleGetRepairConfig)
-			r.Put("/repair/config", s.handleUpdateRepairConfig)
 			r.Get("/repair/status", s.handleRepairStatus)
 			r.Post("/repair/run", s.handleRunRepair)
 			r.Post("/repair/stop", s.handleStopRepair)
-			r.Post("/repair/recheck/media", s.handleRecheckMedia)
-			r.Post("/repair/fix", s.handleFixBroken)
-			r.Post("/repair/clear", s.handleClearBroken)
-			r.Post("/repair/clear-state", s.handleClearRepairState)
 			r.Get("/repair/runs", s.handleListRepairRuns)
-			r.Get("/repair/runs/{id}", s.handleGetRepairRun)
-			r.Delete("/repair/runs", s.handleClearRepairRuns)
 			r.Get("/repair/health", s.handleListEntryHealth)
 			r.Get("/repair/health/{name}", s.handleGetEntryHealth)
-			r.Post("/repair/health/{name}/check", s.handleRecheckEntry)
+			r.Post("/repair/health/{name}/check", s.handleCheckEntry)
 
-			// Torrent management
 			r.Get("/torrents", s.handleGetTorrents)
-			r.Delete("/torrents/{category}/{hash}", s.handleDeleteTorrent)
-			r.Delete("/torrents", s.handleDeleteTorrents) // Fixed trailing slash
+			r.Delete("/torrents/{id}", s.handleDeleteTorrent)
+			r.Delete("/torrents", s.handleDeleteTorrents)
 
 			// Browse - WebDAV-style hierarchical file browser
 			r.Route("/browse", func(r chi.Router) {

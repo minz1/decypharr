@@ -6,7 +6,7 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/pkg/usenet/types"
 )
 
@@ -17,7 +17,7 @@ func TestReadAtSurfacesReaderCreationError(t *testing.T) {
 		volume: &types.Volume{
 			Name:     "movie.mkv",
 			Size:     10,
-			Segments: []storage.NZBSegment{{MessageID: "<a@b>", Bytes: 10, EndOffset: 9}},
+			Segments: []meta.Segment{{MessageID: "<a@b>", Bytes: 10, EndOffset: 9}},
 		},
 	}
 	_, err := file.ReadAt(make([]byte, 4), 0)

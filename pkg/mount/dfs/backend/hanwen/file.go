@@ -12,7 +12,7 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs"
 )
@@ -23,7 +23,7 @@ type File struct {
 
 	config *config.FuseConfig
 	rl     *logger.RateLimitedLogger
-	info   atomic.Pointer[manager.FileInfo]
+	info   atomic.Pointer[library.FileInfo]
 	vfs    *vfs.Manager
 }
 
@@ -36,7 +36,7 @@ var (
 func NewFile(
 	vfsManager *vfs.Manager,
 	config *config.FuseConfig,
-	info *manager.FileInfo,
+	info *library.FileInfo,
 	rl *logger.RateLimitedLogger,
 ) *File {
 	file := &File{
@@ -48,18 +48,18 @@ func NewFile(
 	return file
 }
 
-func (f *File) updateInfo(info *manager.FileInfo) {
+func (f *File) updateInfo(info *library.FileInfo) {
 	f.info.Store(info)
 }
 
-func (f *File) modTime(info *manager.FileInfo) time.Time {
+func (f *File) modTime(info *library.FileInfo) time.Time {
 	if modTime := info.ModTime(); !modTime.IsZero() {
 		return modTime
 	}
 	return time.Unix(0, 0)
 }
 
-func (f *File) infoForHandle(fh fs.FileHandle) *manager.FileInfo {
+func (f *File) infoForHandle(fh fs.FileHandle) *library.FileInfo {
 	if handle, ok := fh.(*Handle); ok && handle.info != nil {
 		return handle.info
 	}
@@ -104,7 +104,7 @@ func (f *File) Open(_ context.Context, _ uint32) (fs.FileHandle, uint32, syscall
 		reader, err = f.vfs.GetFile(info)
 		if err != nil {
 			log.Error().Err(err).Str("file", info.Name()).Msg("Failed to get reader at open")
-			return nil, 0, syscall.EIO
+			return nil, 0, readErrno(err)
 		}
 	}
 

@@ -1,11 +1,11 @@
 import { describeError } from "#ui/lib/common/errors";
 import { getJSON } from "#ui/lib/common/http";
 import { createToast } from "#ui/lib/common/toast";
-import { parseArrNames, parseEntries, parseRepairConfig, parseRepairStatus, parseRuns } from "#ui/lib/repair/api";
+import { parseEntries, parseRepairStatus, parseRuns } from "#ui/lib/repair/api";
 import { BROKEN_PAGE_SIZE, brokenView, renderBrokenPage } from "#ui/lib/repair/broken";
 import { clampPage, sortBroken } from "#ui/lib/repair/format";
 import { historyView, renderHistory } from "#ui/lib/repair/history";
-import { clearModalView, fillArrOptions, recheckView, runModalView } from "#ui/lib/repair/modals";
+import { runModalView } from "#ui/lib/repair/modals";
 import { renderBrokenCount, renderStatus, statusView } from "#ui/lib/repair/status";
 import type { RepairPage, RepairStatus } from "#ui/lib/repair/types";
 
@@ -17,11 +17,7 @@ const repairPage = (doc: Document): RepairPage => ({
   history: historyView(doc),
   broken: brokenView(doc),
   run: runModalView(doc),
-  clear: clearModalView(doc),
-  recheck: recheckView(doc),
   state: {
-    config: { autoRepair: false, verifyContent: false },
-    latest: undefined,
     wasRunning: false,
     timer: undefined,
     broken: [],
@@ -31,22 +27,6 @@ const repairPage = (doc: Document): RepairPage => ({
 
 const reportLoadFailure = (what: string, error: unknown): void => {
   createToast(`Failed to load ${what}: ${describeError(error)}`, "error");
-};
-
-const loadRepairConfig = async (page: RepairPage): Promise<void> => {
-  try {
-    page.state.config = parseRepairConfig(await getJSON("/api/repair/config"));
-  } catch (error) {
-    reportLoadFailure("repair config", error);
-  }
-};
-
-const loadArrs = async (page: RepairPage): Promise<void> => {
-  try {
-    fillArrOptions(page.recheck.arr, parseArrNames(await getJSON("/api/arrs")));
-  } catch (error) {
-    reportLoadFailure("arrs", error);
-  }
 };
 
 const loadHistory = async (page: RepairPage): Promise<void> => {
@@ -99,7 +79,6 @@ const scheduleStatusPoll = (page: RepairPage, status: RepairStatus, poll: () => 
 const loadStatus = async (page: RepairPage): Promise<void> => {
   try {
     const status = parseRepairStatus(await getJSON("/api/repair/status"));
-    page.state.latest = status;
     renderStatus(page.status, status);
     scheduleStatusPoll(page, status, () => {
       void loadStatus(page);
@@ -110,7 +89,7 @@ const loadStatus = async (page: RepairPage): Promise<void> => {
 };
 
 const loadAll = async (page: RepairPage): Promise<void> => {
-  await Promise.all([loadRepairConfig(page), loadStatus(page), loadHistory(page), loadArrs(page)]);
+  await Promise.all([loadStatus(page), loadHistory(page)]);
 };
 
 export { goToBrokenPage, loadAll, loadBroken, loadHistory, loadStatus, repairPage };

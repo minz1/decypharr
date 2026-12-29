@@ -15,9 +15,10 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/winfsp/cgofuse/fuse"
 
+	"github.com/sirrobot01/decypharr/internal/core/runtime"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs"
 )
@@ -154,7 +155,7 @@ func (f *FS) Readdir(
 
 	if path == "/" {
 		// Root directory - list all torrents/entries
-		entries := f.vfs.GetManager().GetEntries()
+		entries := f.vfs.Library().GetEntries()
 		for _, entry := range entries {
 			fill(entry.Name(), f.entryStat(&entry), 0)
 		}
@@ -171,10 +172,10 @@ func (f *FS) Readdir(
 
 	if len(parts) == 1 {
 		// First level directory (e.g., /__all__, /__bad__, /torrents, /nzbs, or a direct torrent)
-		_, children := f.vfs.GetManager().GetEntryChildren(groupOrTorrent)
+		_, children := f.vfs.Library().GetEntryChildren(groupOrTorrent)
 		if children == nil {
 			// Try as a direct torrent directory
-			_, children = f.vfs.GetManager().GetTorrentChildren(groupOrTorrent)
+			_, children = f.vfs.Library().GetTorrentChildren(groupOrTorrent)
 		}
 		for _, child := range children {
 			fill(child.Name(), f.entryStat(&child), 0)
@@ -187,7 +188,7 @@ func (f *FS) Readdir(
 	torrentName := parts[1]
 
 	// get the torrent's children (files)
-	_, children := f.vfs.GetManager().GetTorrentChildren(torrentName)
+	_, children := f.vfs.Library().GetTorrentChildren(torrentName)
 	for _, child := range children {
 		fill(child.Name(), f.entryStat(&child), 0)
 	}
@@ -197,7 +198,7 @@ func (f *FS) Readdir(
 
 // entryStat creates a fuse.Stat_t for a FileInfo entry
 // This is used by Readdir to provide file type information to clients like Samba.
-func (f *FS) entryStat(info *manager.FileInfo) *fuse.Stat_t {
+func (f *FS) entryStat(info *library.FileInfo) *fuse.Stat_t {
 	stat := &fuse.Stat_t{
 		Uid:     f.config.UID,
 		Gid:     f.config.GID,
@@ -262,7 +263,7 @@ func (f *FS) OpenEx(path string, fi *fuse.FileInfo_t) int {
 		reader, getFileErr = f.vfs.GetFile(info)
 		if getFileErr != nil {
 			f.logger.Error().Err(getFileErr).Str("path", path).Msg("Failed to get DFS stream file")
-			return -fuse.EIO
+			return readErrno(getFileErr)
 		}
 	}
 
@@ -341,6 +342,13 @@ func (f *FS) Read(path string, buff []byte, off int64, fh uint64) int {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return -fuse.ETIMEDOUT
 	}
+	return readErrno(err)
+}
+
+func readErrno(err error) int {
+	if errors.Is(err, syscall.ESTALE) {
+		return -fuse.ENOENT
+	}
 	return -fuse.EIO
 }
 
@@ -403,9 +411,9 @@ func (f *FS) Unlink(path string) int {
 		return -fuse.EISDIR
 	}
 
-	if removeEntryErr := f.vfs.GetManager().RemoveEntry(info); removeEntryErr != nil {
+	if removeEntryErr := f.vfs.Remove(f.ctx, info); removeEntryErr != nil {
 		f.logger.Error().Err(removeEntryErr).Str("file", info.Name()).Msg("Failed to remove file")
-		return -fuse.EIO
+		return removeErrno(removeEntryErr)
 	}
 
 	return 0
@@ -427,12 +435,19 @@ func (f *FS) Rmdir(path string) int {
 		return -fuse.ENOTDIR
 	}
 
-	if removeEntryErr := f.vfs.GetManager().RemoveEntry(info); removeEntryErr != nil {
+	if removeEntryErr := f.vfs.Remove(f.ctx, info); removeEntryErr != nil {
 		f.logger.Error().Err(removeEntryErr).Str("dir", info.Name()).Msg("Failed to remove directory")
-		return -fuse.EIO
+		return removeErrno(removeEntryErr)
 	}
 
 	return 0
+}
+
+func removeErrno(err error) int {
+	if errors.Is(err, runtime.ErrItemInUse) {
+		return -fuse.EBUSY
+	}
+	return -fuse.EIO
 }
 
 // Access checks file access permissions
@@ -443,7 +458,7 @@ func (f *FS) Access(_ string, _ uint32) int {
 }
 
 // getFileInfo resolves a path to FileInfo.
-func (f *FS) getFileInfo(path string) (*manager.FileInfo, error) {
+func (f *FS) getFileInfo(path string) (*library.FileInfo, error) {
 	parts := splitPath(path)
 	if len(parts) == 0 {
 		return nil, os.ErrNotExist
@@ -454,7 +469,7 @@ func (f *FS) getFileInfo(path string) (*manager.FileInfo, error) {
 	// Check if it's a top-level entry (from GetEntries)
 	if len(parts) == 1 {
 		// First check if it's one of the special directories or version.txt
-		entries := f.vfs.GetManager().GetEntries()
+		entries := f.vfs.Library().GetEntries()
 		for _, entry := range entries {
 			if entry.Name() == name {
 				// Return a copy to avoid modifying the original
@@ -463,7 +478,7 @@ func (f *FS) getFileInfo(path string) (*manager.FileInfo, error) {
 			}
 		}
 		// Not found in root entries, try as a torrent in one of the groups
-		return f.vfs.GetManager().GetTorrentEntry(name)
+		return f.vfs.Library().GetTorrentEntry(name)
 	}
 
 	// Depth 2: could be a torrent inside __all__, or a file inside a torrent
@@ -472,7 +487,7 @@ func (f *FS) getFileInfo(path string) (*manager.FileInfo, error) {
 		entryName := parts[1]
 
 		// Check if first part is a special group (__all__, __bad__, torrents, nzbs)
-		_, children := f.vfs.GetManager().GetEntryChildren(groupOrTorrent)
+		_, children := f.vfs.Library().GetEntryChildren(groupOrTorrent)
 		for _, child := range children {
 			if child.Name() == entryName {
 				info := child
@@ -481,14 +496,14 @@ func (f *FS) getFileInfo(path string) (*manager.FileInfo, error) {
 		}
 
 		// Otherwise treat first part as torrent name and second as filename
-		return f.vfs.GetManager().GetTorrentFile(groupOrTorrent, entryName)
+		return f.vfs.Library().GetTorrentFile(groupOrTorrent, entryName)
 	}
 
 	// Depth 3+: file within a torrent inside a group
 	// Path: /group/torrent/file
 	torrentName := parts[1]
 	filename := strings.Join(parts[2:], "/")
-	return f.vfs.GetManager().GetTorrentFile(torrentName, filename)
+	return f.vfs.Library().GetTorrentFile(torrentName, filename)
 }
 
 // splitPath splits a path into components.
@@ -522,7 +537,7 @@ type HandleManager struct {
 
 // FileHandle represents an open file.
 type FileHandle struct {
-	info   *manager.FileInfo
+	info   *library.FileInfo
 	reader vfs.File
 }
 
@@ -536,7 +551,7 @@ func NewHandleManager() *HandleManager {
 }
 
 // Create creates a new handle.
-func (h *HandleManager) Create(info *manager.FileInfo, reader vfs.File) uint64 {
+func (h *HandleManager) Create(info *library.FileInfo, reader vfs.File) uint64 {
 	// One atomic step: a Load-then-Add pair hands concurrent opens the same
 	// ID, and the second Store silently orphans the first handle's reader.
 	fh := h.nextFH.Add(1) - 1

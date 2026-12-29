@@ -1,12 +1,16 @@
 package runtime
 
 import (
+	"cmp"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/core/provider"
 	"github.com/sirrobot01/decypharr/internal/core/store"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
+	"github.com/sirrobot01/decypharr/internal/utils"
 )
 
 const unmatched = -1
@@ -58,7 +62,7 @@ func pair(held []store.LibraryFileSnapshot, given []offer, rules []likeness) []i
 	return out
 }
 
-func lacking(filesJSON string, wanted []store.LibraryFileSnapshot) (map[string]bool, error) {
+func MatchFiles(filesJSON string, held []store.LibraryFileSnapshot) (map[string]provider.File, error) {
 	files, err := provider.DecodeFiles(filesJSON)
 	if err != nil {
 		return nil, err
@@ -67,16 +71,25 @@ func lacking(filesJSON string, wanted []store.LibraryFileSnapshot) (map[string]b
 	for _, file := range files {
 		given = append(given, offer{name: file.Name, relPath: file.Path, size: file.Size})
 	}
-	var live []store.LibraryFileSnapshot
-	for _, file := range wanted {
-		if !file.Deleted {
-			live = append(live, file)
+	out := make(map[string]provider.File, len(held))
+	for i, at := range pair(held, given, sameContent()) {
+		if at != unmatched {
+			out[held[i].ID] = files[at]
 		}
 	}
+	return out, nil
+}
+
+func lacking(filesJSON string, wanted []store.LibraryFileSnapshot) (map[string]bool, error) {
+	live := slices.DeleteFunc(slices.Clone(wanted), func(file store.LibraryFileSnapshot) bool { return file.Deleted })
+	matched, err := MatchFiles(filesJSON, live)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
-	for i, at := range pair(live, given, sameContent()) {
-		if at == unmatched {
-			out[live[i].ID] = true
+	for _, file := range live {
+		if _, ok := matched[file.ID]; !ok {
+			out[file.ID] = true
 		}
 	}
 	return out, nil
@@ -124,4 +137,31 @@ func (r reserved) distinct(name string) string {
 	}
 	r.take(out)
 	return out
+}
+
+func MatchManifest(manifest meta.Manifest, held []store.LibraryFileSnapshot) map[string]meta.File {
+	files := make([]meta.File, 0, len(manifest.Files))
+	given := make([]offer, 0, len(manifest.Files))
+	for _, file := range manifest.Files {
+		if !file.Deleted {
+			files = append(files, file)
+			given = append(given, offer{name: elementName(file.Name, file.Name), relPath: file.Name, size: file.Size})
+		}
+	}
+	rules := append([]likeness{sameManifestName}, sameContent()...)
+	out := make(map[string]meta.File, len(held))
+	for i, at := range pair(held, given, rules) {
+		if at != unmatched {
+			out[held[i].ID] = files[at]
+		}
+	}
+	return out
+}
+
+func sameManifestName(held store.LibraryFileSnapshot, given offer) bool {
+	return held.Name == given.relPath
+}
+
+func elementName(name, relPath string) string {
+	return utils.PathElement(path.Base(cmp.Or(name, relPath)), "file")
 }

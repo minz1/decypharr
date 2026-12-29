@@ -8,8 +8,9 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	dfsconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 // A release grabbed again under the same name and size is a different entry
@@ -24,12 +25,8 @@ func TestCacheDoesNotServeAReplacedEntrysBytes(t *testing.T) {
 		filename = "show.mkv"
 		size     = int64(1 << 20)
 	)
-	entry := func(hash string, fill byte) (*storage.Entry, []byte) {
-		return &storage.Entry{
-			InfoHash: hash,
-			Name:     name,
-			Files:    map[string]*storage.File{filename: {Name: filename, Size: size}},
-		}, bytes.Repeat([]byte{fill}, int(size))
+	entry := func(hash string, fill byte) (*library.Entry, []byte) {
+		return librarytest.Entry(hash, name, librarytest.File(filename, size)), bytes.Repeat([]byte{fill}, int(size))
 	}
 	oldEntry, oldBytes := entry("old", 0xAA)
 	newEntry, newBytes := entry("new", 0xBB)

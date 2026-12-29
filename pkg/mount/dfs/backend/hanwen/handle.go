@@ -13,7 +13,7 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs"
 )
 
@@ -27,7 +27,7 @@ var (
 // Handle implements file operations using the new DFS implementation.
 type Handle struct {
 	file       *File
-	info       *manager.FileInfo
+	info       *library.FileInfo
 	content    []byte
 	streamFile vfs.File
 	closed     atomic.Bool
@@ -82,7 +82,14 @@ func (fh *Handle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadRe
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, syscall.ETIMEDOUT
 	}
-	return nil, syscall.EIO
+	return nil, readErrno(err)
+}
+
+func readErrno(err error) syscall.Errno {
+	if errors.Is(err, syscall.ESTALE) {
+		return syscall.ESTALE
+	}
+	return syscall.EIO
 }
 
 // readFromStaticContent handles static content.

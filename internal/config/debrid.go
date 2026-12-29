@@ -3,28 +3,24 @@ package config
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/request"
 )
 
 type Debrid struct {
-	Provider                     string   `json:"provider,omitempty"` // realdebrid, alldebrid, debridlink, torbox, premiumize
-	Name                         string   `json:"name,omitempty"`
-	APIKey                       string   `json:"api_key,omitempty"`
-	DownloadAPIKeys              []string `json:"download_api_keys,omitempty"`
-	DownloadUncached             bool     `json:"download_uncached,omitempty"`
-	RateLimit                    string   `json:"rate_limit,omitempty"` // 200/minute or 10/second
-	RepairRateLimit              string   `json:"repair_rate_limit,omitempty"`
-	DownloadRateLimit            string   `json:"download_rate_limit,omitempty"`
-	Proxy                        string   `json:"proxy,omitempty"`
-	UnpackRar                    bool     `json:"unpack_rar,omitempty"`
-	MinimumFreeSlot              int      `json:"minimum_free_slot,omitempty"` // Minimum active pots to use this debrid
-	Priority                     int      `json:"priority,omitempty"`          // Lower values are tried first
-	Limit                        int      `json:"limit,omitempty"`             // Maximum number of total torrents
-	TorrentsRefreshInterval      string   `json:"torrents_refresh_interval,omitempty"`
-	DownloadLinksRefreshInterval string   `json:"download_links_refresh_interval,omitempty"`
-	AutoExpireLinksAfter         string   `json:"auto_expire_links_after,omitempty"`
-	UserAgent                    string   `json:"user_agent,omitempty"`
+	Provider             string   `json:"provider,omitempty"` // realdebrid, alldebrid, debridlink, torbox, premiumize
+	Name                 string   `json:"name,omitempty"`
+	APIKey               string   `json:"api_key,omitempty"`
+	DownloadAPIKeys      []string `json:"download_api_keys,omitempty"`
+	RateLimit            string   `json:"rate_limit,omitempty"` // 200/minute or 10/second
+	DownloadRateLimit    string   `json:"download_rate_limit,omitempty"`
+	Proxy                string   `json:"proxy,omitempty"`
+	UnpackRar            bool     `json:"unpack_rar,omitempty"`
+	Priority             int      `json:"priority,omitempty"` // Lower values are tried first
+	Limit                int      `json:"limit,omitempty"`    // Maximum number of total torrents
+	AutoExpireLinksAfter string   `json:"auto_expire_links_after,omitempty"`
+	UserAgent            string   `json:"user_agent,omitempty"`
 
 	// Folder
 	Folder        string `json:"folder,omitempty"`          // Deprecated. Use Mount MountPath instead.
@@ -42,6 +38,9 @@ func (c *Config) updateDebrid(d Debrid) Debrid {
 	if d.Provider == "" {
 		d.Provider = d.Name
 	}
+	if d.Name == "" {
+		d.Name = d.Provider
+	}
 
 	var downloadKeys []string
 
@@ -55,12 +54,6 @@ func (c *Config) updateDebrid(d Debrid) Debrid {
 
 	if d.RateLimit == "" {
 		d.RateLimit = ProviderRateLimit(d.Provider)
-	}
-	if d.TorrentsRefreshInterval == "" {
-		d.TorrentsRefreshInterval = ProviderRefreshInterval(d.Provider)
-	}
-	if d.DownloadLinksRefreshInterval == "" {
-		d.DownloadLinksRefreshInterval = DefaultDownloadsRefreshInterval
 	}
 	if d.AutoExpireLinksAfter == "" {
 		d.AutoExpireLinksAfter = DefaultAutoExpireLinksAfter
@@ -88,8 +81,13 @@ func validateDebrids(debrids []Debrid) error {
 		return nil
 	}
 
+	names := map[string]bool{}
 	for _, debrid := range debrids {
-		// Basic field validation
+		name := strings.ToLower(debrid.Name)
+		if names[name] {
+			return fmt.Errorf("debrid %q is configured twice", debrid.Name)
+		}
+		names[name] = true
 		if debrid.APIKey == "" {
 			return errors.New("debrid api key is required")
 		}

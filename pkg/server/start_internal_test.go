@@ -12,9 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
 )
 
 // stopTimeout bounds every wait on a group in these tests.
@@ -65,11 +63,11 @@ func TestStartReportsListenFailure(t *testing.T) {
 	t.Cleanup(func() { _ = busy.Close() })
 	_, port, _ := net.SplitHostPort(busy.Addr().String())
 
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.BindAddress = "127.0.0.1"
 		cfg.Port = port
 	})
-	srv := New(t.Context(), mgr, store, logger.Discard(), nil)
+	srv := testServer(t, svc)
 	g := newGroup(t)
 	if err = srv.Start(g); err == nil {
 		t.Fatal("Start returned nil for a busy port")
@@ -83,11 +81,11 @@ func TestStartReportsListenFailure(t *testing.T) {
 // is left running and the group is not failed.
 func TestStartServesUntilItsGroupStops(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.BindAddress = "127.0.0.1"
 		cfg.Port = "0"
 	})
-	srv := New(t.Context(), mgr, store, logger.Discard(), nil)
+	srv := testServer(t, svc)
 	g := newGroup(t)
 	if err := srv.Start(g); err != nil {
 		t.Fatal(err)
@@ -107,11 +105,11 @@ func TestStartServesUntilItsGroupStops(t *testing.T) {
 // Start on a group that is already stopped starts nothing and says why.
 func TestStartOnAStoppedGroupRefuses(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.BindAddress = "127.0.0.1"
 		cfg.Port = "0"
 	})
-	srv := New(t.Context(), mgr, store, logger.Discard(), nil)
+	srv := testServer(t, svc)
 	g := newGroup(t)
 	stopGroup(t, g)
 	if err := srv.Start(g); err == nil {
@@ -123,11 +121,11 @@ func TestStartOnAStoppedGroupRefuses(t *testing.T) {
 func TestStartFinishesInFlightResponseOnStop(t *testing.T) {
 	t.Parallel()
 	addr, port := freeAddr(t)
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.BindAddress = "127.0.0.1"
 		cfg.Port = port
 	})
-	srv := New(t.Context(), mgr, store, logger.Discard(), nil)
+	srv := testServer(t, svc)
 	g := newGroup(t)
 	release := make(chan struct{})
 	srv.router = chi.NewRouter()
@@ -184,11 +182,11 @@ func getWhenListening(t *testing.T, url string) string {
 func TestStartClosesStreamsThatOutliveShutdownGrace(t *testing.T) {
 	t.Parallel()
 	addr, port := freeAddr(t)
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.BindAddress = "127.0.0.1"
 		cfg.Port = port
 	})
-	srv := New(t.Context(), mgr, store, logger.Discard(), nil)
+	srv := testServer(t, svc)
 	srv.shutdownGrace = 100 * time.Millisecond
 	g := newGroup(t)
 	srv.router = chi.NewRouter()
@@ -224,11 +222,11 @@ func TestStartClosesStreamsThatOutliveShutdownGrace(t *testing.T) {
 // Stopped closes once Serve has returned, and not before.
 func TestStoppedClosesWhenServeReturns(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.BindAddress = "127.0.0.1"
 		cfg.Port = "0"
 	})
-	srv := New(t.Context(), mgr, store, logger.Discard(), nil)
+	srv := testServer(t, svc)
 	stopped := srv.Stopped()
 	g := newGroup(t)
 	if err := srv.Start(g); err != nil {

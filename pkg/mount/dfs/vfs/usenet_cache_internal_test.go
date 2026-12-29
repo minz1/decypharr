@@ -13,26 +13,21 @@ import (
 
 	"github.com/rs/zerolog"
 
-	appconfig "github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	dfsconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs/ranges"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 type persistedNZBBackend struct {
-	entry    *storage.Entry
+	entry    *library.Entry
 	opens    atomic.Int64
 	tracks   atomic.Int64
 	untracks atomic.Int64
 	active   atomic.Int64
 }
 
-func (b *persistedNZBBackend) GetEntryByName(string, string) (*storage.Entry, error) {
-	return b.entry, nil
-}
-
-func (b *persistedNZBBackend) TrackStream(*storage.Entry, string, string) string {
+func (b *persistedNZBBackend) TrackStream(*library.Entry, string, string) string {
 	b.tracks.Add(1)
 	b.active.Add(1)
 	return "persisted-nzb"
@@ -45,20 +40,20 @@ func (b *persistedNZBBackend) UntrackStream(string) {
 
 func (b *persistedNZBBackend) OpenStream(
 	ctx context.Context,
-	entry *storage.Entry,
+	entry *library.Entry,
 	filename string,
 	offset int64,
 	_ string,
-) (manager.StreamReader, error) {
+) (library.StreamReader, error) {
 	return b.OpenStreamUntrackedForCache(ctx, entry, filename, offset)
 }
 
 func (b *persistedNZBBackend) OpenStreamUntrackedForCache(
 	context.Context,
-	*storage.Entry,
+	*library.Entry,
 	string,
 	int64,
-) (manager.StreamReader, error) {
+) (library.StreamReader, error) {
 	b.opens.Add(1)
 	return nil, errors.New("persisted DFS cache unexpectedly opened an upstream stream")
 }
@@ -78,14 +73,7 @@ func TestPersistedNZBUsesDFSCacheAndTracksStream(t *testing.T) {
 	}
 	seedPersistedItem(t, cacheDir, "cached-nzb", filename, want)
 
-	entry := &storage.Entry{
-		Name:     entryName,
-		InfoHash: "cached-nzb",
-		Protocol: appconfig.ProtocolNZB,
-		Files: map[string]*storage.File{
-			filename: {Name: filename, Size: fileSize},
-		},
-	}
+	entry := library.NewEntry(librarytest.NZB("cached-nzb", entryName, librarytest.File(filename, fileSize)))
 	backend := &persistedNZBBackend{entry: entry}
 	cfg := dfsconfig.DefaultFuseConfig()
 	cfg.CacheDir = cacheDir

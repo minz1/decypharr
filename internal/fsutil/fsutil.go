@@ -89,3 +89,63 @@ func addSetgid(dir string) error {
 	}
 	return os.Chmod(dir, info.Mode().Perm()|fs.ModeSetgid)
 }
+
+var ErrNotDirectory = errors.New("it is a symlink or no directory")
+
+func OpenRoot(path string) (*os.Root, error) {
+	path = filepath.Clean(path)
+	linked, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !linked.IsDir() {
+		return nil, ErrNotDirectory
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	return verified(root, linked)
+}
+
+func OpenDir(at *os.Root, name string, mode fs.FileMode, create bool) (*os.Root, error) {
+	made := false
+	info, err := at.Lstat(name)
+	if create && errors.Is(err, fs.ErrNotExist) {
+		err = at.Mkdir(name, mode.Perm())
+		made = err == nil
+		if made || errors.Is(err, fs.ErrExist) {
+			info, err = at.Lstat(name)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, ErrNotDirectory
+	}
+	child, err := at.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	if child, err = verified(child, info); err != nil {
+		return nil, err
+	}
+	if made && mode&fs.ModeSetgid != 0 {
+		if err = child.Chmod(".", info.Mode().Perm()|fs.ModeSetgid); err != nil {
+			return nil, errors.Join(err, child.Close())
+		}
+	}
+	return child, nil
+}
+
+func verified(opened *os.Root, seen fs.FileInfo) (*os.Root, error) {
+	info, err := opened.Stat(".")
+	if err == nil && !os.SameFile(seen, info) {
+		err = errors.New("it changed while it was opened")
+	}
+	if err != nil {
+		return nil, errors.Join(err, opened.Close())
+	}
+	return opened, nil
+}

@@ -8,9 +8,7 @@ import (
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
 )
 
 type debugBody struct {
@@ -45,11 +43,11 @@ func getDebugTasks(t *testing.T, server *Server) debugBody {
 
 func debugServer(t *testing.T) *Server {
 	t.Helper()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.UseAuth = true
 		cfg.Auth = &config.Auth{TokenOnly: true, APIToken: "debug-token"}
 	})
-	return New(t.Context(), mgr, store, logger.Discard(), nil)
+	return testServer(t, svc)
 }
 
 // The actors field is additive: with no runner wired it is an empty list next to the tasks.

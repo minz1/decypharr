@@ -41,38 +41,11 @@ chmod +x decypharr
 ./decypharr
 ```
 
-### "unsupported version" on startup
+### Going back to an older version
 
-Decypharr stops with a message like this, and the container restarts in a loop:
-
-```
-failed to create item stores: failed to create entries store: unsupported version: 4 (max: 3)
-```
-
-The database in your data directory uses a newer format than the running version can read. This happens when you
-move to a newer Decypharr tag and then go back. The newer build upgrades the database on first start, and older
-builds refuse the new format.
-
-**Upgrade Decypharr again.** A newer version reads every format. This is the quickest fix and it keeps all your
-data.
-
-### Restore a pre-upgrade copy
-
-A newer build also saves a copy of each database before it upgrades it. Restoring one returns your data to the
-moment of the upgrade, so anything done since is lost. Stop Decypharr, then:
-
-```bash
-cd /path/to/data/db
-for backup in *.v3.bak; do
-  mv "$backup" "${backup%.v3.bak}"
-done
-```
-
-Builds released before this safeguard do not save a copy. If there is no `.bak` file, delete the `db` directory.
-Decypharr rebuilds the library from your debrid providers on the next start, but the download queue and repair
-history are lost.
-
-Backup files are never deleted automatically. Remove them once you no longer plan to go back.
+Older versions keep their library in the `db` folder and do not read `decypharr.db`. `decypharr migrate` never changes
+the `db` folder, so an older version starts with the library as it was before the migration. Anything added since is
+missing there. Keep a backup of the whole data directory until you no longer plan to go back.
 
 ## Authentication Issues
 
@@ -85,6 +58,15 @@ Backup files are never deleted automatically. Remove them once you no longer pla
    ```
 2. Check token in `/config/config.json` (`api_token` field)
 3. Ensure Authorization header format: `Bearer YOUR_TOKEN`
+
+### "The request comes from another site"
+
+Decypharr compares the address in the browser with the `Host` header it receives. A reverse proxy without HTTPS that
+replaces that header makes them differ. Let the proxy pass the original one, for example in nginx:
+
+```nginx
+proxy_set_header Host $http_host;
+```
 
 ## Mount Issues
 
@@ -181,18 +163,7 @@ id your_username
 **Solutions:**
 
 1. Remove old torrents manually
-2. Configure slot management:
-   ```json
-   {
-     "debrids": [
-       {
-         "minimum_free_slot": 10,
-         "limit": 100
-       }
-     ]
-   }
-   ```
-3. Add backup provider
+2. Add a second provider. Decypharr uses it when the first is full
 
 ### Rate limit errors
 
@@ -250,15 +221,14 @@ Increase timeout:
 ```json
 {
   "usenet": {
-    "processing_timeout": "20m",
-    "import_availability_sample_percent": 1
+    "processing_timeout": "20m"
   }
 }
 ```
 
 ### Incomplete downloads
 
-1. Enable Repair and configure a schedule, or start a manual NZB repair.
+1. Enable scheduled repair, or start a repair run by hand.
 2. Check provider retention (old content may be incomplete)
 3. Try different provider
 
@@ -294,7 +264,7 @@ And per-provider:
    ```bash
    curl http://decypharr:8282/version
    ```
-2. **Verify credentials in Arr match config**
+2. **Verify the credentials in the Arr match its client profile**
 3. **Check firewall rules**
 4. **Try IP instead of hostname**
 
@@ -302,7 +272,7 @@ And per-provider:
 
 1. Check Decypharr logs for errors
 2. Verify Debrid provider has free slots
-3. Check `download_uncached` setting in Arr config
+3. Check `download_uncached` in the client profile
 4. Manually test adding torrent via Decypharr UI
 
 ### Files not importing
@@ -321,10 +291,10 @@ volumes:
 
 ```json
 {
-  "arrs": [
+  "profiles": [
     {
-      "name": "Sonarr",
-      "download_action": "symlink"  # For mounts
+      "name": "sonarr",
+      "download_action": "symlink"
     }
   ]
 }
@@ -352,12 +322,7 @@ docker stats decypharr
 
 **Solutions:**
 
-1. Reduce repair workers:
-   ```json
-   {
-     "repair": {"workers": 1}
-   }
-   ```
+1. Raise the repair `interval` so runs are less frequent
 2. Temporarily disable repair
 3. Check logs for errors/loops
 
@@ -419,9 +384,11 @@ For Rclone:
 - Try different Usenet provider
 - Check network bandwidth
 
-### Database growing large
+### Data directory growing large
 
-Config stored in `config.json` (text). No separate database.
+`decypharr.db` holds the library and stays small. The folders that grow are the caches (`mount.dfs.cache_dir`,
+`usenet.disk_path`, `share_cache.dir`) and `usenet/meta`, which holds one manifest per NZB. Set a size limit on the
+caches, and delete items you no longer need.
 
 If logs are large:
 
@@ -461,59 +428,46 @@ http://username:password@decypharr:8282/webdav/
 WebDAV has no local cache - streaming depends on Debrid/Usenet speed. For better performance, use DFS mount instead of
 WebDAV.
 
-## Repair Worker Issues
+## Repair Issues
 
-### Repair jobs stuck "Processing"
+### Broken files are not replaced
 
-1. **Raise workers:**
-   ```json
-   {"repair": {"workers": 10}}
-   ```
-2. **Check provider rate limits** (probes may be throttled by `repair_rate_limit` or `nntp_connection_percent`).
-3. **Restart Decypharr:**
-   ```bash
-   docker restart decypharr
-   ```
+1. The item's category must belong to a [client profile](../../guides/configuration/#client-profiles) with an `arr` block.
+2. Look for a tripped breaker in the last run. When many items of one provider break at once, Decypharr stops asking
+   for replacements. Fix the provider, or raise `breaker_threshold`.
+3. `GET /debug/outbox` lists the requests Decypharr still owes the Arr and why the last attempt failed.
 
-### False positives in repair
+### An item shows as broken but plays
 
-Lengthen `recheck_interval` so brief outages don't flap entries through `broken`, and turn off `auto_repair` to review brokens before they're acted on:
+Check it again from the Browse page, or with the API:
 
-```json
-{
-  "repair": {
-    "recheck_interval": "336h",
-    "auto_repair": false
-  }
-}
+```bash
+curl -X POST -H "Authorization: Bearer TOKEN" \
+  'http://localhost:8282/api/repair/health/My.Show.S01/check'
 ```
 
-Brokens then sit in the Browse UI with their reason; you can fire **Recheck health** on individual entries. Fixes should be triggered through the Arr integration.
+The mark goes away once every file of the item passes.
 
-### Repair not detecting issues
+### Repair never runs
 
-1. **Verify repair enabled and scheduled:**
-   ```json
-   {"repair": {"enabled": true, "schedule": "0 4 * * *"}}
-   ```
-2. **Check per-Arr skip:**
-   ```json
-   {
-     "arrs": [
-       {"skip_repair": false}
-     ]
-   }
-   ```
-3. **Trigger a sweep now:**
-   ```bash
-   curl -X POST -H "Authorization: Bearer TOKEN" \
-     http://localhost:8282/api/repair/run
-   ```
-4. **Force-recheck a specific entry:**
-   ```bash
-   curl -X POST -H "Authorization: Bearer TOKEN" \
-     'http://localhost:8282/api/repair/health/My.Show.S01/check'
-   ```
+Scheduled runs are off by default:
+
+```json
+{"repair": {"enabled": true, "interval": "24h"}}
+```
+
+Start a run now:
+
+```bash
+curl -X POST -H "Authorization: Bearer TOKEN" \
+  http://localhost:8282/api/repair/run
+```
+
+## Startup Issues
+
+### "the library of the previous version was not migrated"
+
+Run [`decypharr migrate`](../../guides/configuration/#migrating-from-an-older-version) before you start this version.
 
 ## Debugging
 

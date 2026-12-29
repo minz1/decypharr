@@ -1,9 +1,10 @@
 package stats
 
 import (
+	"time"
+
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
-	"github.com/sirrobot01/decypharr/pkg/hearsay"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 // Snapshot holds a point-in-time stats snapshot.
@@ -19,7 +20,6 @@ type Snapshot struct {
 	Queue         QueueStats        `json:"queue"`
 	Arrs          ArrStats          `json:"arrs"`
 	Repair        RepairStats       `json:"repair"`
-	Hearsay       hearsay.Status    `json:"hearsay"`
 }
 
 // AccessStats describes the network file servers that expose the library to
@@ -99,10 +99,10 @@ type MountStats struct {
 }
 
 type ActiveStreamStats struct {
-	Count    int                     `json:"count"`
-	Speed    int64                   `json:"speed"`
-	MaxSpeed int64                   `json:"max_speed"`
-	Streams  []*manager.ActiveStream `json:"streams"`
+	Count    int                    `json:"count"`
+	Speed    int64                  `json:"speed"`
+	MaxSpeed int64                  `json:"max_speed"`
+	Streams  []library.ActiveStream `json:"streams"`
 }
 
 type StorageStats struct {
@@ -122,7 +122,8 @@ type ArrStats struct {
 
 // RepairStats is the dashboard view of the repair system's state.
 type RepairStats struct {
-	Enabled bool           `json:"enabled"`
-	Active  bool           `json:"active"`
-	Health  map[string]int `json:"health,omitempty"`
+	Enabled   bool           `json:"enabled"`
+	Health    map[string]int `json:"health,omitempty"`
+	LastRun   *time.Time     `json:"last_run,omitempty"`
+	LastError string         `json:"last_error,omitempty"`
 }

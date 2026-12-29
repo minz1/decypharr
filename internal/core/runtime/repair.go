@@ -14,6 +14,7 @@ import (
 
 type RepairReport struct {
 	RunID     string
+	Checked   int
 	Broken    []string
 	Recovered []string
 	Unknown   []string
@@ -38,12 +39,36 @@ type finding struct {
 func (r *Runtime) Repair(
 	ctx context.Context, source store.SightingSource, itemIDs ...string,
 ) (RepairReport, error) {
-	if r.config.Prober == nil {
-		return RepairReport{}, errors.New("repair: no prober is configured")
+	run := r.newRepairRun(source)
+	if err := r.repairs.wait(ctx, run); err != nil {
+		return RepairReport{RunID: run.ID}, err
 	}
-	r.repairing.Lock()
-	defer r.repairing.Unlock()
-	report := RepairReport{RunID: rand.Text()}
+	defer r.repairs.release()
+	return r.runRepair(ctx, run, itemIDs)
+}
+
+func (r *Runtime) newRepairRun(source store.SightingSource) RepairRun {
+	return RepairRun{ID: rand.Text(), Source: source, StartedAt: r.now()}
+}
+
+func (r *Runtime) runRepair(ctx context.Context, run RepairRun, itemIDs []string) (RepairReport, error) {
+	if r.config.Prober == nil {
+		return RepairReport{RunID: run.ID}, errors.New("repair: no prober is configured")
+	}
+	bounded, stop := context.WithCancel(ctx)
+	defer stop()
+	r.repairs.start(stop)
+	report, err := r.repair(bounded, run.ID, run.Source, itemIDs)
+	if r.config.OnRepair != nil {
+		r.config.OnRepair(run, report, err)
+	}
+	return report, err
+}
+
+func (r *Runtime) repair(
+	ctx context.Context, runID string, source store.SightingSource, itemIDs []string,
+) (RepairReport, error) {
+	report := RepairReport{RunID: runID}
 	items, err := r.store.ListLibraryItems(ctx)
 	if err != nil {
 		return report, fmt.Errorf("repair: %w", err)
@@ -59,6 +84,7 @@ func (r *Runtime) Repair(
 		}
 		found = append(found, seen)
 	}
+	report.Checked = len(found)
 	var problems []error
 	unseen := map[string]bool{}
 	for i := range found {
