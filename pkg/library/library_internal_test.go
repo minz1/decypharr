@@ -308,6 +308,9 @@ func readyAt(base string) func(outcome.PlacementContext, string) (string, outcom
 func linksOf(now func() time.Time, resolvers ...*fakeResolver) *Links {
 	links := NewLinks(nil, now, zerolog.Nop())
 	for _, resolver := range resolvers {
+		if links.owners[resolver.name] == nil {
+			links.owners[resolver.name] = resolver
+		}
 		links.accounts[resolver.name] = append(links.accounts[resolver.name], &linkAccount{
 			client: resolver, lifetime: time.Hour, billsRanges: resolver.name == "tb",
 		})
@@ -330,6 +333,7 @@ func TestALinkIsHeldUntilItExpiresOrIsRejected(t *testing.T) {
 	resolver := &fakeResolver{name: "rd", answer: readyAt("http://cdn")}
 	links := linksOf(func() time.Time { return now }, resolver)
 	entry := NewEntry(torrentItem("hash1", "Movie", "rd", "1"))
+	resolver.poll = listed(entry.Placements[0].FilesJSON)
 	get := func(want int) Link {
 		t.Helper()
 		got, err := links.Get(t.Context(), entry, fileOf(t, entry))
@@ -400,6 +404,9 @@ func TestAnAbsentTorrentEndsTheStreamAndIsReported(t *testing.T) {
 	resolver := &fakeResolver{
 		name: "rd", answer: func(placement outcome.PlacementContext, _ string) (string, outcome.Observation) {
 			return "", outcome.ConfirmedAbsent(placement, "gone")
+		},
+		poll: func(placement outcome.PlacementContext) provider.PollResult {
+			return provider.PollResult{Observation: outcome.ConfirmedAbsent(placement, "gone")}
 		},
 	}
 	var broken []string

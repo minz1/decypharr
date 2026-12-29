@@ -164,7 +164,8 @@ func (s *Service) linkAccounts() []library.LinkAccount {
 		}
 		for _, client := range account.downloads {
 			out = append(out, library.LinkAccount{
-				Client: client, Lifetime: lifetime, BillsRanges: account.config.Provider == torBox,
+				Owner: account.client, Client: client, Lifetime: lifetime,
+				BillsRanges: account.config.Provider == torBox,
 			})
 		}
 	}

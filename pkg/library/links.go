@@ -25,6 +25,7 @@ const (
 )
 
 type LinkAccount struct {
+	Owner       PlacementOwner
 	Client      provider.Client
 	Lifetime    time.Duration
 	BillsRanges bool
@@ -32,9 +33,16 @@ type LinkAccount struct {
 
 type LinkResolver interface {
 	Provider() string
-	AccountID() string
-	Poll(ctx context.Context, placement outcome.PlacementContext) provider.PollResult
 	ResolveLink(ctx context.Context, placement outcome.PlacementContext, fileLink string) (string, outcome.Observation)
+}
+
+type PlacementOwner interface {
+	Poll(ctx context.Context, placement outcome.PlacementContext) provider.PollResult
+}
+
+type locator struct {
+	value string
+	stale bool
 }
 
 type linkAccount struct {
@@ -50,6 +58,7 @@ type Link struct {
 	BillsRanges bool
 
 	key     string
+	locator string
 	account *linkAccount
 	expires time.Time
 }
@@ -61,20 +70,31 @@ type Links struct {
 
 	mu       sync.Mutex
 	accounts map[string][]*linkAccount
+	owners   map[string]PlacementOwner
 	held     map[string]Link
+	locators map[string]locator
 }
 
 func NewLinks(accounts []LinkAccount, now func() time.Time, log zerolog.Logger) *Links {
 	if now == nil {
 		now = time.Now
 	}
-	l := &Links{now: now, log: log, accounts: map[string][]*linkAccount{}, held: map[string]Link{}}
+	l := &Links{
+		now: now, log: log, accounts: map[string][]*linkAccount{}, owners: map[string]PlacementOwner{},
+		held: map[string]Link{}, locators: map[string]locator{},
+	}
 	for _, account := range accounts {
 		lifetime := account.Lifetime
 		if lifetime <= 0 {
 			lifetime = defaultLinkLifetime
 		}
 		name := account.Client.Provider()
+		if l.owners[name] == nil {
+			l.owners[name] = account.Client
+		}
+		if account.Owner != nil {
+			l.owners[name] = account.Owner
+		}
 		l.accounts[name] = append(l.accounts[name], &linkAccount{
 			client: account.Client, lifetime: lifetime, billsRanges: account.BillsRanges,
 		})
@@ -101,13 +121,65 @@ func (l *Links) Get(ctx context.Context, entry *Entry, file store.LibraryFileSna
 func (l *Links) Reject(bad Link, cause *link.Error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.held[bad.key].URL == bad.URL {
+	current, held := l.held[bad.key]
+	if held && current.URL == bad.URL {
 		delete(l.held, bad.key)
 	}
-	if cause == nil || !cause.ShouldDisableAccount() || bad.account == nil {
+	if cause != nil && cause.ShouldDisableAccount() {
+		if bad.account != nil {
+			l.restLocked(bad.account, cause.Code)
+		}
 		return
 	}
-	l.restLocked(bad.account, cause.Code)
+	if known, polled := l.locators[bad.key]; !held || current.URL == bad.URL {
+		if !polled || known.value == bad.locator {
+			l.noteLocked(bad.key, locator{value: bad.locator, stale: true})
+		}
+	}
+}
+
+func (l *Links) noteLocked(key string, noted locator) {
+	if len(l.locators) >= maxHeldLinks {
+		clear(l.locators)
+	}
+	l.locators[key] = noted
+}
+
+func (l *Links) stored(key string, entry *Entry, file store.LibraryFileSnapshot) string {
+	l.mu.Lock()
+	known, noted := l.locators[key]
+	l.mu.Unlock()
+	if noted {
+		if known.stale {
+			return ""
+		}
+		return known.value
+	}
+	for _, held := range entry.Placements {
+		if held.Key == entry.Active {
+			if found := locatorIn(held.FilesJSON, entry, file); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}
+
+func (l *Links) polled(
+	ctx context.Context, key string, entry *Entry, file store.LibraryFileSnapshot,
+) (string, error) {
+	seen := l.owners[entry.Active.Provider].Poll(ctx, entry.placement())
+	if seen.Observation.Kind() != outcome.ObsReady {
+		return "", refusal(seen.Observation)
+	}
+	found := locatorIn(seen.FilesJSON, entry, file)
+	if found == "" {
+		return "", link.NewPermanentError(link.ErrFileNotAvailable, "file_not_available")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.noteLocked(key, locator{value: found})
+	return found, nil
 }
 
 func (l *Links) restLocked(account *linkAccount, reason string) {
@@ -164,31 +236,49 @@ func (l *Links) resolve(
 	case len(accounts) == 0:
 		return Link{}, link.NewRetryableError(link.ErrNoActiveAccount, "no_active_account")
 	}
-	placement := entry.placement()
-	locator, err := locate(ctx, accounts[0].client, placement, entry, file)
+	address := l.stored(key, entry, file)
+	if address != "" {
+		resolved, seen, err := l.ask(ctx, key, entry, address, accounts)
+		if err == nil || !locatorRefused(seen) {
+			return resolved, err
+		}
+	}
+	fresh, err := l.polled(ctx, key, entry, file)
 	if err != nil {
 		return Link{}, err
 	}
-	var problem error
+	resolved, _, err := l.ask(ctx, key, entry, fresh, accounts)
+	return resolved, err
+}
+
+func locatorRefused(seen outcome.Observation) bool {
+	kind := seen.Kind()
+	return kind == outcome.ObsConfirmedAbsent || kind == outcome.ObsProviderRejected || kind == outcome.ObsInvalid
+}
+
+func (l *Links) ask(
+	ctx context.Context, key string, entry *Entry, address string, accounts []*linkAccount,
+) (Link, outcome.Observation, error) {
+	var last outcome.Observation
 	for _, account := range accounts {
-		url, seen := account.client.ResolveLink(ctx, placement, locator)
+		url, seen := account.client.ResolveLink(ctx, entry.placement(), address)
 		if seen.Kind() == outcome.ObsReady && url != "" {
 			resolved := Link{
-				URL: url, Provider: entry.Active.Provider, BillsRanges: account.billsRanges, key: key, account: account,
-				expires: l.now().Add(account.lifetime),
+				URL: url, Provider: entry.Active.Provider, BillsRanges: account.billsRanges, key: key, locator: address,
+				account: account, expires: l.now().Add(account.lifetime),
 			}
 			l.remember(resolved)
-			return resolved, nil
+			return resolved, seen, nil
 		}
-		problem = refusal(seen)
+		last = seen
 		if seen.Kind() != outcome.ObsAccountError {
-			return Link{}, problem
+			break
 		}
 		l.mu.Lock()
 		l.restLocked(account, seen.Reason())
 		l.mu.Unlock()
 	}
-	return Link{}, problem
+	return Link{}, last, refusal(last)
 }
 
 func (e *Entry) placement() outcome.PlacementContext {
@@ -202,27 +292,6 @@ func (e *Entry) placement() outcome.PlacementContext {
 		Provider: e.Active.Provider, AccountID: e.Active.AccountID, ProviderTorrentID: e.Active.ProviderTorrentID,
 		AddedAt: added,
 	}
-}
-
-func locate(
-	ctx context.Context, client LinkResolver, placement outcome.PlacementContext, entry *Entry,
-	file store.LibraryFileSnapshot,
-) (string, error) {
-	for _, held := range entry.Placements {
-		if held.Key == entry.Active {
-			if locator := locatorIn(held.FilesJSON, entry, file); locator != "" {
-				return locator, nil
-			}
-		}
-	}
-	polled := client.Poll(ctx, placement)
-	if polled.Observation.Kind() != outcome.ObsReady {
-		return "", refusal(polled.Observation)
-	}
-	if locator := locatorIn(polled.FilesJSON, entry, file); locator != "" {
-		return locator, nil
-	}
-	return "", link.NewPermanentError(link.ErrFileNotAvailable, "file_not_available")
 }
 
 func locatorIn(filesJSON string, entry *Entry, file store.LibraryFileSnapshot) string {
