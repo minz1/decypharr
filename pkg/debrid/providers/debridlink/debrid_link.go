@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"path"
 	"strconv"
 	"time"
 
@@ -163,36 +162,34 @@ func (dl *DebridLink) GetTorrent(ctx context.Context, torrentID string) (*types.
 func (dl *DebridLink) torrentFiles(torrentID string, data *_torrentInfo) map[string]types.File {
 	files := make(map[string]types.File, len(data.Files))
 	now := time.Now()
-	for _, f := range data.Files {
-		filePath := types.SafeFilePath(f.Name, f.ID)
-		if validateFileAllowedErr := dl.options.FileAllowed(filePath, f.Size); validateFileAllowedErr != nil {
+	listed := make([]types.File, len(data.Files))
+	for i, f := range data.Files {
+		listed[i] = types.File{
+			TorrentID: torrentID,
+			ID:        f.ID,
+			Size:      f.Size,
+			Path:      types.SafeFilePath(f.Name, f.ID),
+			Link:      f.DownloadURL,
+			Generated: now,
+		}
+	}
+	types.AssignNames(listed)
+	for _, file := range listed {
+		if validateFileAllowedErr := dl.options.FileAllowed(file.Path, file.Size); validateFileAllowedErr != nil {
 			continue
 		}
-		name := path.Base(filePath)
-		if _, exists := files[name]; exists {
-			name = filePath
-		}
-		link := types.DownloadLink{
+		file.DownloadLink = types.DownloadLink{
 			Debrid:       dl.config.Name,
 			Token:        dl.APIKey,
-			Filename:     name,
-			Size:         f.Size,
-			Link:         f.DownloadURL,
-			DownloadLink: f.DownloadURL,
+			Filename:     file.Name,
+			Size:         file.Size,
+			Link:         file.Link,
+			DownloadLink: file.Link,
 			Generated:    now,
 			ExpiresAt:    now.Add(dl.autoExpiresLinksAfter),
 		}
-		files[name] = types.File{
-			TorrentID:    torrentID,
-			ID:           f.ID,
-			Name:         name,
-			Size:         f.Size,
-			Path:         filePath,
-			Link:         f.DownloadURL,
-			Generated:    now,
-			DownloadLink: link,
-		}
-		dl.accountsManager.StoreDownloadLink(link)
+		files[file.Name] = file
+		dl.accountsManager.StoreDownloadLink(file.DownloadLink)
 	}
 	return files
 }

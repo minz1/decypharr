@@ -55,8 +55,7 @@ func (ad *AllDebrid) loadMagnetFiles(ctx context.Context, torrents []*types.Torr
 		}
 		for _, magnet := range res.Data.Magnets {
 			if t, ok := byID[magnet.ID.String()]; ok && magnet.Error == nil {
-				index := -1
-				t.Files = ad.flattenFiles(t.ID, magnet.Files, "", &index)
+				t.Files = ad.flattenFiles(t.ID, magnet.Files)
 			}
 		}
 	}

@@ -13,7 +13,7 @@ func TestSafeFilePath(t *testing.T) {
 		"/Show/Episode.mkv":        "Show/Episode.mkv",
 		"movie.mkv":                "movie.mkv",
 		"Mission: Impossible.mkv":  "Mission: Impossible.mkv",
-		"M:I-2.mkv":                "M:I-2.mkv",
+		"M:I-2.mkv":                "M_I-2.mkv",
 		"...And Justice.flac":      "...And Justice.flac",
 		"../../etc/passwd":         "etc/passwd",
 		"/etc/shadow":              "etc/shadow",
@@ -31,6 +31,9 @@ func TestSafeFilePath(t *testing.T) {
 		"Season 1/../Season 2/":    "Season 2",
 		"trailing/dir/..":          "trailing",
 		"name with spaces/ ep.mkv": "name with spaces/ ep.mkv",
+		"C:foo":                    "C_foo",
+		"show/d:ep.mkv":            "show/d_ep.mkv",
+		`C:\c:x`:                   "c_x",
 	} {
 		got := SafeFilePath(raw, "7")
 		if got != want {
@@ -56,6 +59,7 @@ func TestSafeName(t *testing.T) {
 		"..":                "id1",
 		".":                 "id1",
 		"a\x00b":            "a_b",
+		"C:foo":             "C_foo",
 	} {
 		if got := SafeName(raw, "id1"); got != want {
 			t.Errorf("SafeName(%q) = %q, want %q", raw, got, want)
@@ -63,5 +67,47 @@ func TestSafeName(t *testing.T) {
 	}
 	if got := SafeName("..", ".."); got != "_" {
 		t.Errorf("SafeName with a hostile id = %q", got)
+	}
+}
+
+func TestAssignNames(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("d", nameLimit) + "/same.mkv"
+	for name, tc := range map[string]struct{ paths, want []string }{
+		"unique base names stay": {
+			paths: []string{"a/one.mkv", "b/two.mkv"},
+			want:  []string{"one.mkv", "two.mkv"},
+		},
+		"shared base names are flattened": {
+			paths: []string{"Season 1/Ep 1.mkv", "Season 2/Ep 1.mkv", "Season 2/Ep 2.mkv"},
+			want:  []string{"Season 1 - Ep 1.mkv", "Season 2 - Ep 1.mkv", "Ep 2.mkv"},
+		},
+		"a root file keeps its name": {
+			paths: []string{"Ep.mkv", "Extras/Ep.mkv"},
+			want:  []string{"Ep.mkv", "Extras - Ep.mkv"},
+		},
+		"a flattened name never takes a real one": {
+			paths: []string{"A/x.mkv", "B/x.mkv", "A - x.mkv"},
+			want:  []string{"A - x (2).mkv", "B - x.mkv", "A - x.mkv"},
+		},
+		"equal paths are numbered": {
+			paths: []string{"x.mkv", "x.mkv", "x.mkv"},
+			want:  []string{"x.mkv", "x (2).mkv", "x (3).mkv"},
+		},
+		"an overlong path is not flattened": {
+			paths: []string{long, "e/same.mkv"},
+			want:  []string{"same.mkv", "e - same.mkv"},
+		},
+	} {
+		files := make([]File, len(tc.paths))
+		for i, filePath := range tc.paths {
+			files[i].Path = filePath
+		}
+		AssignNames(files)
+		for i, file := range files {
+			if file.Name != tc.want[i] || file.Path != tc.paths[i] {
+				t.Errorf("%s: %q is named %q, want %q", name, tc.paths[i], file.Name, tc.want[i])
+			}
+		}
 	}
 }

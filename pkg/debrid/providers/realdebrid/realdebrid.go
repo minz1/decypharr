@@ -273,16 +273,9 @@ func (r *RealDebrid) getSelectedFiles(
 	files := make(map[string]types.File)
 	selectedFiles := make([]types.File, 0)
 
-	for _, f := range data.Files {
-		if f.Selected == 1 {
-			filePath := types.SafeFilePath(f.Path, strconv.Itoa(f.ID))
-			selectedFiles = append(selectedFiles, types.File{
-				TorrentID: t.ID,
-				Name:      path.Base(filePath),
-				Path:      path.Base(filePath),
-				Size:      f.Bytes,
-				ID:        strconv.Itoa(f.ID),
-			})
+	for i, file := range namedFiles(t.ID, data) {
+		if data.Files[i].Selected == 1 {
+			selectedFiles = append(selectedFiles, file)
 		}
 	}
 
@@ -392,24 +385,16 @@ func (r *RealDebrid) handleRarArchive(
 		return r.handleRarFallback(t, data), nil
 	}
 
-	// Create lookup map for faster matching
-	fileMap := make(map[string]*types.File)
-	for i := range selectedFiles {
-		// RD converts special chars to '_' for RAR file paths
-		safeName := strings.NewReplacer("|", "_", "\"", "_", "\\", "_", "?", "_", "*", "_", ":", "_", "<", "_", ">", "_").
-			Replace(selectedFiles[i].Name)
-		fileMap[safeName] = &selectedFiles[i]
-	}
-
 	now := time.Now()
 
 	for _, rarFile := range rarFiles {
-		if file, exists := fileMap[rarFile.Name()]; exists {
+		if i, found := matchRarEntry(rarFile.Path, selectedFiles); found {
+			file := selectedFiles[i]
 			file.IsRar = true
 			file.ByteRange = rarFile.ByteRange()
 			file.Link = data.Links[0]
 			file.Generated = now
-			files[file.Name] = *file
+			files[file.Name] = file
 		} else if !rarFile.IsDirectory {
 			r.logger.Warn().Msgf("RAR file %s not found in torrent files", rarFile.Name())
 		}
@@ -422,25 +407,47 @@ func (r *RealDebrid) handleRarArchive(
 	return files, nil
 }
 
+func matchRarEntry(entry string, files []types.File) (int, bool) {
+	// RD converts special chars to '_' for RAR file paths
+	safe := strings.NewReplacer("|", "_", "\"", "_", "?", "_", "*", "_", ":", "_", "<", "_", ">", "_")
+	wanted := strings.Split(safe.Replace(strings.ReplaceAll(entry, `\`, "/")), "/")
+	best, depth, tied := 0, 0, false
+	for i := range files {
+		switch shared := sharedSuffix(wanted, strings.Split(safe.Replace(files[i].Path), "/")); {
+		case shared > depth:
+			best, depth, tied = i, shared, false
+		case shared == depth:
+			tied = true
+		}
+	}
+	return best, depth > 0 && !tied
+}
+
+func sharedSuffix(a, b []string) int {
+	n := 0
+	for n < len(a) && n < len(b) && a[len(a)-1-n] == b[len(b)-1-n] {
+		n++
+	}
+	return n
+}
+
+func namedFiles(torrentID string, data torrentInfo) []types.File {
+	files := make([]types.File, len(data.Files))
+	for i, f := range data.Files {
+		id := strconv.Itoa(f.ID)
+		files[i] = types.File{TorrentID: torrentID, ID: id, Size: f.Bytes, Path: types.SafeFilePath(f.Path, id)}
+	}
+	types.AssignNames(files)
+	return files
+}
+
 func (r *RealDebrid) getTorrentFiles(t *types.Torrent, data torrentInfo) map[string]types.File {
 	files := make(map[string]types.File)
-	idx := 0
-
-	for _, f := range data.Files {
-		name := path.Base(types.SafeFilePath(f.Path, strconv.Itoa(f.ID)))
-		if err := r.options.FileAllowed(name, f.Bytes); err != nil {
+	for _, file := range namedFiles(t.ID, data) {
+		if err := r.options.FileAllowed(path.Base(file.Path), file.Size); err != nil {
 			continue
 		}
-
-		file := types.File{
-			TorrentID: t.ID,
-			Name:      name,
-			Path:      name,
-			Size:      f.Bytes,
-			ID:        strconv.Itoa(f.ID),
-		}
-		files[name] = file
-		idx++
+		files[file.Name] = file
 	}
 	return files
 }

@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -344,7 +343,7 @@ func (tb *Torbox) GetTorrent(ctx context.Context, torrentID string) (*types.Torr
 		Files:            make(map[string]types.File),
 		Added:            data.CreatedAt,
 	}
-	tb.fillFiles(t, data, false)
+	tb.fillFiles(t, data)
 	t.Debrid = tb.config.Name
 
 	return t, nil
@@ -433,7 +432,7 @@ func (tb *Torbox) updateTorrentWithClient(
 		t.InfoHash = data.Hash
 	}
 
-	tb.fillFiles(t, data, true)
+	tb.fillFiles(t, data)
 	t.Debrid = tb.config.Name
 	return data, nil
 }
@@ -602,7 +601,7 @@ func (tb *Torbox) getTorrents(ctx context.Context, offset int) ([]*types.Torrent
 			InfoHash:         data.Hash,
 		}
 
-		tb.fillFiles(t, &data, false)
+		tb.fillFiles(t, &data)
 
 		torrents = append(torrents, t)
 	}
@@ -796,28 +795,22 @@ func (tb *Torbox) SupportsCheck() bool {
 	return true
 }
 
-func (tb *Torbox) fillFiles(t *types.Torrent, data *torboxInfo, flatPath bool) {
+func (tb *Torbox) fillFiles(t *types.Torrent, data *torboxInfo) {
 	t.Files = make(map[string]types.File)
-	for _, f := range data.Files {
-		filePath := types.SafeFilePath(f.Name, strconv.Itoa(f.ID))
-		fileName := path.Base(filePath)
+	listed := make([]types.File, len(data.Files))
+	for i, f := range data.Files {
+		id := strconv.Itoa(f.ID)
+		listed[i] = types.File{TorrentID: t.ID, ID: id, Size: f.Size, Path: types.SafeFilePath(f.Name, id)}
+		if data.DownloadFinished {
+			listed[i].Link = fmt.Sprintf("torbox://%s/%d", t.ID, f.ID)
+		}
+	}
+	types.AssignNames(listed)
+	for i, f := range data.Files {
 		if validateFileAllowedErr := tb.options.FileAllowed(f.AbsolutePath, f.Size); validateFileAllowedErr != nil {
 			continue
 		}
-		file := types.File{
-			TorrentID: t.ID,
-			ID:        strconv.Itoa(f.ID),
-			Name:      fileName,
-			Size:      f.Size,
-			Path:      filePath,
-		}
-		if flatPath {
-			file.Path = fileName
-		}
-		if data.DownloadFinished {
-			file.Link = fmt.Sprintf("torbox://%s/%d", t.ID, f.ID)
-		}
-		t.Files[fileName] = file
+		t.Files[listed[i].Name] = listed[i]
 	}
 	rootPath := data.Name
 	if len(t.Files) > 0 {

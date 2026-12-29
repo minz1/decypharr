@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -258,51 +257,32 @@ func getAlldebridStatus(statusCode int) types.TorrentStatus {
 	}
 }
 
-func (ad *AllDebrid) flattenFiles(
-	torrentID string,
-	files []MagnetFile,
-	parentPath string,
-	index *int,
-) map[string]types.File {
+func (ad *AllDebrid) flattenFiles(torrentID string, files []MagnetFile) map[string]types.File {
+	leaves := magnetLeaves(nil, torrentID, "", files)
+	types.AssignNames(leaves)
 	result := make(map[string]types.File)
-
-	for _, f := range files {
-		name := types.SafeFilePath(f.Name, strconv.Itoa(*index+1))
-		currentPath := name
-		if parentPath != "" {
-			currentPath = filepath.Join(parentPath, name)
+	index := 0
+	for _, file := range leaves {
+		if err := ad.options.FileAllowed(path.Base(file.Path), file.Size); err != nil {
+			continue
 		}
-
-		if f.Elements != nil {
-			subFiles := ad.flattenFiles(torrentID, f.Elements, currentPath, index)
-			for k, v := range subFiles {
-				if _, ok := result[k]; ok {
-					result[v.Path] = v
-				} else {
-					result[k] = v
-				}
-			}
-		} else {
-			fileName := path.Base(name)
-
-			if err := ad.options.FileAllowed(f.Name, f.Size); err != nil {
-				continue
-			}
-
-			*index++
-			file := types.File{
-				TorrentID: torrentID,
-				ID:        strconv.Itoa(*index),
-				Name:      fileName,
-				Size:      f.Size,
-				Path:      currentPath,
-				Link:      f.Link,
-			}
-			result[file.Name] = file
-		}
+		file.ID = strconv.Itoa(index)
+		index++
+		result[file.Name] = file
 	}
-
 	return result
+}
+
+func magnetLeaves(leaves []types.File, torrentID, parentPath string, files []MagnetFile) []types.File {
+	for _, f := range files {
+		filePath := path.Join(parentPath, types.SafeFilePath(f.Name, strconv.Itoa(len(leaves)+1)))
+		if f.Elements != nil {
+			leaves = magnetLeaves(leaves, torrentID, filePath, f.Elements)
+			continue
+		}
+		leaves = append(leaves, types.File{TorrentID: torrentID, Size: f.Size, Path: filePath, Link: f.Link})
+	}
+	return leaves
 }
 
 func (ad *AllDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.Torrent, error) {
@@ -347,8 +327,7 @@ func (ad *AllDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.T
 	t.Seeders = data.Seeders
 	if status == types.TorrentStatusDownloaded {
 		t.Progress = 100
-		index := -1
-		files := ad.flattenFiles(t.ID, data.Files, "", &index)
+		files := ad.flattenFiles(t.ID, data.Files)
 		t.Files = files
 	} else {
 		if data.Size > 0 {
@@ -402,8 +381,7 @@ func (ad *AllDebrid) updateTorrent(ctx context.Context, t *types.Torrent) (magne
 	t.Added = magnetAdded(data)
 	if status == types.TorrentStatusDownloaded {
 		t.Progress = 100
-		index := -1
-		files := ad.flattenFiles(t.ID, data.Files, "", &index)
+		files := ad.flattenFiles(t.ID, data.Files)
 		t.Files = files
 	} else {
 		if data.Size > 0 {

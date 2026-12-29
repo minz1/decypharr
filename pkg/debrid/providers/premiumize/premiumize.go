@@ -576,21 +576,24 @@ func (pm *Premiumize) filesForTransfer(
 
 func (pm *Premiumize) readTransferFiles(ctx context.Context, tr premiumizeTransfer) (transferTree, error) {
 	tree := transferTree{files: make(map[string]types.File), links: make([]string, 0)}
+	var found []types.File
 	if fileID := tr.FileID.String(); fileID != "" {
 		item, err := pm.itemDetails(ctx, pm.client, fileID)
 		if err != nil {
 			return transferTree{}, err
 		}
-		pm.addFile(tree.files, &tree.links, tr.ID, item.Name, item.Name, item.Size, item.ID, item.Link)
+		addFile(&found, tr.ID, item.Name, item.Name, item.Size, item.ID, item.Link)
+		pm.keepFiles(&tree, found)
 		tree.ready = item.Link != ""
 		tree.complete = tree.ready
 		return tree, nil
 	}
 	if folderID := tr.FolderID.String(); folderID != "" {
-		linked, unlinked, err := pm.addFolderFiles(ctx, tree.files, &tree.links, tr.ID, folderID, "")
+		linked, unlinked, err := pm.addFolderFiles(ctx, &found, tr.ID, folderID, "")
 		if err != nil {
 			return transferTree{}, err
 		}
+		pm.keepFiles(&tree, found)
 		tree.ready = linked > 0
 		tree.complete = unlinked == 0
 	}
@@ -620,8 +623,7 @@ func (pm *Premiumize) itemDetails(
 
 func (pm *Premiumize) addFolderFiles(
 	ctx context.Context,
-	files map[string]types.File,
-	links *[]string,
+	found *[]types.File,
 	transferID, folderID, prefix string,
 ) (int, int, error) {
 	var data folderListResponse
@@ -645,8 +647,7 @@ func (pm *Premiumize) addFolderFiles(
 		if item.Type == "folder" {
 			subLinked, subUnlinked, addFolderFilesErr := pm.addFolderFiles(
 				ctx,
-				files,
-				links,
+				found,
 				transferID,
 				item.ID,
 				itemPath,
@@ -663,44 +664,36 @@ func (pm *Premiumize) addFolderFiles(
 		} else {
 			unlinked++
 		}
-		pm.addFile(files, links, transferID, item.Name, itemPath, item.Size, item.ID, item.Link)
+		addFile(found, transferID, item.Name, itemPath, item.Size, item.ID, item.Link)
 	}
 	return linked, unlinked, nil
 }
 
-func (pm *Premiumize) addFile(
-	files map[string]types.File,
-	links *[]string,
-	transferID, name, itemPath string,
-	size int64,
-	id, link string,
-) {
-	if link == "" {
-		return
-	}
+func addFile(found *[]types.File, transferID, name, itemPath string, size int64, id, link string) {
 	if itemPath == "" {
 		itemPath = name
 	}
-	itemPath = types.SafeFilePath(itemPath, id)
-	if pm.options.FileAllowed(itemPath, size) != nil {
-		return
-	}
-	fileName := path.Base(itemPath)
-	if _, exists := files[fileName]; exists {
-		fileName = itemPath
-	}
-	if id != "" {
-		link = linkScheme + id
-	}
-	files[fileName] = types.File{
+	*found = append(*found, types.File{
 		TorrentID: transferID,
 		ID:        id,
-		Name:      fileName,
-		Path:      itemPath,
+		Path:      types.SafeFilePath(itemPath, id),
 		Size:      size,
 		Link:      link,
+	})
+}
+
+func (pm *Premiumize) keepFiles(tree *transferTree, found []types.File) {
+	types.AssignNames(found)
+	for _, file := range found {
+		if file.Link == "" || pm.options.FileAllowed(file.Path, file.Size) != nil {
+			continue
+		}
+		if file.ID != "" {
+			file.Link = linkScheme + file.ID
+		}
+		tree.files[file.Name] = file
+		tree.links = append(tree.links, file.Link)
 	}
-	*links = append(*links, link)
 }
 
 func (pm *Premiumize) GetDownloadLink(ctx context.Context, id string, file *types.File) (types.DownloadLink, error) {
