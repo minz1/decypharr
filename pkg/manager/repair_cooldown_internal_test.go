@@ -255,6 +255,37 @@ func TestTheBadRecheckWaitsForAnUntriedProvider(t *testing.T) {
 	}
 }
 
+func TestABootRecheckLeavesTheGrabWhileARestoredCooldownIsActive(t *testing.T) {
+	t.Parallel()
+	h := newCooldownHarness(t, decliner("a"), decliner("b"))
+	h.m.fixer.repairs.refuse(droppedHash, "a", time.Now().Add(-time.Hour))
+	h.m.fixer.repairs.refuse(droppedHash, "b", time.Now())
+	saveBad(t, h.m, h.entry, true)
+	h.restart(t, "a", "b")
+	first, _ := h.m.fixer.repairs.cooling(droppedHash, "a", time.Now())
+
+	h.m.recheckBad(t.Context(), droppedHash)
+
+	if h.recheckWanted() || !storedBad(t, h.m) {
+		t.Fatal("the boot recheck decided the grab while a restored cooldown was active")
+	}
+	if until, ok := h.m.fixer.repairs.untried(droppedHash, time.Now()); !ok || !until.Equal(first) {
+		t.Fatalf("untried until %v, %v; want the earliest restored cooldown %v", until, ok, first)
+	}
+	if until, ok := h.m.fixer.repairs.untried(droppedHash, first); !ok || !until.After(first) {
+		t.Fatalf("untried until %v, %v; want the later restored cooldown", until, ok)
+	}
+	if _, ok := h.m.fixer.repairs.untried(droppedHash, first.Add(reinsertCooldown)); ok {
+		t.Fatal("still untried after every restored cooldown ended")
+	}
+
+	h.m.fixer.repairs.reset(droppedHash)
+	h.m.recheckBad(t.Context(), droppedHash)
+	if !h.recheckWanted() {
+		t.Fatal("no Arr decision once no restored cooldown is left")
+	}
+}
+
 func TestALaterDeferralKeepsTheDecisionOfACompleteGiveUp(t *testing.T) {
 	t.Parallel()
 	h := newCooldownHarness(t, decliner("a"))

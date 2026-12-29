@@ -16,6 +16,7 @@ const reinsertCooldown = 6 * time.Hour
 type keyRepair struct {
 	run           *FixerRequest
 	failedUntil   map[string]time.Time
+	restored      map[string]bool
 	gaveUp        bool
 	deferredUntil time.Time
 }
@@ -51,6 +52,11 @@ func (t *repairTable) open(path string, now time.Time, logger zerolog.Logger) er
 		for provider, until := range row.Providers {
 			t.setLocked(row.Key, provider, until)
 			t.noteSaved(row.Key, provider, until)
+			k := t.entry(row.Key)
+			if k.restored == nil {
+				k.restored = make(map[string]bool)
+			}
+			k.restored[provider] = true
 		}
 	}
 	return nil
@@ -154,6 +160,7 @@ func (t *repairTable) setLocked(key, provider string, until time.Time) {
 		k.failedUntil = make(map[string]time.Time)
 	}
 	k.failedUntil[provider] = until
+	delete(k.restored, provider)
 }
 
 // fail records that provider refused a re-insert of key; it is skipped until the cooldown ends.
@@ -223,10 +230,25 @@ func (t *repairTable) untried(key string, now time.Time) (time.Time, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	k := t.keys[strings.ToLower(key)]
-	if k == nil || k.gaveUp || !now.Before(k.deferredUntil) {
+	if k == nil || k.gaveUp {
 		return time.Time{}, false
 	}
-	return k.deferredUntil, true
+	until := k.deferredUntil
+	if !now.Before(until) {
+		until = k.restoredUntil(now)
+	}
+	return until, !until.IsZero()
+}
+
+func (k *keyRepair) restoredUntil(now time.Time) time.Time {
+	var earliest time.Time
+	for provider := range k.restored {
+		until := k.failedUntil[provider]
+		if until.After(now) && (earliest.IsZero() || until.Before(earliest)) {
+			earliest = until
+		}
+	}
+	return earliest
 }
 
 // reset forgets every failure recorded for key; a running repair stays.
@@ -236,7 +258,7 @@ func (t *repairTable) reset(key string) {
 	defer t.disk.Unlock()
 	t.mu.Lock()
 	if k := t.keys[key]; k != nil {
-		k.failedUntil = nil
+		k.failedUntil, k.restored = nil, nil
 		k.gaveUp, k.deferredUntil = false, time.Time{}
 		t.prune(key, k)
 	}
