@@ -22,7 +22,6 @@ const (
 	DefaultDFSDiskCacheSize = "500MB"
 
 	DefaultAccountSyncInterval = "10m"
-	DefaultAvailableSlots      = 100 // This is for providers that does not provide available slots info
 
 	DefaultRetryDelay    = 500 * time.Millisecond
 	DefaultRetryDelayMax = 30 * time.Second

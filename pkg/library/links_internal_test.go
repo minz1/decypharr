@@ -121,4 +121,14 @@ func TestAnAccountProblemKeepsTheLocator(t *testing.T) {
 	if err != nil || second.URL != "http://spare/locator-1" || owner.polls != 0 {
 		t.Fatalf("link %q, %v after %d listings", second.URL, err, owner.polls)
 	}
+	states := links.accountStates("rd")
+	if len(states) != 2 {
+		t.Fatalf("accountStates len = %d, want 2", len(states))
+	}
+	if !states[0].Disabled || states[0].InUse || states[0].LinksCount != 0 {
+		t.Fatalf("states[0] = %+v, want disabled=true in_use=false links=0", states[0])
+	}
+	if states[1].Disabled || !states[1].InUse || states[1].LinksCount != 1 {
+		t.Fatalf("states[1] = %+v, want disabled=false in_use=true links=1", states[1])
+	}
 }

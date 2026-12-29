@@ -158,7 +158,7 @@ func concurrencyPlants() map[string]plant {
 		"provider delete outside the outbox": {
 			guard: "provider deletes",
 			files: deleteFixtures(),
-			want:  []string{"pkg/service/prune.go:3:", "pkg/service/prune.go:5:"},
+			want:  []string{"pkg/debrid/providers/rd/rd.go:3:", "pkg/service/prune.go:3:", "pkg/service/prune.go:5:"},
 		},
 	}
 }

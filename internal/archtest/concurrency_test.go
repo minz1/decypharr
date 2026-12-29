@@ -42,12 +42,12 @@ func contextGuard(t tree) []string {
 }
 
 // providerDeleteGuard keeps provider torrent deletion in one place: the core outbox decides when a torrent is
-// deleted, and pkg/debrid implements the call for its own clean-up. A DeleteTorrent call or method value of common.Client's two-argument shape
+// deleted, and internal/core implements the call. A DeleteTorrent call or method value of the two-argument shape
 // anywhere else skips the outbox.
 func providerDeleteGuard(t tree) []string {
 	var found []string
 	for _, s := range governed(t) {
-		if under(s.name, "pkg/debrid/", coreDir) {
+		if under(s.name, coreDir) {
 			continue
 		}
 		found = append(found, deleteSelectors(s)...)

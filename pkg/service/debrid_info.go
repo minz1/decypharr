@@ -15,13 +15,16 @@ import (
 	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	debridtypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 const (
-	profileCacheTTL  = time.Hour
-	maxProfileBytes  = 1 << 20
-	speedTestBytes   = 1 << 20
-	defaultProfileID = 1
+	profileCacheTTL      = time.Hour
+	debridLinkFloodPause = time.Hour
+	debridLinkFloodError = "floodDetected"
+	maxProfileBytes      = 1 << 20
+	speedTestBytes       = 1 << 20
+	defaultProfileID     = 1
 
 	planFree        = "free"
 	planPremium     = "premium"
@@ -57,10 +60,15 @@ type DebridClient struct {
 	host     string
 	keys     []string
 	http     *request.Client
+	download *http.Client
 	profile  debridtypes.ProfileCache
 }
 
-func newDebridClient(held config.Debrid, httpClient *request.Client) (*DebridClient, error) {
+func newDebridClient(
+	held config.Debrid,
+	httpClient *request.Client,
+	downloadClient *http.Client,
+) (*DebridClient, error) {
 	host, err := defaultDebridHost(held.Provider)
 	if err != nil {
 		return nil, err
@@ -71,6 +79,7 @@ func newDebridClient(held config.Debrid, httpClient *request.Client) (*DebridCli
 		host:     host,
 		keys:     slices.Clone(held.DownloadAPIKeys),
 		http:     httpClient,
+		download: downloadClient,
 	}, nil
 }
 
@@ -115,10 +124,23 @@ func (d *DebridClient) SpeedTest(ctx context.Context) debridtypes.SpeedTestResul
 		result.Error = fmt.Sprintf("latency test failed: %v", err)
 		return result
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxProfileBytes))
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxProfileBytes+1))
 	_ = resp.Body.Close()
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+	if resp.StatusCode == http.StatusTooManyRequests {
+		if wait := request.RetryAfter(resp); wait > 0 {
+			d.http.Pause(wait)
+		}
+	}
+	if readErr != nil {
+		result.Error = fmt.Sprintf("latency test failed: %v", readErr)
+		return result
+	}
+	if d.provider == debridLink {
+		if errMsg := d.checkDebridLinkSpeedTest(resp.StatusCode, body); errMsg != "" {
+			result.Error = errMsg
+			return result
+		}
+	} else if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		result.Error = fmt.Sprintf("latency test unexpected status: %d", resp.StatusCode)
 		return result
 	}
@@ -126,28 +148,78 @@ func (d *DebridClient) SpeedTest(ctx context.Context) debridtypes.SpeedTestResul
 	return result
 }
 
+// MeasureDownload reads up to 1 MiB from downloadURL using this account's
+// configured download HTTP client (including its proxy and redirect guard).
+func (d *DebridClient) MeasureDownload(
+	ctx context.Context,
+	downloadURL string,
+	result *debridtypes.SpeedTestResult,
+) {
+	measureDownload(ctx, d.download, downloadURL, result)
+}
+
 // AccountStats returns the per-download-key summary expected by the stats API.
-func (d *DebridClient) AccountStats() []map[string]any {
+func (d *DebridClient) AccountStats(states ...library.AccountState) []map[string]any {
 	stats := make([]map[string]any, 0, len(d.keys))
-	first := true
+	seen := make(map[string]struct{}, len(d.keys))
+	stateIdx := 0
 	for idx, token := range d.keys {
 		if token == "" {
 			continue
 		}
+		if _, dup := seen[token]; dup {
+			continue
+		}
+		seen[token] = struct{}{}
+
+		inUse := stateIdx == 0
+		disabled := false
+		linksCount := 0
+		if stateIdx < len(states) {
+			inUse = states[stateIdx].InUse
+			disabled = states[stateIdx].Disabled
+			linksCount = states[stateIdx].LinksCount
+		}
+		stateIdx++
+
 		stats = append(stats, map[string]any{
-			"in_use":       first,
+			"in_use":       inUse,
 			"order":        idx,
-			"disabled":     false,
+			"disabled":     disabled,
 			"token_masked": utils.Mask(token),
 			"username":     "",
 			"traffic_used": int64(0),
 			"expiration":   time.Time{},
-			"links_count":  0,
+			"links_count":  linksCount,
 			"debrid":       d.name,
 		})
-		first = false
 	}
 	return stats
+}
+
+func (d *DebridClient) checkDebridLinkSpeedTest(status int, body []byte) string {
+	var env struct {
+		Success bool   `json:"success"`
+		Error   string `json:"error"`
+	}
+	decoded := len(body) > 0 && len(body) <= maxProfileBytes && json.Unmarshal(body, &env) == nil
+	if decoded && env.Error == debridLinkFloodError {
+		d.http.Pause(debridLinkFloodPause)
+		return "debridlink API error: " + env.Error
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return fmt.Sprintf("latency test unexpected status: %d", status)
+	}
+	if !decoded {
+		return "debridlink speed test invalid response"
+	}
+	if !env.Success {
+		if env.Error != "" {
+			return "debridlink API error: " + env.Error
+		}
+		return "debridlink speed test failed"
+	}
+	return ""
 }
 
 func (d *DebridClient) speedTestPath() string {
@@ -183,33 +255,54 @@ func (d *DebridClient) fetchProfile(ctx context.Context) (*debridtypes.Profile, 
 	return nil, fmt.Errorf("%w: %q", errUnsupportedDebrid, d.provider)
 }
 
-func (d *DebridClient) getJSON(ctx context.Context, path string, out any) (int, error) {
+func (d *DebridClient) getRaw(ctx context.Context, path string) (int, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.host+path, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	resp, err := d.http.Do(req)
+	var resp *http.Response
+	if d.provider == debridLink {
+		resp, err = d.http.DoOnce(req)
+	} else {
+		resp, err = d.http.DoNoRedirect(req)
+	}
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProfileBytes+1))
-	if err != nil {
-		return resp.StatusCode, err
-	}
-	if len(body) > maxProfileBytes {
-		return resp.StatusCode, errors.New("profile response too large")
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return resp.StatusCode, nil
-	}
-	if out != nil && len(body) > 0 {
-		if err = json.Unmarshal(body, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("decode %s profile: %w", d.provider, err)
+	if d.provider == debridLink && resp.StatusCode == http.StatusTooManyRequests {
+		if wait := request.RetryAfter(resp); wait > 0 {
+			d.http.Pause(wait)
 		}
 	}
-	return resp.StatusCode, nil
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxProfileBytes+1))
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	if len(body) > maxProfileBytes {
+		return resp.StatusCode, nil, errors.New("profile response too large")
+	}
+	return resp.StatusCode, body, nil
+}
+
+func (d *DebridClient) getJSON(ctx context.Context, path string, out any) (int, error) {
+	status, body, err := d.getRaw(ctx, path)
+	if err != nil {
+		return status, err
+	}
+	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		return status, nil
+	}
+	if out != nil {
+		if len(body) == 0 {
+			return status, fmt.Errorf("decode %s profile: empty response body", d.provider)
+		}
+		if err = json.Unmarshal(body, out); err != nil {
+			return status, fmt.Errorf("decode %s profile: %w", d.provider, err)
+		}
+	}
+	return status, nil
 }
 
 func (d *DebridClient) fetchRealDebridProfile(ctx context.Context) (*debridtypes.Profile, error) {
@@ -299,7 +392,8 @@ func (d *DebridClient) fetchAllDebridProfile(ctx context.Context) (*debridtypes.
 
 func (d *DebridClient) fetchDebridLinkProfile(ctx context.Context) (*debridtypes.Profile, error) {
 	var res struct {
-		Success bool `json:"success"`
+		Success bool   `json:"success"`
+		Error   string `json:"error"`
 		Value   *struct {
 			Username    string `json:"username"`
 			Email       string `json:"email"`
@@ -307,12 +401,31 @@ func (d *DebridClient) fetchDebridLinkProfile(ctx context.Context) (*debridtypes
 			Points      int    `json:"pts"`
 		} `json:"value"`
 	}
-	status, err := d.getJSON(ctx, debridLinkUserPath, &res)
+	status, body, err := d.getRaw(ctx, debridLinkUserPath)
 	if err != nil {
 		return nil, err
 	}
+	var decodeErr error
+	if len(body) > 0 {
+		decodeErr = json.Unmarshal(body, &res)
+		if decodeErr == nil && res.Error == debridLinkFloodError {
+			d.http.Pause(debridLinkFloodPause)
+		}
+	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
+		if decodeErr == nil && res.Error != "" {
+			return nil, fmt.Errorf("debridlink API error: Status: %d (%s)", status, res.Error)
+		}
 		return nil, fmt.Errorf("debridlink API error: Status: %d", status)
+	}
+	if len(body) == 0 {
+		return nil, fmt.Errorf("decode %s profile: empty response body", d.provider)
+	}
+	if decodeErr != nil {
+		return nil, fmt.Errorf("decode %s profile: %w", d.provider, decodeErr)
+	}
+	if res.Error != "" {
+		return nil, fmt.Errorf("debridlink API error: %s", res.Error)
 	}
 	if !res.Success || res.Value == nil {
 		return nil, errors.New("error getting user info")
@@ -434,7 +547,7 @@ func (d *DebridClient) fetchTorBoxProfile(ctx context.Context) (*debridtypes.Pro
 }
 
 // measureDownload reads at most 1 MiB from downloadURL and records throughput
-// in result, leaving result untouched on error or empty read.
+// in result, leaving result untouched on error, truncation, or empty read.
 func measureDownload(
 	ctx context.Context,
 	client *http.Client,
@@ -444,7 +557,10 @@ func measureDownload(
 	if client == nil || downloadURL == "" {
 		return
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	dlCtx, cancel := context.WithTimeout(ctx, speedTestDownloadTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return
 	}
@@ -459,8 +575,11 @@ func measureDownload(
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return
 	}
-	n, _ := io.CopyN(io.Discard, resp.Body, speedTestBytes)
+	n, copyErr := io.CopyN(io.Discard, resp.Body, speedTestBytes)
 	elapsed := time.Since(start)
+	if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+		return
+	}
 	if n == 0 {
 		return
 	}

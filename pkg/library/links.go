@@ -347,6 +347,47 @@ func (l *Links) sample(provider string) (string, bool) {
 	return "", false
 }
 
+// AccountState summarizes one configured download account's live cooldown and cached link count.
+type AccountState struct {
+	Disabled   bool
+	InUse      bool
+	LinksCount int
+}
+
+func (l *Links) accountStates(provider string) []AccountState {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	accounts := l.accounts[provider]
+	if len(accounts) == 0 {
+		return nil
+	}
+	now := l.now()
+	counts := make(map[*linkAccount]int, len(accounts))
+	for _, known := range l.held {
+		if known.Provider == provider && now.Before(known.expires) && known.account != nil {
+			counts[known.account]++
+		}
+	}
+	out := make([]AccountState, len(accounts))
+	assignedActive := false
+	for i, account := range accounts {
+		disabled := now.Before(account.restsUntil)
+		inUse := !disabled && !assignedActive
+		if inUse {
+			assignedActive = true
+		}
+		out[i] = AccountState{
+			Disabled:   disabled,
+			InUse:      inUse,
+			LinksCount: counts[account],
+		}
+	}
+	return out
+}
+
 func (l *Library) ActiveLinks(provider string) int { return l.config.Links.count(provider) }
 
 func (l *Library) SampleLink(provider string) (string, bool) {
@@ -354,4 +395,11 @@ func (l *Library) SampleLink(provider string) (string, bool) {
 		return "", false
 	}
 	return l.config.Links.sample(provider)
+}
+
+func (l *Library) AccountStates(provider string) []AccountState {
+	if l == nil {
+		return nil
+	}
+	return l.config.Links.accountStates(provider)
 }

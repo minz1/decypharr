@@ -63,10 +63,15 @@ func (s *Service) debridAccount(held config.Debrid) (debridAccount, error) {
 	if out.client, err = s.providerClient(held, held.APIKey, mainLimit, throttle); err != nil {
 		return debridAccount{}, err
 	}
+	seenKeys := make(map[string]struct{}, len(held.DownloadAPIKeys))
 	for _, key := range held.DownloadAPIKeys {
 		if key == "" {
 			continue
 		}
+		if _, dup := seenKeys[key]; dup {
+			continue
+		}
+		seenKeys[key] = struct{}{}
 		if key == held.APIKey {
 			out.downloads = append(out.downloads, out.client)
 			continue
@@ -135,13 +140,19 @@ func (s *Service) debridInfo(
 		request.WithHeaders(headers),
 		request.WithThrottle(throttle),
 		request.WithMaxRetries(s.booted.Retries),
-		request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable),
+		request.WithRetryableStatus(
+			http.StatusTooManyRequests,
+			http.StatusBadGateway,
+			http.StatusServiceUnavailable,
+			http.StatusGatewayTimeout,
+		),
 		request.WithProxy(held.Proxy),
 	}
 	if limit != nil {
 		options = append(options, request.WithRateLimiter(limit))
 	}
-	return newDebridClient(held, request.New(s.logs.New(held.Name), s.TLS, options...))
+	downloadClient := speedTestDownloadClient(s.TLS, s.Bandwidth, held.Proxy)
+	return newDebridClient(held, request.New(s.logs.New(held.Name), s.TLS, options...), downloadClient)
 }
 
 func (s *Service) providers() []provider.Client {
