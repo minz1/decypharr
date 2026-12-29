@@ -286,6 +286,15 @@ func (s *Server) Start(g *task.Group) error {
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
+	if err = g.Go("shutdown", func(ctx context.Context) error {
+		defer cancelRequests()
+		<-ctx.Done()
+		return s.shutdown(ctx, srv, &handlers, stopping{cancel: cancelRequests, overrun: g.Overrun})
+	}); err != nil {
+		cancelRequests()
+		_ = listener.Close()
+		return err
+	}
 	if err = g.GoCritical("serve", func(context.Context) error {
 		defer close(s.stopped)
 		serveErr := srv.Serve(listener)
@@ -293,15 +302,6 @@ func (s *Server) Start(g *task.Group) error {
 			return nil
 		}
 		return fmt.Errorf("http server: %w", serveErr)
-	}); err != nil {
-		cancelRequests()
-		_ = listener.Close()
-		return err
-	}
-	if err = g.Go("shutdown", func(ctx context.Context) error {
-		defer cancelRequests()
-		<-ctx.Done()
-		return s.shutdown(ctx, srv, &handlers, stopping{cancel: cancelRequests, overrun: g.Overrun})
 	}); err != nil {
 		cancelRequests()
 		_ = listener.Close()

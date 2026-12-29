@@ -30,13 +30,22 @@ func (c *Config) setProfileDefaults() {
 }
 
 func ProfileKeyEnv(name string) string {
-	upper := strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
+	var b strings.Builder
+	b.Grow(len("PROFILES__") + len(name) + len(profileKeySuffix))
+	b.WriteString("PROFILES__")
+	for i := range len(name) {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z':
+			b.WriteByte(c - ('a' - 'A'))
+		case c >= 'A' && c <= 'Z' || c >= '0' && c <= '9':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('_')
 		}
-		return '_'
-	}, strings.ToUpper(name))
-	return "PROFILES__" + upper + profileKeySuffix
+	}
+	b.WriteString(profileKeySuffix)
+	return b.String()
 }
 
 func (c *Config) applyProfileEnvVars(e env) {

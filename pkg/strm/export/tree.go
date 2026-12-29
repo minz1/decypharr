@@ -20,12 +20,7 @@ const (
 )
 
 func openTree(cfg *config.Config, create bool) (*os.Root, error) {
-	if create {
-		if err := fsutil.MkdirShared(cfg.Strm.Path, cfg.SharedDirModeValue()); err != nil {
-			return nil, err
-		}
-	}
-	return fsutil.OpenRoot(cfg.Strm.Path)
+	return fsutil.OpenTree(cfg.Strm.Path, cfg.SharedDirModeValue(), create)
 }
 
 func openFolder(cfg *config.Config, folder string, create bool) (*os.Root, error) {

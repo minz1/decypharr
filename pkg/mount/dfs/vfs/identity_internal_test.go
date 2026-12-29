@@ -85,3 +85,50 @@ func TestCacheDoesNotServeAReplacedEntrysBytes(t *testing.T) {
 		t.Errorf("restarted cache served the replaced entry's persisted bytes: % x", got[:4])
 	}
 }
+
+// Cache files written before FileID was recorded cannot be attributed to a
+// specific release, so reopening must discard them instead of serving them.
+func TestCacheDropsUnidentifiedPersistedBytes(t *testing.T) {
+	t.Parallel()
+	const (
+		name     = "Show.S01E02"
+		filename = "show.mkv"
+		size     = int64(256 << 10)
+	)
+	entry := librarytest.Entry("item-1", name, librarytest.File(filename, size))
+	want := bytes.Repeat([]byte{0xCC}, int(size))
+	stale := bytes.Repeat([]byte{0x11}, int(size))
+
+	cacheDir := t.TempDir()
+	seedPersistedItem(t, cacheDir, entry.ID, filename, "", stale)
+
+	cfg := dfsconfig.DefaultFuseConfig()
+	cfg.CacheDir = cacheDir
+	cfg.CacheCleanupInterval = time.Hour
+	cfg.CacheDiskSize = 1 << 30
+	cache, err := NewCache(newTestGroup(t), &bytesBackend{entry: entry, content: want}, cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.logger = zerolog.Nop()
+	t.Cleanup(func() { _ = cache.Close() })
+
+	item, err := cache.GetItem(entry, filename, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := NewStreamingFile(item)
+	if file == nil {
+		t.Fatal("NewStreamingFile returned nil")
+	}
+	defer func() { _ = file.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	got := make([]byte, 64<<10)
+	if _, readErr := file.ReadAtContext(ctx, got, 0); readErr != nil {
+		t.Fatal(readErr)
+	}
+	if !bytes.Equal(got, want[:len(got)]) {
+		t.Fatalf("cache served unidentified persisted bytes: % x", got[:4])
+	}
+}

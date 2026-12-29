@@ -9,6 +9,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/core/migrate"
 	"github.com/sirrobot01/decypharr/internal/core/migrate/legacytest"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 )
 
 func TestALiveByteRangeFileBlocks(t *testing.T) {
@@ -65,6 +66,13 @@ func TestNZBManifestsAreValidated(t *testing.T) {
 			},
 			want: "directory is unavailable",
 		},
+		"zero size without segments": {
+			damage: func(t *testing.T, path string) {
+				t.Helper()
+				manifest(t, filepath.Dir(path), nzbID, meta.File{Name: "Book.epub", Size: 0, Type: meta.TypeMedia})
+			},
+			want: "no playable entry",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -118,6 +126,12 @@ func TestVerifyWantsTheManifestsWhereTheServerReadsThem(t *testing.T) {
 	}
 	if report, err = migrate.Run(t.Context(), opts); err != nil || !report.Verified {
 		t.Fatalf("verify with the manifests in place = %v\n%s", err, report.Format())
+	}
+
+	manifest(t, opts.ServedNZBMetaDir, nzbID, meta.File{Name: "Book.epub", Size: 0, Type: meta.TypeMedia})
+	if report, err = migrate.Run(t.Context(), opts); err == nil || report.Verified ||
+		!strings.Contains(report.Format(), "no playable entry") {
+		t.Fatalf("verify accepted a zero-size segmentless manifest: %v\n%s", err, report.Format())
 	}
 }
 

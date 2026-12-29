@@ -179,19 +179,41 @@ func (s *Reconciler) writeEntry(itemID string, rep *Report) []store.LibraryFileS
 		return nil
 	}
 	defer dir.Close()
+	base := strm.BaseURL(cfg)
+	mode := cfg.SharedFileModeValue()
 	for _, target := range targets {
-		if current, ok := readStrm(dir, target.name); ok && current == target.content {
-			rep.Verified++
-			continue
-		}
-		if writeErr := writeStrm(dir, cfg.SharedFileModeValue(), target); writeErr != nil {
-			rep.addError(fmt.Errorf("strm %s: %w", target.name, writeErr))
-			continue
-		}
-		rep.Written++
+		writeTarget(dir, mode, base, target, rep)
 	}
 	s.removeStale(dir, entry, targets, rep)
 	return sidecars
+}
+
+func writeTarget(dir *os.Root, mode fs.FileMode, base string, target strmTarget, rep *Report) {
+	existing, statErr := dir.Lstat(target.name)
+	switch {
+	case statErr == nil && existing.Mode().IsRegular():
+		current, ok := readStrm(dir, target.name)
+		if !ok {
+			rep.addError(fmt.Errorf("strm %s: refusing to overwrite foreign file", target.name))
+			return
+		}
+		if _, ours := strm.Owned(base, current); !ours {
+			rep.addError(fmt.Errorf("strm %s: refusing to overwrite foreign file", target.name))
+			return
+		}
+		if current == target.content {
+			rep.Verified++
+			return
+		}
+	case statErr != nil && !errors.Is(statErr, fs.ErrNotExist):
+		rep.addError(fmt.Errorf("strm %s: %w", target.name, statErr))
+		return
+	}
+	if writeErr := writeStrm(dir, mode, target); writeErr != nil {
+		rep.addError(fmt.Errorf("strm %s: %w", target.name, writeErr))
+		return
+	}
+	rep.Written++
 }
 
 func writeStrm(dir *os.Root, mode fs.FileMode, target strmTarget) error {
@@ -426,7 +448,7 @@ func (s *Reconciler) removeEntry(entry *library.Entry) {
 	}
 	current, shown := s.library.EntryByFolder(entry.Folder)
 	for _, file := range entry.Files {
-		if !strm.IsSidecar(file.Name) || shown && holds(current, file) {
+		if !strm.IsSidecar(file.Name) || shown && wantsFile(current, file.Name) {
 			continue
 		}
 		if size, ok := regular(dir, file.Name); ok && size == file.SizeBytes {
@@ -437,6 +459,11 @@ func (s *Reconciler) removeEntry(entry *library.Entry) {
 		s.notRemoved(entry, err)
 	}
 	prune(tree, entry.Folder)
+}
+
+func wantsFile(entry *library.Entry, name string) bool {
+	_, found := entry.File(name)
+	return found
 }
 
 func (s *Reconciler) notRemoved(entry *library.Entry, err error) {

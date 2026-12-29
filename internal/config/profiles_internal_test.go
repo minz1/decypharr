@@ -33,7 +33,13 @@ func TestProfileDefaults(t *testing.T) {
 func TestProfileKeyEnv(t *testing.T) {
 	t.Parallel()
 	for name, want := range map[string]string{
-		"sonarr": "PROFILES__SONARR__API_KEY", "tv-4k": "PROFILES__TV_4K__API_KEY", "Films 2": "PROFILES__FILMS_2__API_KEY",
+		"sonarr":  "PROFILES__SONARR__API_KEY",
+		"tv-4k":   "PROFILES__TV_4K__API_KEY",
+		"Films 2": "PROFILES__FILMS_2__API_KEY",
+		"arr-!":   "PROFILES__ARR____API_KEY",
+		"arr-é":   "PROFILES__ARR_____API_KEY",
+		"arr-ü":   "PROFILES__ARR_____API_KEY",
+		"arr-ſ":   "PROFILES__ARR_____API_KEY",
 	} {
 		if got := ProfileKeyEnv(name); got != want {
 			t.Errorf("ProfileKeyEnv(%q) = %q, want %q", name, got, want)
@@ -48,6 +54,8 @@ func TestInvalidProfilesDoNotLoad(t *testing.T) {
 		"an arr has no key":             `[{"name":"a","arr":{"type":"sonarr","host":"http://sonarr:8989"}}]`,
 		"two keys share a variable": `[{"name":"sonarr-hd","arr":{"type":"sonarr","host":"http://a","api_key":"a"}},
 			{"name":"sonarr_hd","arr":{"type":"sonarr","host":"http://b","api_key":"b"}}]`,
+		"two utf8 keys share a variable": `[{"name":"arr-é","arr":{"type":"sonarr","host":"http://a","api_key":"a"}},
+			{"name":"arr-ü","arr":{"type":"sonarr","host":"http://b","api_key":"b"}}]`,
 		"an unknown action": `[{"name":"a","download_action":"hardlink"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -62,6 +70,19 @@ func TestInvalidProfilesDoNotLoad(t *testing.T) {
 			}
 		})
 	}
+	t.Run("distinct utf8 and ascii lengths do not collide", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		data := []byte(`{"profiles":[` +
+			`{"name":"arr-é","arr":{"type":"sonarr","host":"http://a","api_key":"a"}},` +
+			`{"name":"arr-!","arr":{"type":"sonarr","host":"http://b","api_key":"b"}}]}`)
+		if err := os.WriteFile(filepath.Join(dir, "config.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(dir, MapEnv(nil)); err != nil {
+			t.Errorf("distinct derived variables were rejected: %v", err)
+		}
+	})
 }
 
 func TestProfileKeySources(t *testing.T) {

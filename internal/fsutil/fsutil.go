@@ -93,19 +93,49 @@ func addSetgid(dir string) error {
 var ErrNotDirectory = errors.New("it is a symlink or no directory")
 
 func OpenRoot(path string) (*os.Root, error) {
-	path = filepath.Clean(path)
-	linked, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !linked.IsDir() {
+	return OpenTree(path, 0, false)
+}
+
+// OpenTree opens path as an [os.Root], creating missing components when create
+// is true, without following a symlink at any component along path.
+func OpenTree(path string, mode fs.FileMode, create bool) (*os.Root, error) {
+	if path == "" {
 		return nil, ErrNotDirectory
 	}
-	root, err := os.OpenRoot(path)
+	clean := filepath.Clean(path)
+	var (
+		base string
+		rest string
+	)
+	if filepath.IsAbs(clean) {
+		vol := filepath.VolumeName(clean)
+		base = vol + string(filepath.Separator)
+		rest = strings.TrimPrefix(clean[len(vol):], string(filepath.Separator))
+	} else {
+		if !filepath.IsLocal(clean) {
+			return nil, fmt.Errorf("%q: %w", path, ErrUnsafeName)
+		}
+		base = "."
+		if clean != "." {
+			rest = clean
+		}
+	}
+	cur, err := os.OpenRoot(base)
 	if err != nil {
 		return nil, err
 	}
-	return verified(root, linked)
+	for part := range strings.SplitSeq(rest, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		next, stepErr := OpenDir(cur, part, mode, create)
+		_ = cur.Close()
+		if stepErr != nil {
+			return nil, stepErr
+		}
+		cur = next
+	}
+	return cur, nil
 }
 
 func OpenDir(at *os.Root, name string, mode fs.FileMode, create bool) (*os.Root, error) {

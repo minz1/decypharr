@@ -117,7 +117,7 @@ func (d *dirFile) Readdir(count int) ([]fs.FileInfo, error) {
 }
 
 func (d *dirFile) Read([]byte) (int, error) {
-	return 0, &fs.PathError{Op: "read", Path: d.info.Name(), Err: fs.ErrInvalid}
+	return 0, &fs.PathError{Op: opRead, Path: d.info.Name(), Err: fs.ErrInvalid}
 }
 
 func (d *dirFile) Write([]byte) (int, error) {

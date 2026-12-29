@@ -689,7 +689,9 @@ func (c *Cache) persisted(key, cachePath, metaPath, fileID string, fileSize int6
 	// Load existing metadata before constructing the buffer so its range
 	// tracker is seeded with anything the prior session persisted.
 	var info ItemInfo
-	if err := decodeJSONFile(metaPath, &info); err != nil && !os.IsNotExist(err) {
+	err := decodeJSONFile(metaPath, &info)
+	hasMeta := err == nil
+	if err != nil && !os.IsNotExist(err) {
 		c.logger.Warn().Err(err).Str("key", key).Msg("corrupt metadata, resetting")
 		info = ItemInfo{}
 	}
@@ -697,17 +699,21 @@ func (c *Cache) persisted(key, cachePath, metaPath, fileID string, fileSize int6
 	// Defend against a directory accidentally sitting at cachePath
 	// (interrupted prior run, leftover state).
 	if stat, statErr := os.Stat(cachePath); statErr == nil && stat.IsDir() {
-		if err := os.RemoveAll(cachePath); err != nil {
-			return ItemInfo{}, fmt.Errorf("failed to remove directory at cache path: %w", err)
+		if rmErr := os.RemoveAll(cachePath); rmErr != nil {
+			return ItemInfo{}, fmt.Errorf("failed to remove directory at cache path: %w", rmErr)
 		}
+	}
+	if !hasMeta {
+		return ItemInfo{}, nil
 	}
 	if info.describes(fileID, fileSize) {
 		return info, nil
 	}
 	c.logger.Info().Str("key", key).Msg("the cached bytes belong to an earlier file, dropping them")
-	if err := os.Remove(cachePath); err != nil && !os.IsNotExist(err) {
-		return ItemInfo{}, fmt.Errorf("failed to drop an earlier file's bytes: %w", err)
+	if removeErr := os.Remove(cachePath); removeErr != nil && !os.IsNotExist(removeErr) {
+		return ItemInfo{}, fmt.Errorf("failed to drop an earlier file's bytes: %w", removeErr)
 	}
+	_ = os.Remove(metaPath)
 	c.shrink(info.Rs.Size())
 	c.pool.ReleaseDisk(info.Rs.Size())
 	return ItemInfo{}, nil
@@ -1291,7 +1297,7 @@ type ItemInfo struct {
 }
 
 func (i *ItemInfo) describes(fileID string, size int64) bool {
-	return (i.Size == 0 || i.Size == size) && (i.FileID == "" || i.FileID == fileID)
+	return i.Size == size && i.FileID != "" && i.FileID == fileID
 }
 
 // touch updates access time.

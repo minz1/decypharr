@@ -33,6 +33,8 @@ const (
 	dirSize  = 4096
 	filePerm = 0o444
 	dirPerm  = 0o555
+	opOpen   = "open"
+	opRead   = "read"
 )
 
 type catalog interface {
@@ -105,7 +107,7 @@ func (f *filesystem) Stat(_ context.Context, name string) (fs.FileInfo, error) {
 
 func (f *filesystem) OpenFile(_ context.Context, name string, flag int, _ fs.FileMode) (facetfs.File, error) {
 	if flag&(os.O_WRONLY|os.O_RDWR|os.O_APPEND|os.O_CREATE|os.O_TRUNC) != 0 {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrPermission}
+		return nil, &fs.PathError{Op: opOpen, Path: name, Err: fs.ErrPermission}
 	}
 	segments, err := absolute(name)
 	if err != nil {
@@ -124,7 +126,7 @@ func (f *filesystem) OpenFile(_ context.Context, name string, flag int, _ fs.Fil
 		return newFile(info, bytes.NewReader(content), nil), nil
 	}
 	if f.open == nil {
-		return nil, &fs.PathError{Op: "open", Path: name, Err: fs.ErrInvalid}
+		return nil, &fs.PathError{Op: opOpen, Path: name, Err: fs.ErrInvalid}
 	}
 	return f.open(entry.info, info)
 }

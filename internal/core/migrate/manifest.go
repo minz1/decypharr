@@ -50,15 +50,19 @@ func (m *manifests) check(id string, files []store.LibraryFile) error {
 		}
 		return err
 	}
-	playable := map[string]bool{}
+	held := make(map[string]meta.File, len(decoded.Files))
 	for _, file := range decoded.Files {
-		if !file.Deleted && (file.Size == 0 || len(file.Segments) > 0) {
-			playable[file.Name] = true
+		if !file.Deleted {
+			held[file.Name] = file
 		}
 	}
 	var missing []string
 	for _, file := range files {
-		if !file.Deleted && !playable[file.Name] {
+		if file.Deleted {
+			continue
+		}
+		entry, ok := held[file.Name]
+		if !ok || !playableManifestFile(entry, file.SizeBytes) {
 			missing = append(missing, file.Name)
 		}
 	}
@@ -66,6 +70,13 @@ func (m *manifests) check(id string, files []store.LibraryFile) error {
 		return fmt.Errorf("manifest %q has no playable entry for %q", id, missing)
 	}
 	return nil
+}
+
+func playableManifestFile(entry meta.File, wantSize int64) bool {
+	if len(entry.Segments) > 0 {
+		return wantSize <= 0 || entry.Size > 0
+	}
+	return entry.Size == 0 && wantSize == 0
 }
 
 func (m *manifests) close() error {

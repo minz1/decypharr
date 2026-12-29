@@ -96,7 +96,7 @@ func (s *shelf) Entry(itemID string) (*library.Entry, bool) {
 func testEntry(itemID, name string, files ...string) *library.Entry {
 	held := make([]store.LibraryFileSnapshot, 0, len(files))
 	for _, file := range files {
-		sum := sha256.Sum256([]byte(file))
+		sum := sha256.Sum256([]byte(itemID + "\x00" + file))
 		held = append(held, store.LibraryFileSnapshot{
 			ID: hex.EncodeToString(sum[:8]), Name: file, SizeBytes: 100,
 		})
@@ -151,9 +151,9 @@ func TestStrmSweepGoldenTree(t *testing.T) {
 	orphanPath := filepath.Join(cfg.Strm.Path, "Gone.2020", "Gone.2020.strm")
 	foreignPath := filepath.Join(cfg.Strm.Path, "foreign.strm")
 
-	// Stale content at the desired path (old host), an orphan from a deleted
-	// entry, and a foreign file we must never touch.
-	stale := "http://old-host:9999/stream/" + infohash + "/" + fileID + "/Movie.2023.1080p.mkv?s=deadbeef"
+	// Stale content at the desired path (old signature on this server), an
+	// orphan from a deleted entry, and a foreign file we must never touch.
+	stale := strm.BaseURL(cfg) + "/stream/" + infohash + "/" + fileID + "/Movie.2023.1080p.mkv?s=deadbeef"
 	mustWrite(t, strmPath, stale)
 	mustWrite(
 		t,

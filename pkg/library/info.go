@@ -51,6 +51,7 @@ func (f *FileInfo) Provider() string   { return f.provider }
 func (f *FileInfo) CanDelete() bool    { return f.canDelete }
 func (f *FileInfo) IsRemote() bool     { return len(f.content) == 0 }
 func (f *FileInfo) ItemID() string     { return f.itemID }
+func (f *FileInfo) FileID() string     { return f.fileID }
 func (f *FileInfo) Kind() string       { return f.kind }
 
 func folderInfo(name, kind string, modTime time.Time) FileInfo {

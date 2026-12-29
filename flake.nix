@@ -136,6 +136,8 @@
                 arr = { type = "sonarr"; host = "http://sonarr:8989"; inherit apiKeyEnv; };
               };
               colliding = evaluate { profiles = [ (arrNamed "sonarr-hd" "") (arrNamed "sonarr_hd" "") ]; };
+              utf8Colliding = evaluate { profiles = [ (arrNamed "arr-é" "") (arrNamed "arr-ü" "") ]; };
+              utf8Apart = evaluate { profiles = [ (arrNamed "arr-é" "") (arrNamed "arr-!" "") ]; };
               apart = evaluate {
                 profiles = [ (arrNamed "sonarr-hd" "") (arrNamed "sonarr_hd" "SECOND_KEY") { name = "sonarr hd"; } ];
               };
@@ -164,6 +166,10 @@
             assert lib.length (failures colliding) == 1;
             assert lib.hasInfix "sonarr-hd and sonarr_hd all read DECYPHARR_PROFILES__SONARR_HD__API_KEY"
               (lib.head (failures colliding)).message;
+            assert lib.length (failures utf8Colliding) == 1;
+            assert lib.hasInfix "arr-é and arr-ü all read DECYPHARR_PROFILES__ARR_____API_KEY"
+              (lib.head (failures utf8Colliding)).message;
+            assert failures utf8Apart == [ ];
             assert failures apart == [ ];
             pkgs.runCommand "decypharr-module" { } "touch $out";
           templates = pkgs.runCommand "decypharr-templates" {

@@ -71,9 +71,13 @@ func TestPersistedNZBUsesDFSCacheAndTracksStream(t *testing.T) {
 	for i := range want {
 		want[i] = byte(i*17 + 3)
 	}
-	seedPersistedItem(t, cacheDir, "cached-nzb", filename, want)
-
 	entry := library.NewEntry(librarytest.NZB("cached-nzb", entryName, librarytest.File(filename, fileSize)))
+	entryFile, ok := entry.File(filename)
+	if !ok {
+		t.Fatal("entry missing seeded file")
+	}
+	seedPersistedItem(t, cacheDir, "cached-nzb", filename, entryFile.ID, want)
+
 	backend := &persistedNZBBackend{entry: entry}
 	cfg := dfsconfig.DefaultFuseConfig()
 	cfg.CacheDir = cacheDir
@@ -133,7 +137,7 @@ func TestPersistedNZBUsesDFSCacheAndTracksStream(t *testing.T) {
 
 // seedPersistedItem writes a fully cached item, data plus metadata, as a
 // previous run would have left it.
-func seedPersistedItem(t *testing.T, cacheDir, entryName, filename string, data []byte) {
+func seedPersistedItem(t *testing.T, cacheDir, entryName, filename, fileID string, data []byte) {
 	t.Helper()
 	entryDir := filepath.Join(cacheDir, entryName)
 	if err := os.MkdirAll(entryDir, 0o750); err != nil {
@@ -149,6 +153,7 @@ func seedPersistedItem(t *testing.T, cacheDir, entryName, filename string, data 
 		Rs:      ranges.Ranges{{Pos: 0, Size: size}},
 		ModTime: now,
 		ATime:   now,
+		FileID:  fileID,
 	})
 	if err != nil {
 		t.Fatal(err)

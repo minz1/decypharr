@@ -50,7 +50,7 @@ func NewExport(g *task.Group, catalog *library.Library, cfg config.ShareCache, l
 		// The default. Say it at debug only; an Info line on every start would
 		// report the absence of an opt-in feature.
 		log.Debug().Msg("Share cache disabled; reads stream straight from the debrid")
-		return &Export{fsys: tree, log: log, interrupt: interrupt}, nil
+		return &Export{fsys: newBoundFS(tree, catalog), log: log, interrupt: interrupt}, nil
 	}
 
 	cache := &facetcache.Cache{
@@ -79,7 +79,7 @@ func NewExport(g *task.Group, catalog *library.Library, cfg config.ShareCache, l
 		Str("cached", humanBytes(stats.CachedBytes)).
 		Msg("Share cache started")
 
-	e := &Export{fsys: fsys, cache: cache, log: log, interrupt: interrupt}
+	e := &Export{fsys: newBoundFS(fsys, catalog), cache: cache, log: log, interrupt: interrupt}
 	if err = g.Go("budget", func(ctx context.Context) error {
 		e.watchBudget(ctx)
 		return nil

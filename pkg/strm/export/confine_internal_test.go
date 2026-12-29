@@ -65,20 +65,35 @@ func TestASweepWritesNothingThroughALinkedFile(t *testing.T) {
 
 func TestLinkedExportFoldersAreRefused(t *testing.T) {
 	t.Parallel()
-	for name, at := range map[string]func(root, entry string) string{
-		"the root":        func(root, _ string) string { return root },
-		"an entry folder": func(_, entry string) string { return entry },
+	for name, setup := range map[string]func(t *testing.T, outside string) (root, entry string){
+		"the root": func(t *testing.T, outside string) (string, string) {
+			root := filepath.Join(t.TempDir(), "strm")
+			link(t, outside, root)
+			return root, filepath.Join(root, "Movie")
+		},
+		"an ancestor of the root": func(t *testing.T, outside string) (string, string) {
+			linked := filepath.Join(t.TempDir(), "linked")
+			link(t, outside, linked)
+			root := filepath.Join(linked, "exports")
+			return root, filepath.Join(root, "Movie")
+		},
+		"an entry folder": func(t *testing.T, outside string) (string, string) {
+			root := filepath.Join(t.TempDir(), "strm")
+			entry := filepath.Join(root, "Movie")
+			link(t, outside, entry)
+			return root, entry
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m := newTestReconciler(t)
 			cfg := m.config.Get()
-			cfg.Strm.Path = filepath.Join(t.TempDir(), "strm")
-			entry := addStrmTestEntry(t, m, testInfohash, "Movie", "Movie.mkv")
 			outside := t.TempDir()
+			root, _ := setup(t, outside)
+			cfg.Strm.Path = root
+			entry := addStrmTestEntry(t, m, testInfohash, "Movie", "Movie.mkv")
 			gone := strm.FileURL(strm.BaseURL(cfg), cfg.Strm.Secret, testInfohash, "0123456789abcdef", "Old.mkv")
 			mustWrite(t, filepath.Join(outside, "Old.strm"), gone)
-			link(t, outside, at(cfg.Strm.Path, filepath.Join(cfg.Strm.Path, entry.Folder)))
 			rep, err := m.Sweep(t.Context())
 			if err == nil && len(rep.Errors) == 0 {
 				t.Error("a linked folder was not reported")
@@ -99,16 +114,19 @@ func TestCleanupLeavesAnotherServersExportsAlone(t *testing.T) {
 	cfg := m.config.Get()
 	entry := addStrmTestEntry(t, m, testInfohash, "Movie", "Movie.mkv")
 	theirs := strm.FileURL("http://other.local:8282", "secret", testInfohash, entry.Files[0].ID, "Movie.mkv")
+	desired := filepath.Join(cfg.Strm.Path, entry.Folder, "Movie.strm")
 	beside := filepath.Join(cfg.Strm.Path, entry.Folder, "theirs.strm")
 	apart := filepath.Join(cfg.Strm.Path, "Elsewhere", "theirs.strm")
+	mustWrite(t, desired, theirs)
 	mustWrite(t, beside, theirs)
 	mustWrite(t, apart, theirs)
-	if rep, err := m.Sweep(t.Context()); err != nil || rep.Deleted != 0 {
-		t.Fatalf("Sweep = %+v, %v", rep, err)
+	rep, err := m.Sweep(t.Context())
+	if err != nil || rep.Deleted != 0 || rep.Written != 0 || len(rep.Errors) == 0 {
+		t.Fatalf("Sweep = %+v, %v; want error refusing to overwrite foreign Movie.strm", rep, err)
 	}
 	shelfOf(t, m).set()
 	m.removeEntry(entry)
-	for _, path := range []string{beside, apart} {
+	for _, path := range []string{desired, beside, apart} {
 		if got := mustRead(t, path); got != theirs {
 			t.Errorf("%s holds %q", path, got)
 		}
