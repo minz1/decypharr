@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"uuid"
 
@@ -151,6 +152,8 @@ func (p *NZBParser) parse(
 		Name:     determineNZBName(name, raw.Metadata),
 		Title:    raw.Metadata["title"],
 		Password: firstPassword(parsed.passwords),
+
+		DatePosted: time.Unix(int64(raw.NewestDate), 0),
 	}
 	// Group files by base Name and type
 	fileGroups, found := p.groupFiles(ctx, raw.Files, nzb.Name)

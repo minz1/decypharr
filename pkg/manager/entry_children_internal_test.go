@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
@@ -83,7 +84,7 @@ func TestActionResultRetriesAStopAndFailsAnError(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			m := actionResult(c.ctx, &storage.Entry{Name: "n"}, c.err)
+			m := actionResult(c.ctx, &storage.Entry{Name: "n"}, false, c.err)
 			if c.none {
 				if m.ev != nil {
 					t.Fatalf("event = %+v, want none so the action runs again", m.ev)
@@ -124,7 +125,10 @@ func TestActionResultNamesABadReleaseOnlyForAProvenMissingArticle(t *testing.T) 
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			err := fmt.Errorf("NZB download failed: %w", nzbDownloadError(c.errs))
-			m := actionResult(t.Context(), &storage.Entry{Name: "n", Protocol: c.protocol}, err)
+			owner, _ := parsingNZB(t)
+			recordPosted(t, owner, causeNow().Add(-48*time.Hour))
+			g := grab.Grab{Entry: &storage.Entry{InfoHash: "nzb-1", Name: "n", Protocol: c.protocol}}
+			m := actionResult(t.Context(), g.Entry, owner.releaseIsDead(g, err), err)
 			if m.ev == nil || m.ev.Kind != grab.EvActionFailed || m.ev.Reason == "" {
 				t.Fatalf("event = %+v, want a failed action with a reason", m.ev)
 			}

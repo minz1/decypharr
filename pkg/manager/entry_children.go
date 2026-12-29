@@ -440,7 +440,8 @@ func (m *Manager) actionChild(ctx context.Context, call entryChildCall) entryMsg
 		}
 	}
 	owned := withOwner(ctx, &actionOwner{progress: m.progressSink(call.grab.State.Key)})
-	result := actionResult(ctx, entry, m.downloader.downloadIn(owned, entry, m.actionMountPath(call.grab)))
+	err := m.downloader.downloadIn(owned, entry, m.actionMountPath(call.grab))
+	result := actionResult(ctx, entry, m.releaseIsDead(call.grab, err), err)
 	if result.ev != nil && result.ev.Kind == grab.EvActionDone {
 		path := entry.DownloadPath(m.folderNaming())
 		result.update = func(e *storage.Entry) { e.ContentPath = path }
@@ -449,7 +450,7 @@ func (m *Manager) actionChild(ctx context.Context, call entryChildCall) entryMsg
 }
 
 // actionResult is the event an action's end makes.
-func actionResult(ctx context.Context, entry *storage.Entry, err error) entryMsg {
+func actionResult(ctx context.Context, entry *storage.Entry, dead bool, err error) entryMsg {
 	switch {
 	case err == nil:
 		return eventMsg(grab.Event{Kind: grab.EvActionDone})
@@ -458,7 +459,7 @@ func actionResult(ctx context.Context, entry *storage.Entry, err error) entryMsg
 	}
 	failed := grab.Event{Kind: grab.EvActionFailed, Fail: grab.FailEntry,
 		Reason: fmt.Sprintf("post-download action of %s failed: %v", entry.Name, err)}
-	if entry.IsNZB() && usenet.ArticleMissing(err) {
+	if dead {
 		failed.Fail, failed.Cause = grab.FailBadRelease, grab.CauseArticlesMissing
 	}
 	return eventMsg(failed)

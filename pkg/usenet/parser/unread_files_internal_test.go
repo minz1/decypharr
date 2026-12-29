@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -103,5 +104,20 @@ func TestAnUncheckedArticleIsNotHiddenByALaterAnswer(t *testing.T) {
 					parsed.Outcome.Verdict, parseErr, tc.verdict, tc.transient)
 			}
 		})
+	}
+}
+
+func TestParseRecordsTheNewestPostDate(t *testing.T) {
+	t.Parallel()
+	source := scriptSource{tb: t, header: func(string) (*nntp.YencMetadata, error) {
+		return &nntp.YencMetadata{Name: "a.mkv", Size: 10, Begin: 1, End: 10, Part: 1}, nil
+	}}
+	older, newer := fileXML(1, 2, "a.mkv", "1:a@x"), fileXML(2, 2, "b.mkv", "1:b@x")
+	nzb := []byte(nzbOf(older, strings.Replace(newer, `date="1"`, `date="1700000000"`, 1)))
+
+	parsed, err := NewParserWithSource(source, 1, zerolog.Nop()).Parse(t.Context(), "release.nzb", nzb)
+
+	if err != nil || !parsed.NZB.DatePosted.Equal(time.Unix(1700000000, 0)) {
+		t.Fatalf("parse = %+v, %v; want the newest file's date", parsed.NZB, err)
 	}
 }

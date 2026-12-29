@@ -3,6 +3,7 @@ package manager
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,5 +66,57 @@ func TestASeasonDownloadsFromItsPacksNZB(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(call.grab.Entry.DownloadPath(m.folderNaming()), "a.mkv"))
 	if err != nil || string(got) != string(want) {
 		t.Fatalf("downloaded %d bytes, %v; want the posted file", len(got), err)
+	}
+}
+
+func TestADownloadBlamesTheReleaseOnlyOnceThePostIsOld(t *testing.T) {
+	t.Parallel()
+	const hour = time.Hour
+	for name, tc := range map[string]struct {
+		hash, packKey string
+		posted        time.Time
+		blamed        bool
+	}{
+		"old post":              {"nzb-1", "", causeNow().Add(-48 * hour), true},
+		"at the window":         {"nzb-1", "", causeNow().Add(-nzbFreshnessWindow), true},
+		"fresh post":            {"nzb-1", "", causeNow().Add(-5 * hour), false},
+		"post from the future":  {"nzb-1", "", causeNow().Add(hour), false},
+		"undated post":          {"nzb-1", "", time.Unix(0, 0), true},
+		"date never recorded":   {"nzb-1", "", time.Time{}, false},
+		"old post, own hash":    {"other", "", causeNow().Add(-48 * hour), true},
+		"season of an old post": {"season-1", "nzb-1", causeNow().Add(-48 * hour), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, call, _ := downloadingNZB(t, tc.hash, tc.packKey, tc.posted)
+
+			msg := m.actionChild(t.Context(), call)
+
+			want := grab.Event{Fail: grab.FailEntry}
+			if tc.blamed {
+				want = grab.Event{Fail: grab.FailBadRelease, Cause: grab.CauseArticlesMissing}
+			}
+			if msg.ev == nil || msg.ev.Kind != grab.EvActionFailed || !strings.Contains(msg.ev.Reason, "430") {
+				t.Fatalf("result = %+v, want an action failed on the provider's 430", msg.ev)
+			}
+			if msg.ev.Fail != want.Fail || msg.ev.Cause != want.Cause {
+				t.Fatalf("fail %v cause %q, want %v %q", msg.ev.Fail, msg.ev.Cause, want.Fail, want.Cause)
+			}
+		})
+	}
+}
+
+func TestADownloadWhoseRecordIsGoneDoesNotBlameTheRelease(t *testing.T) {
+	t.Parallel()
+	m, call, _ := downloadingNZB(t, "nzb-1", "", causeNow().Add(-48*time.Hour))
+	err := m.usenet.Download(t.Context(), "nzb-1", "a.mkv", &strings.Builder{}, nil)
+	if !m.releaseIsDead(call.grab, err) {
+		t.Fatalf("a proven missing article of an old post is not blamed: %v", err)
+	}
+	if deleteErr := m.usenet.NZBStorage().DeleteNZB("nzb-1"); deleteErr != nil {
+		t.Fatal(deleteErr)
+	}
+	if m.releaseIsDead(call.grab, err) {
+		t.Fatal("the release is blamed though its post date cannot be read")
 	}
 }
