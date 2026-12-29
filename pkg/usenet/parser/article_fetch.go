@@ -2,6 +2,7 @@ package parser
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sirrobot01/decypharr/internal/nntp"
@@ -10,6 +11,12 @@ import (
 )
 
 const maxCorruptHeaderProbes = 4
+
+type walkResult struct {
+	meta     *nntp.YencMetadata
+	notFound bool
+	proof    proof
+}
 
 // headerProbeOrder checks likely boundary/header parts first, then every
 // remaining article. A not-found BODY response carries no article payload, so
@@ -49,59 +56,63 @@ func fetchFileHeaderPrefix(
 	source ArticleSource,
 	file manifest.File,
 	maxSnippet int,
-) (*nntp.YencMetadata, error) {
+) (walkResult, error) {
 	if len(file.Segments) == 0 {
-		return nil, fmt.Errorf("file has no segments")
+		return walkResult{proof: withheld("file without segments", file.Filename)}, fmt.Errorf("file has no segments")
 	}
 	if source == nil {
-		return nil, fmt.Errorf("article source is nil")
+		return walkResult{proof: withheld("no article source", file.Filename)}, fmt.Errorf("article source is nil")
 	}
 
-	var lastErr error
+	result := walkResult{proof: proven(VerdictArticlesMissing, ruleAllMissing, file.Filename)}
+	if hasRepeatedNumbers(file.Segments) {
+		result.proof = result.proof.unless(ruleAmbiguous)
+	}
+	lastErr := errors.New("file has no fetchable segment")
 	corruptProbes := 0
-	proven := !hasRepeatedNumbers(file.Segments)
 	for _, index := range headerProbeOrder(len(file.Segments)) {
 		segment := file.Segments[index]
 		if segment.MessageID == "" {
 			lastErr = fmt.Errorf("segment %d has no message ID", segment.Number)
-			proven = false
+			result.notFound = false
+			result.proof = result.proof.unless("a segment has no message ID")
 			continue
 		}
 
-		metadata, _, err := source.Header(ctx, segment.MessageID, maxSnippet)
-		if err == nil {
-			if metadata == nil {
-				return nil, fmt.Errorf("segment header contained no yEnc metadata")
-			}
-			return metadata, nil
+		metadata, answer, err := source.Header(ctx, segment.MessageID, maxSnippet)
+		if answer.Kind() == nntp.AnswerFound && err == nil {
+			return servedHeader(metadata, file.Filename)
 		}
-
-		lastErr = err
-		if nntp.IsArticleNotFoundError(err) {
-			proven = proven && nntp.IsNotFoundEverywhere(err)
-			continue
+		lastErr = answerError(answer, err)
+		result.notFound = false
+		switch answer.Kind() {
+		case nntp.AnswerMissing:
+			result.notFound = true
+		case nntp.AnswerNotFound:
+			result.notFound = true
+			result.proof = result.proof.unless(ruleUnproven)
+		case nntp.AnswerCorrupt:
+			result.proof = result.proof.unless("a header article is corrupt")
+			corruptProbes++
+		case nntp.AnswerNone, nntp.AnswerFailed, nntp.AnswerFound:
+			return walkResult{proof: withheld("the header fetch failed", file.Filename)}, lastErr
 		}
-		if !nntp.IsYencDecodeError(err) {
-			return nil, &proofWithheldError{err: err}
-		}
-		proven = false
-		corruptProbes++
 		if corruptProbes >= maxCorruptHeaderProbes {
 			break
 		}
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("file has no fetchable segment")
-	}
-	if proven {
-		return nil, &ContentMissingError{Err: lastErr}
-	}
-	return nil, &proofWithheldError{err: lastErr}
+	return result, lastErr
 }
 
-// fetchFileHeader obtains yEnc topology while allowing any healthy part to
-// stand in for a missing first article.
-func fetchFileHeader(ctx context.Context, source ArticleSource, file manifest.File) (*nntp.YencMetadata, error) {
+func servedHeader(metadata *nntp.YencMetadata, name string) (walkResult, error) {
+	if metadata == nil {
+		return walkResult{proof: withheld("a served header without yEnc metadata", name)},
+			fmt.Errorf("segment header contained no yEnc metadata")
+	}
+	return walkResult{meta: metadata, proof: withheld("the file is served", name)}, nil
+}
+
+func fetchFileHeader(ctx context.Context, source ArticleSource, file manifest.File) (walkResult, error) {
 	return fetchFileHeaderPrefix(ctx, source, file, metadataOnly)
 }
 
@@ -109,7 +120,7 @@ func fetchFileHeader(ctx context.Context, source ArticleSource, file manifest.Fi
 func fetchSegmentData(ctx context.Context, source ArticleSource, segment storage.NZBSegment) ([]byte, error) {
 	body, err := source.Body(ctx, segment.MessageID)
 	if err != nil {
-		return nil, &proofWithheldError{err: err}
+		return nil, err
 	}
 
 	start := segment.SegmentDataStart

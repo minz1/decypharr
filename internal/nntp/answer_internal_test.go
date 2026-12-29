@@ -283,7 +283,7 @@ func TestAnswerTable(t *testing.T) {
 	}
 }
 
-func TestExecuteArticleWrapsExactlyWhenMissing(t *testing.T) {
+func TestExecuteArticleReturnsTheAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range answerRows() {
 		t.Run(row.name, func(t *testing.T) {
@@ -296,8 +296,8 @@ func TestExecuteArticleWrapsExactlyWhenMissing(t *testing.T) {
 				cancel()
 			}
 			got, err := client.ExecuteArticle(ctx, row.workload, fn)
-			if got.Kind() != row.want || IsNotFoundEverywhere(err) != (got.Kind() == AnswerMissing) {
-				t.Fatalf("answer = %v (want %v), proof = %v, err = %v", got, row.want, IsNotFoundEverywhere(err), err)
+			if got.Kind() != row.want || (got.Kind() == AnswerFound) != (err == nil) {
+				t.Fatalf("answer = %v (want %v), err = %v", got, row.want, err)
 			}
 		})
 	}

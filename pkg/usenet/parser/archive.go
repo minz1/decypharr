@@ -73,9 +73,9 @@ func (p *NZBParser) processArchive(
 	}
 	volumes := make([]archiveVolume, 0, len(group.Files))
 	for i, file := range group.Files {
-		size, segments, err := getNZBSegments(i, file, group)
+		size, segments, _, err := getNZBSegments(i, file, group)
 		if err != nil {
-			return nil, fmt.Errorf("archive volume: %w", untypedHoles(err))
+			return nil, fmt.Errorf("archive volume: %w", err)
 		}
 		volumes = append(volumes, archiveVolume{name: file.Filename, size: size, segments: segments})
 	}

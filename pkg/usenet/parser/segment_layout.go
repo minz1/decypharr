@@ -1,7 +1,6 @@
 package parser
 
 import (
-	"errors"
 	"fmt"
 	"sort"
 
@@ -106,9 +105,9 @@ func (l *segmentLayout) slice(offset, length, out int64) ([]storage.NZBSegment, 
 	return result, nil
 }
 
-func getNZBSegments(index int, file manifest.File, group *FileGroup) (int64, []storage.NZBSegment, error) {
+func getNZBSegments(index int, file manifest.File, group *FileGroup) (int64, []storage.NZBSegment, bool, error) {
 	if len(file.Segments) == 0 {
-		return 0, nil, fmt.Errorf("file %q has no segments", file.Filename)
+		return 0, nil, false, fmt.Errorf("file %q has no segments", file.Filename)
 	}
 
 	sort.Slice(file.Segments, func(i, j int) bool {
@@ -121,9 +120,9 @@ func getNZBSegments(index int, file manifest.File, group *FileGroup) (int64, []s
 	// leaked segments with empty message-ids and offset 0 into the .meta
 	// files, the streaming reader (non-monotonic offset table breaks its
 	// binary search), and Download. Reject such files outright.
-	minSegNum, numbersErr := checkSegmentNumbers(file)
+	minSegNum, holes, numbersErr := checkSegmentNumbers(file)
 	if numbersErr != nil {
-		return 0, nil, numbersErr
+		return 0, nil, holes, numbersErr
 	}
 
 	sizing := group.segmentSizing(index, file)
@@ -138,11 +137,11 @@ func getNZBSegments(index int, file manifest.File, group *FileGroup) (int64, []s
 		// A segment without a message id can never be fetched; it would also
 		// defeat the empty-slot duplicate check below.
 		if segment.MessageID == "" {
-			return 0, nil, fmt.Errorf("file %q segment %d has no message id", file.Filename, segment.Number)
+			return 0, nil, false, fmt.Errorf("file %q segment %d has no message id", file.Filename, segment.Number)
 		}
 		segSize := sizing.sizeOf(idx, len(file.Segments), segment.Bytes)
 		if segSize <= 0 {
-			return 0, nil, fmt.Errorf("file %q segment %d has non-positive size", file.Filename, segment.Number)
+			return 0, nil, false, fmt.Errorf("file %q segment %d has non-positive size", file.Filename, segment.Number)
 		}
 
 		// Normalize to the range base so 0- and 1-indexed numbering both map
@@ -150,7 +149,7 @@ func getNZBSegments(index int, file manifest.File, group *FileGroup) (int64, []s
 		// passed on count alone while another slot stays empty — reject.
 		segIdx := segment.Number - minSegNum
 		if nzbSegments[segIdx].MessageID != "" {
-			return 0, nil, fmt.Errorf("file %q has duplicate segment number %d", file.Filename, segment.Number)
+			return 0, nil, false, fmt.Errorf("file %q has duplicate segment number %d", file.Filename, segment.Number)
 		}
 		nzbSegments[segIdx] = storage.NZBSegment{
 			Number:      segment.Number,
@@ -162,10 +161,10 @@ func getNZBSegments(index int, file manifest.File, group *FileGroup) (int64, []s
 		}
 		currentOffset += segSize
 	}
-	return currentOffset, nzbSegments, nil
+	return currentOffset, nzbSegments, false, nil
 }
 
-func checkSegmentNumbers(file manifest.File) (int, error) {
+func checkSegmentNumbers(file manifest.File) (int, bool, error) {
 	distinct := make(map[int]struct{}, len(file.Segments))
 	minNum, maxNum := file.Segments[0].Number, file.Segments[0].Number
 	for _, seg := range file.Segments {
@@ -176,20 +175,13 @@ func checkSegmentNumbers(file manifest.File) (int, error) {
 	span := maxNum - minNum + 1
 	repeated := len(file.Segments) - len(distinct)
 	if len(distinct) == span && repeated == 0 {
-		return minNum, nil
+		return minNum, false, nil
 	}
-	holes := &SegmentHolesError{File: file.Filename, Present: len(distinct), Span: span, Repeated: repeated}
-	if len(distinct) < span && repeated == 0 && !file.Rewritten && minNum == 1 {
-		return 0, holes
-	}
-	return 0, errors.New(holes.Error())
-}
-
-func untypedHoles(err error) error {
-	if holes, ok := errors.AsType[*SegmentHolesError](err); ok {
-		return errors.New(holes.Error())
-	}
-	return err
+	holes := len(distinct) < span && repeated == 0 && !file.Rewritten && minNum == 1
+	return 0, holes, fmt.Errorf(
+		"file %q segment numbers are not contiguous: %d of %d numbers present, %d repeated",
+		file.Filename, len(distinct), span, repeated,
+	)
 }
 
 // yencDecodedRatio estimates decoded size from encoded bytes (~3% yEnc overhead).

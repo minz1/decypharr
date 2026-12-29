@@ -51,7 +51,7 @@ func TestEnrichJoinsHeaderFetchesOnEarlyReturn(t *testing.T) {
 		},
 	}
 
-	if err := p.enrichGroupWithFileInfo(t.Context(), group); err == nil {
+	if _, err := p.enrichGroupWithFileInfo(t.Context(), group); err == nil {
 		t.Fatal("enrich succeeded with a broken reference header")
 	}
 	if !lastReturned.Load() {

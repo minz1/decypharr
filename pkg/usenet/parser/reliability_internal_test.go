@@ -34,14 +34,14 @@ func TestProbeContentAvailabilityReportsAllMissingContent(t *testing.T) {
 	missing := &nntp.Error{Type: nntp.ErrorTypeArticleNotFound, Code: 430, Message: "missing"}
 
 	var calls []string
-	err := p.probeContentAvailability(
+	_, err := p.probeContentAvailability(
 		context.Background(),
 		groups,
 		statWith(t, func(_ context.Context, messageID string) error {
 			calls = append(calls, messageID)
 			return missing
 		}),
-		false,
+		"",
 	)
 	if !errors.Is(err, customerror.ErrUsenetSegmentMissing) {
 		t.Fatalf("all-missing availability error = %v", err)
@@ -65,7 +65,7 @@ func TestProbeContentAvailabilityAcceptsAnotherAvailableGroup(t *testing.T) {
 		},
 	}
 	missing := &nntp.Error{Type: nntp.ErrorTypeArticleNotFound, Code: 430, Message: "missing"}
-	err := p.probeContentAvailability(
+	_, err := p.probeContentAvailability(
 		context.Background(),
 		groups,
 		statWith(t, func(_ context.Context, messageID string) error {
@@ -74,7 +74,7 @@ func TestProbeContentAvailabilityAcceptsAnotherAvailableGroup(t *testing.T) {
 			}
 			return nil
 		}),
-		false,
+		"",
 	)
 	if err != nil {
 		t.Fatalf("availability probe = %v", err)
@@ -96,10 +96,10 @@ func TestProbeContentAvailabilityStopsOnOperationalError(t *testing.T) {
 	}
 	wantErr := errors.New("authentication failed")
 	calls := 0
-	err := p.probeContentAvailability(context.Background(), groups, statWith(t, func(context.Context, string) error {
+	_, err := p.probeContentAvailability(context.Background(), groups, statWith(t, func(context.Context, string) error {
 		calls++
 		return wantErr
-	}), false)
+	}), "")
 	if !errors.Is(err, wantErr) || calls != 1 {
 		t.Fatalf("operational error probe = calls %d, err %v", calls, err)
 	}
@@ -123,10 +123,10 @@ func TestProbeContentAvailabilityReusesBodyObservation(t *testing.T) {
 		},
 	}
 	calls := 0
-	err := p.probeContentAvailability(t.Context(), groups, statWith(t, func(context.Context, string) error {
+	_, err := p.probeContentAvailability(t.Context(), groups, statWith(t, func(context.Context, string) error {
 		calls++
 		return errors.New("STAT should not run")
-	}), false)
+	}), "")
 	if err != nil || calls != 0 {
 		t.Fatalf("observed availability = calls %d, err %v", calls, err)
 	}
@@ -256,7 +256,7 @@ func TestExtensionlessObfuscatedMediaProducesLogicalFile(t *testing.T) {
 	if got := p.Metrics().NetworkStats; got != 0 {
 		t.Fatalf("content-classified post made %d redundant STAT requests", got)
 	}
-	files, err := p.processFileGroups(t.Context(), groups, "")
+	files, _, err := p.processFileGroups(t.Context(), groups, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestProcessMediaRebasesLogicalOffsets(t *testing.T) {
 		metadata: &fileAnalysisResult{fileSize: 4, lastFileSize: 3, segmentSize: 4},
 		Groups:   map[string]struct{}{"alt.test": {}},
 	}
-	file, err := (&NZBParser{logger: zerolog.Nop()}).processMediaFile(group, "")
+	file, _, err := (&NZBParser{logger: zerolog.Nop()}).processMediaFile(group, "")
 	if err != nil || len(file.Segments) != 2 {
 		t.Fatalf("processed file = %#v, err = %v", file, err)
 	}
@@ -395,7 +395,7 @@ func TestProcessFileGroupsUsesManifestOrderAndSortedGroups(t *testing.T) {
 			Groups: map[string]struct{}{"z": {}, "a": {}},
 		},
 	}
-	files, err := p.processFileGroups(t.Context(), groups, "")
+	files, _, err := p.processFileGroups(t.Context(), groups, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +454,7 @@ func TestProcessMediaFileReportsCause(t *testing.T) {
 				Groups:         map[string]struct{}{"alt.test": {}},
 				metadata:       tc.meta,
 			}
-			_, err := (&NZBParser{logger: zerolog.Nop()}).processMediaFile(group, "")
+			_, _, err := (&NZBParser{logger: zerolog.Nop()}).processMediaFile(group, "")
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want containing %q", err, tc.want)
 			}

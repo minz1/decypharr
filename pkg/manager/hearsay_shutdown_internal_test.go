@@ -103,7 +103,7 @@ func TestProcessBranchHearsayFollowsGateFact(t *testing.T) {
 		{
 			"segments missing verdict",
 			usenet.ProcessResult{Outcome: parser.Outcome{Verdict: parser.VerdictSegmentsMissing}},
-			holes(), false,
+			context.DeadlineExceeded, false,
 		},
 		{"corrupt content", usenet.ProcessResult{}, customerror.ErrUsenetCorruptContent, false},
 	} {

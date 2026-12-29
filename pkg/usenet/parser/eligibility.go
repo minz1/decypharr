@@ -3,6 +3,7 @@ package parser
 import (
 	"cmp"
 	"errors"
+	"fmt"
 	"math"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,13 @@ type otherGroupNames struct{ group *FileGroup }
 type joinedGroupNames struct{ group *FileGroup }
 
 func (p *NZBParser) nameRefusal(in nameInput) refusal { return in.refusalBy(p) }
+
+func (p *NZBParser) nameDoubt(in nameInput, unit string) string {
+	if refused := p.nameRefusal(in); refused != refusalNone {
+		return fmt.Sprintf("%s: %q", refused, unit)
+	}
+	return ""
+}
 
 func (in unknownFileName) refusalBy(p *NZBParser) refusal {
 	if p.sampleAmong(in.name, in.nzbName, in.nzbName+".mkv") {

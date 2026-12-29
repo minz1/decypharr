@@ -342,14 +342,9 @@ func TestAnswerFromErrorOrder(t *testing.T) {
 		{"nil", nil, nntp.AnswerFound},
 		{"bare 430", bare430(), nntp.AnswerNotFound},
 		{"proven 430", proven430(), nntp.AnswerMissing},
-		{"marker around crc", &nntp.NotFoundEverywhereError{Err: crc}, nntp.AnswerCorrupt},
 		{"crc", crc, nntp.AnswerCorrupt},
 		{"other", errors.New("boom"), nntp.AnswerFailed},
-		{
-			"marker around non-430",
-			&nntp.NotFoundEverywhereError{Err: errors.New("connection reset")},
-			nntp.AnswerFailed,
-		},
+		{"scripted answer beside a 430", answering(nntp.AnswerFailed, bare430()), nntp.AnswerFailed},
 	}
 	for _, tc := range cases {
 		if got := answerFromError(t, tc.err); got.Kind() != tc.want {
@@ -502,7 +497,7 @@ type answerRow struct {
 func wireRows() []answerRow {
 	const absent = "absent@example"
 	return []answerRow{
-		{"wire stat absent", nntp.AnswerMissing, nntp.IsNotFoundEverywhere, func(t *testing.T) answered {
+		{"wire stat absent", nntp.AnswerMissing, nntp.IsArticleNotFoundError, func(t *testing.T) answered {
 			answer, err := nntpArticleBackend{manager: wireWithArticle(t)}.Stat(t.Context(), absent)
 			return answered{answer, err}
 		}},
@@ -510,7 +505,7 @@ func wireRows() []answerRow {
 			answer, err := nntpArticleBackend{manager: wireWithArticle(t)}.Stat(t.Context(), servedArticle)
 			return answered{answer, err}
 		}},
-		{"wire fetch absent", nntp.AnswerMissing, nntp.IsNotFoundEverywhere, func(t *testing.T) answered {
+		{"wire fetch absent", nntp.AnswerMissing, nntp.IsArticleNotFoundError, func(t *testing.T) answered {
 			_, _, answer, err := nntpArticleBackend{manager: wireWithArticle(t)}.Fetch(t.Context(), absent)
 			return answered{answer, err}
 		}},
@@ -518,7 +513,7 @@ func wireRows() []answerRow {
 			_, _, answer, err := nntpArticleBackend{manager: wireWithArticle(t)}.Fetch(t.Context(), servedArticle)
 			return answered{answer, err}
 		}},
-		{"wire body absent", nntp.AnswerMissing, nntp.IsNotFoundEverywhere, func(t *testing.T) answered {
+		{"wire body absent", nntp.AnswerMissing, nntp.IsArticleNotFoundError, func(t *testing.T) answered {
 			return headerAnswer(t.Context(), NewArticleBroker(wireWithArticle(t), 2, 1<<20), absent, 0)
 		}},
 		{"wire body served", nntp.AnswerFound, nil, func(t *testing.T) answered {
@@ -553,18 +548,6 @@ func wireRows() []answerRow {
 	}
 }
 
-type populatingContext struct {
-	context.Context
-
-	once     sync.Once
-	populate func()
-}
-
-func (c *populatingContext) Err() error {
-	c.once.Do(c.populate)
-	return c.Context.Err()
-}
-
 func cacheRows() []answerRow {
 	return []answerRow{
 		{"stat cache hit", nntp.AnswerFound, nil, func(t *testing.T) answered {
@@ -591,13 +574,20 @@ func cacheRows() []answerRow {
 			requireTraffic(t, backend, broker, 1, 0, 1)
 			return got
 		}},
-		{"stat cache hit inside the flight", nntp.AnswerFound, nil, func(t *testing.T) answered {
-			backend := &fakeArticleBackend{tb: t}
-			broker := newArticleBroker(backend, 2, 1<<20)
-			ctx := &populatingContext{Context: t.Context(), populate: func() { broker.markAvailable("<article>") }}
-			got := statAnswer(ctx, broker)
-			requireTraffic(t, backend, broker, 0, 0, 0)
-			return got
+		{"abandoned stat is cached for the next caller", nntp.AnswerFound, nil, func(t *testing.T) answered {
+			return inBubble(t, func(t *testing.T) answered {
+				backend := &fakeArticleBackend{tb: t, statRelease: make(chan struct{})}
+				broker := newArticleBroker(backend, 2, 1<<20)
+				abandoned := cancelledWaiter(t, backend.statRelease, func(ctx context.Context) answered {
+					return statAnswer(ctx, broker)
+				})
+				if !isCanceled(abandoned.err) {
+					t.Fatalf("abandoned stat = %+v, want it cancelled", abandoned)
+				}
+				got := statAnswer(t.Context(), broker)
+				requireTraffic(t, backend, broker, 0, 1, 1)
+				return got
+			})
 		}},
 		{"stat flight success", nntp.AnswerFound, nil, func(t *testing.T) answered {
 			backend := &fakeArticleBackend{tb: t}
@@ -611,7 +601,7 @@ func cacheRows() []answerRow {
 
 func flightRows() []answerRow {
 	return []answerRow{
-		{"shared body waiters", nntp.AnswerMissing, nntp.IsNotFoundEverywhere, func(t *testing.T) answered {
+		{"shared body waiters", nntp.AnswerMissing, nntp.IsArticleNotFoundError, func(t *testing.T) answered {
 			return inBubble(t, func(t *testing.T) answered {
 				backend := &fakeArticleBackend{tb: t, fetchErr: proven430(), release: make(chan struct{})}
 				broker := newArticleBroker(backend, 2, 1<<20)

@@ -3,6 +3,7 @@ package parser
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestParseReturnsAParsedWhenTheBudgetRunsOut(t *testing.T) {
 	if parsed == nil || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Parse() = (%v, %v), want a non-nil Parsed and a deadline error", parsed, err)
 	}
-	if kept := parsed.WithoutVerdict(); kept.Outcome != (Outcome{}) {
+	if kept := parsed.WithoutVerdict(); !reflect.DeepEqual(kept.Outcome, Outcome{}) {
 		t.Fatalf("WithoutVerdict().Outcome = %+v, want zero", kept.Outcome)
 	}
 }

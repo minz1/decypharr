@@ -92,10 +92,10 @@ func (p *NZBParser) findVolumes(ctx context.Context, group *FileGroup, spare []c
 		return nil, false
 	}
 	head, err := fetchFileHeaderPrefix(ctx, p.source, first, sevenZipStartSize)
-	if err != nil || head.Begin > 1 {
+	if err != nil || head.meta.Begin > 1 {
 		return nil, false
 	}
-	total, ok := splitSetSize(group.Type, head.Snippet)
+	total, ok := splitSetSize(group.Type, head.meta.Snippet)
 	if !ok {
 		return nil, false
 	}
@@ -104,8 +104,8 @@ func (p *NZBParser) findVolumes(ctx context.Context, group *FileGroup, spare []c
 		members: p.sizeMembers(ctx, group, members[1:]),
 		spare:   spare,
 		next:    next,
-		posts:   []claimedPost{{file: first, size: head.Size, spare: noSpare}},
-		covered: head.Size,
+		posts:   []claimedPost{{file: first, size: head.meta.Size, spare: noSpare}},
+		covered: head.meta.Size,
 		total:   total,
 	}
 	if !p.walkVolumes(ctx, walk) || len(walk.members) > 0 {
@@ -138,11 +138,11 @@ func (p *NZBParser) sizeMembers(ctx context.Context, group *FileGroup, files []m
 		if group.fileMeta[fileMetaKey(*file)].fileSize > 0 {
 			return nil
 		}
-		data, err := fetchFileHeader(ctx, p.source, *file)
+		walk, err := fetchFileHeader(ctx, p.source, *file)
 		if err != nil {
 			return nil
 		}
-		return data
+		return walk.meta
 	})
 	members := make([]claimedPost, len(files))
 	for i, file := range files {

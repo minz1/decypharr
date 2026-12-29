@@ -2,6 +2,7 @@ package parser
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"uuid"
 
@@ -30,6 +32,7 @@ const (
 	// metadataOnly requests the yEnc header (name/size/offsets) without any
 	// decoded payload — the connection is drained and returned to the pool.
 	metadataOnly = 0
+	rulePanic    = "the parser panicked"
 )
 
 // NZBParser identifies and processes files in NZB manifests.
@@ -114,12 +117,15 @@ func (p *NZBParser) Parse(
 ) (*Parsed, error) {
 	ctx = withSlots(ctx, p.maxConcurrent)
 	var parsed Parsed
+	verdict := withheld(rulePanic, "nzb")
 	err := p.recoverPanic("parse", filename, func() error {
 		var parseErr error
-		parsed.NZB, parsed.Groups, parseErr = p.parse(ctx, filename, content)
+		verdict, parseErr = p.parse(ctx, filename, content, &parsed)
 		return parseErr
 	})
-	parsed.Outcome = outcomeOf(err)
+	if err != nil {
+		parsed.Outcome = outcomeOf(verdict)
+	}
 	return &parsed, err
 }
 
@@ -127,10 +133,11 @@ func (p *NZBParser) parse(
 	ctx context.Context,
 	filename string,
 	content []byte,
-) (*storage.NZB, map[string]*FileGroup, error) {
+	parsed *Parsed,
+) (proof, error) {
 	raw, err := manifest.Decode(bytes.NewReader(content))
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse NZB content: %w", err)
+		return withheld("unreadable NZB", "nzb"), fmt.Errorf("failed to parse NZB content: %w", err)
 	}
 
 	// Create base NZB structure
@@ -143,121 +150,37 @@ func (p *NZBParser) parse(
 		Password: raw.Metadata["password"],
 	}
 	// Group files by base Name and type
-	fileGroups, allMissing, doubt := p.groupFiles(ctx, raw.Files, nzb.Name)
+	fileGroups, found := p.groupFiles(ctx, raw.Files, nzb.Name)
 	if ctx.Err() != nil {
-		return nil, nil, fmt.Errorf("parse interrupted while identifying files: %w", ctx.Err())
+		return withheld(
+				"parse interrupted",
+				"nzb",
+			), fmt.Errorf(
+				"parse interrupted while identifying files: %w",
+				ctx.Err(),
+			)
 	}
-	for _, group := range fileGroups {
-		if p.nameRefusal(groupNames(group, nzb.Name)) != refusalNone {
-			doubt = true
-		}
-	}
-	for _, group := range fileGroups {
-		group.proofDoubt = doubt
+	parsed.withheld = found.withheld
+	for _, key := range slices.Sorted(maps.Keys(fileGroups)) {
+		group := fileGroups[key]
+		parsed.withheld = cmp.Or(parsed.withheld, p.nameDoubt(groupNames(group, nzb.Name), group.BaseName))
 	}
 
 	if len(fileGroups) == 0 {
-		if allMissing {
-			missing := fmt.Errorf(
-				"%w: no sampled content article is available",
-				customerror.ErrUsenetSegmentMissing,
-			)
-			if doubt {
-				return nil, nil, &proofWithheldError{err: missing}
-			}
-			return nil, nil, &ContentMissingError{Err: missing}
+		if !found.allMissing {
+			return withheld("no file groups", "nzb"), fmt.Errorf("no valid file groups found in NZB")
 		}
-		return nil, nil, fmt.Errorf("no valid file groups found in NZB")
+		return fold(ruleAllMissing, found.proofs...).unless(parsed.withheld),
+			fmt.Errorf("%w: no sampled content article is available", customerror.ErrUsenetSegmentMissing)
 	}
 
-	if probeErr := p.probeContentAvailability(ctx, fileGroups, p.source.Stat, doubt); probeErr != nil {
-		return nil, fileGroups, probeErr
+	parsed.Groups = fileGroups
+	verdict, err := p.probeContentAvailability(ctx, fileGroups, p.source.Stat, parsed.withheld)
+	if err != nil {
+		return verdict, err
 	}
-
-	return nzb, fileGroups, nil
-}
-
-type statArticleFunc func(context.Context, string) (nntp.Answer, error)
-
-// probeContentAvailability tries one representative article from each content
-// group. Operational failures stop immediately; definitively missing articles
-// are accumulated so another group can still prove the post is available.
-func (p *NZBParser) probeContentAvailability(
-	ctx context.Context,
-	groups map[string]*FileGroup,
-	stat statArticleFunc,
-	doubt bool,
-) error {
-	groupNames := make([]string, 0, len(groups))
-	for name := range groups {
-		groupNames = append(groupNames, name)
-	}
-	sort.Strings(groupNames)
-
-	var missing []error
-	probed := 0
-	proven := !doubt
-	for _, name := range groupNames {
-		group := groups[name]
-		if group == nil || len(group.Files) == 0 || len(group.Files[0].Segments) == 0 {
-			continue
-		}
-		if group.articleObserved {
-			return nil
-		}
-		probed++
-		result, err := statGroup(ctx, group, stat)
-		if result.available || err != nil {
-			return err
-		}
-		proven = proven && result.proven
-		missing = append(missing, result.missing...)
-	}
-
-	if probed == 0 {
-		return fmt.Errorf("no segments available to stat in NZB")
-	}
-	exhausted := fmt.Errorf(
-		"%w: no sampled content article is available: %w",
-		customerror.ErrUsenetSegmentMissing,
-		errors.Join(missing...),
-	)
-	if !proven {
-		return exhausted
-	}
-	return &ContentMissingError{Err: exhausted}
-}
-
-func statGroup(
-	ctx context.Context,
-	group *FileGroup,
-	stat statArticleFunc,
-) (groupStat, error) {
-	result := groupStat{proven: true}
-	for _, probe := range probeArticles(group) {
-		if ambiguousNumbering(probe.file) {
-			result.proven = false
-		}
-		_, err := stat(ctx, probe.segment.MessageID)
-		if err == nil {
-			return groupStat{available: true}, nil
-		}
-		detail := statDetail(group, probe.segment, err)
-		if !nntp.IsArticleNotFoundError(err) {
-			return groupStat{}, &proofWithheldError{err: detail}
-		}
-		if !nntp.IsNotFoundEverywhere(err) {
-			result.proven = false
-		}
-		result.missing = append(result.missing, detail)
-	}
-	return result, nil
-}
-
-type groupStat struct {
-	available bool
-	missing   []error
-	proven    bool
+	parsed.NZB = nzb
+	return proof{}, nil
 }
 
 // Process extracts every file group of a parsed NZB into streamable files.
@@ -267,42 +190,35 @@ func (p *NZBParser) Process(
 ) (*storage.NZB, Outcome, error) {
 	ctx = withSlots(ctx, p.maxConcurrent)
 	var result *storage.NZB
+	verdict := withheld(rulePanic, "nzb")
 	err := p.recoverPanic("process", parsed.NZB.Name, func() error {
 		var processErr error
-		result, processErr = p.process(ctx, parsed.NZB, parsed.Groups)
+		result, verdict, processErr = p.process(ctx, parsed.NZB, parsed.Groups)
 		return processErr
 	})
 	if err != nil {
-		for _, group := range parsed.Groups {
-			if group != nil && group.proofDoubt {
-				err = &proofWithheldError{err: err}
-				break
-			}
-		}
+		return result, outcomeOf(verdict.unless(parsed.withheld)), err
 	}
-	return result, outcomeOf(err), err
+	return result, Outcome{}, nil
 }
 
 func (p *NZBParser) process(
 	ctx context.Context,
 	nzb *storage.NZB,
 	groups map[string]*FileGroup,
-) (*storage.NZB, error) {
-	// Parse each group (with deferred archive option)
-	files, groupErr := p.processFileGroups(ctx, groups, nzb.Password)
-	if groupErr != nil {
-		return nil, groupErr
+) (*storage.NZB, proof, error) {
+	files, verdict, err := p.processFileGroups(ctx, groups, nzb.Password)
+	if err != nil {
+		return nil, verdict, err
 	}
 
 	if len(files) == 0 {
-		return nil, fmt.Errorf("no valid files found in NZB")
+		return nil, withheld("no files", "nzb"), fmt.Errorf("no valid files found in NZB")
 	}
 
-	// Change file name if there's only one file
 	hasOneFile := len(files) == 1
 	skippedFiles := 0
 	var skippedErr error
-	// Calculate total Size
 	for _, file := range files {
 		if hasOneFile {
 			file.Name = soleOutputName(nzb.Name, filepath.Ext(file.Name))
@@ -324,21 +240,23 @@ func (p *NZBParser) process(
 			Msg("Some files were skipped due to size or extension restrictions")
 	}
 	if len(nzb.Files) == 0 {
-		if skippedFiles > 0 {
-			return nil, &proofWithheldError{
-				err: fmt.Errorf("all files were skipped due to size or extension restrictions(error %w)", skippedErr),
-			}
-		}
-		return nil, fmt.Errorf("no valid files found in NZB after processing")
+		return nil, withheld("every output is refused", "nzb"),
+			fmt.Errorf("all files were skipped due to size or extension restrictions(error %w)", skippedErr)
 	}
-	return nzb, nil
+	return nzb, proof{}, nil
+}
+
+type groupResult struct {
+	files []*storage.NZBFile
+	proof proof
+	err   error
 }
 
 func (p *NZBParser) processFileGroups(
 	ctx context.Context,
 	groups map[string]*FileGroup,
 	password string,
-) ([]storage.NZBFile, error) {
+) ([]storage.NZBFile, proof, error) {
 	fileGroups := make([]*FileGroup, 0, len(groups))
 	for _, group := range groups {
 		if len(group.Files) > 0 {
@@ -348,21 +266,16 @@ func (p *NZBParser) processFileGroups(
 	}
 	sortFileGroups(fileGroups)
 
-	type groupResult struct {
-		files []*storage.NZBFile
-		err   error
-	}
 	mapper := iter.Mapper[*FileGroup, groupResult]{MaxGoroutines: p.maxConcurrent}
 	results := mapper.Map(fileGroups, func(group **FileGroup) groupResult {
-		files, err := p.processJoinedGroup(ctx, *group, password)
-		return groupResult{files: files, err: err}
+		return p.processJoinedGroup(ctx, *group, password)
 	})
 
 	var files []storage.NZBFile
-	var failures []error
+	var failures []groupResult
 	for _, result := range results {
 		if result.err != nil {
-			failures = append(failures, result.err)
+			failures = append(failures, result)
 			continue
 		}
 		for _, file := range result.files {
@@ -370,79 +283,80 @@ func (p *NZBParser) processFileGroups(
 		}
 	}
 	if len(failures) > 0 {
-		return nil, joinGroupErrors(failures, len(fileGroups))
+		verdict, err := joinFailures(failures, len(fileGroups))
+		return nil, verdict, err
 	}
-	return files, nil
+	return files, proof{}, nil
 }
 
-func joinGroupErrors(failures []error, groups int) error {
+func joinFailures(failures []groupResult, groups int) (proof, error) {
 	seen := make(map[string]bool)
 	var causes []error
-	for _, err := range failures {
-		if !seen[err.Error()] {
-			seen[err.Error()] = true
-			causes = append(causes, err)
+	proofs := make([]proof, 0, len(failures))
+	for _, failure := range failures {
+		proofs = append(proofs, failure.proof)
+		if !seen[failure.err.Error()] {
+			seen[failure.err.Error()] = true
+			causes = append(causes, failure.err)
 		}
 	}
-	joined := fmt.Errorf("%d of %d file groups failed: %w", len(failures), groups, errors.Join(causes...))
-	if len(failures) < groups || VerdictOf(errors.Join(failures...)) == VerdictNone {
-		return &proofWithheldError{err: joined}
+	verdict := fold("every file group failed", proofs...)
+	if len(failures) < groups {
+		verdict = verdict.unless("another file group is healthy")
 	}
-	return joined
+	return verdict, fmt.Errorf("%d of %d file groups failed: %w", len(failures), groups, errors.Join(causes...))
 }
 
-func (p *NZBParser) processJoinedGroup(
-	ctx context.Context,
-	group *FileGroup,
-	password string,
-) ([]*storage.NZBFile, error) {
-	files, err := p.processFileGroup(ctx, group, password)
+func (p *NZBParser) processJoinedGroup(ctx context.Context, group *FileGroup, password string) groupResult {
+	files, verdict, err := p.processFileGroup(ctx, group, password)
 	if err == nil {
-		return files, nil
+		return groupResult{files: files}
 	}
 	p.logger.Warn().Err(err).Str("group", group.BaseName).Msg("Failed to process file group")
-	if p.nameRefusal(joinedGroupNames{group}) != refusalNone ||
-		(group.Type == storage.NZBFileTypeZip && len(group.Files) > 1) {
-		return nil, &proofWithheldError{err: err}
+	if group.Type == storage.NZBFileTypeZip && len(group.Files) > 1 {
+		verdict = verdict.unless("a ZIP posted in several files")
 	}
-	return nil, err
+	return groupResult{proof: verdict.unless(p.nameDoubt(joinedGroupNames{group}, group.BaseName)), err: err}
 }
 
 func (p *NZBParser) processFileGroup(
 	ctx context.Context,
 	group *FileGroup,
 	password string,
-) ([]*storage.NZBFile, error) {
-	if err := p.enrichGroupWithFileInfo(ctx, group); err != nil {
-		return nil, err
+) ([]*storage.NZBFile, proof, error) {
+	if verdict, err := p.enrichGroupWithFileInfo(ctx, group); err != nil {
+		return nil, verdict, err
 	}
 	switch group.Type {
 	case storage.NZBFileTypeMedia:
-		file, err := p.processMediaFile(group, password)
+		file, verdict, err := p.processMediaFile(group, password)
 		if err != nil {
-			return nil, err
+			return nil, verdict, err
 		}
-		return []*storage.NZBFile{file}, nil
+		return []*storage.NZBFile{file}, proof{}, nil
 	case storage.NZBFileTypeRar, storage.NZBFileTypeSevenZip, storage.NZBFileTypeZip:
-		return p.processArchive(ctx, group, password)
+		files, err := p.processArchive(ctx, group, password)
+		return files, withheld("the archive cannot be read", group.BaseName), err
 	case storage.NZBFileTypeIgnore, storage.NZBFileTypeUnknown:
 	}
-	return nil, fmt.Errorf("unsupported file type: %v", group.Type)
+	return nil, withheld("unsupported file type", group.BaseName),
+		fmt.Errorf("unsupported file type: %v", group.Type)
 }
 
-func (p *NZBParser) enrichGroupWithFileInfo(ctx context.Context, group *FileGroup) error {
+func (p *NZBParser) enrichGroupWithFileInfo(ctx context.Context, group *FileGroup) (proof, error) {
 	sortGroupFiles(group)
 	reference := slices.MaxFunc(group.Files, func(a, b manifest.File) int {
 		return len(a.Segments) - len(b.Segments)
 	})
 	if len(reference.Segments) == 0 {
-		return fmt.Errorf("no segments in the reference file of group %s", group.BaseName)
+		return withheld("file without segments", group.BaseName),
+			fmt.Errorf("no segments in the reference file of group %s", group.BaseName)
 	}
 	last := group.Files[len(group.Files)-1]
 	fetch := filesToSize(group.Files, reference, last)
-	headers, err := p.fetchHeaders(ctx, fetch)
+	headers, verdict, err := p.fetchHeaders(ctx, fetch)
 	if err != nil {
-		return err
+		return verdict, err
 	}
 	for i, file := range fetch {
 		p.recordFileMetadata(group, file, headers[i])
@@ -465,7 +379,7 @@ func (p *NZBParser) enrichGroupWithFileInfo(ctx context.Context, group *FileGrou
 		segmentSize:  decodedPartSize(header),
 		lastFileKey:  lastKey,
 	}
-	return nil
+	return proof{}, nil
 }
 
 func filesToSize(files []manifest.File, reference, last manifest.File) []manifest.File {
@@ -482,20 +396,30 @@ func filesToSize(files []manifest.File, reference, last manifest.File) []manifes
 	return fetch
 }
 
-func (p *NZBParser) fetchHeaders(ctx context.Context, files []manifest.File) ([]*nntp.YencMetadata, error) {
+func (p *NZBParser) fetchHeaders(
+	ctx context.Context,
+	files []manifest.File,
+) ([]*nntp.YencMetadata, proof, error) {
 	headers := make([]*nntp.YencMetadata, len(files))
+	var first sync.Once
+	var failed groupResult
 	fetches := boundedPool(ctx, p.maxConcurrent)
 	for i, file := range files {
 		fetches.Go(func(ctx context.Context) error {
-			data, err := fetchFileHeader(ctx, p.source, file)
+			walk, err := fetchFileHeader(ctx, p.source, file)
 			if err != nil {
-				return fmt.Errorf("fetch header of %q: %w", file.Filename, err)
+				err = fmt.Errorf("fetch header of %q: %w", file.Filename, err)
+				first.Do(func() { failed = groupResult{proof: walk.proof, err: err} })
+				return err
 			}
-			headers[i] = data
+			headers[i] = walk.meta
 			return nil
 		})
 	}
-	return headers, fetches.Wait()
+	if err := fetches.Wait(); err != nil {
+		return nil, failed.proof, cmp.Or(failed.err, err)
+	}
+	return headers, proof{}, nil
 }
 
 func (p *NZBParser) recordFileMetadata(group *FileGroup, file manifest.File, data *nntp.YencMetadata) {
@@ -512,9 +436,10 @@ func (p *NZBParser) recordFileMetadata(group *FileGroup, file manifest.File, dat
 }
 
 // Process regular media files.
-func (p *NZBParser) processMediaFile(group *FileGroup, password string) (*storage.NZBFile, error) {
+func (p *NZBParser) processMediaFile(group *FileGroup, password string) (*storage.NZBFile, proof, error) {
+	unusable := withheld("unusable media group", group.BaseName)
 	if len(group.Files) == 0 {
-		return nil, fmt.Errorf("media group has no files")
+		return nil, unusable, fmt.Errorf("media group has no files")
 	}
 
 	// Sort files for consistent ordering
@@ -528,7 +453,7 @@ func (p *NZBParser) processMediaFile(group *FileGroup, password string) (*storag
 		ext = filepath.Ext(group.ActualFilename)
 	}
 	if ext == "" {
-		return nil, fmt.Errorf("media group has no extension (file %q, yEnc name %q)",
+		return nil, unusable, fmt.Errorf("media group has no extension (file %q, yEnc name %q)",
 			group.Files[0].Filename, group.ActualFilename)
 	}
 
@@ -547,12 +472,9 @@ func (p *NZBParser) processMediaFile(group *FileGroup, password string) (*storag
 		if len(nzbFile.Segments) == 0 {
 			continue
 		}
-		totalSize, segments, err := getNZBSegments(index, nzbFile, group)
-		if err != nil && slices.ContainsFunc(group.Files, ambiguousNumbering) {
-			return nil, untypedHoles(err)
-		}
+		totalSize, segments, holes, err := getNZBSegments(index, nzbFile, group)
 		if err != nil {
-			return nil, err
+			return nil, holesProof(group, nzbFile, holes), err
 		}
 		// getNZBSegments describes offsets within one raw posted file. A
 		// logical media group can concatenate multiple posted files, so rebase
@@ -565,15 +487,17 @@ func (p *NZBParser) processMediaFile(group *FileGroup, password string) (*storag
 		currentOffset += totalSize
 	}
 	file.Size = currentOffset
-	return file, nil
+	return file, proof{}, nil
 }
 
-func statDetail(group *FileGroup, segment manifest.Segment, err error) error {
-	filename := group.ActualFilename
-	if filename == "" {
-		filename = group.BaseName
+func holesProof(group *FileGroup, file manifest.File, holes bool) proof {
+	switch {
+	case !holes:
+		return withheld("unusable segments", file.Filename)
+	case slices.ContainsFunc(group.Files, ambiguousNumbering):
+		return withheld(ruleAmbiguous, file.Filename)
 	}
-	return fmt.Errorf("failed to stat segment %s <%s>: %w", filename, segment.MessageID, err)
+	return proven(VerdictSegmentsMissing, "segment numbers are missing from the NZB", file.Filename)
 }
 
 func determineNZBName(filename string, meta map[string]string) string {

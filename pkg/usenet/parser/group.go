@@ -49,7 +49,7 @@ type contentResult struct {
 	partNumber      int64 // yEnc part number, if available
 	partBegin       int64 // yEnc begin offset, if available
 	notFound        bool  // every probed article was missing
-	proven          bool
+	proof           proof
 }
 
 type filePartMeta struct {
@@ -69,7 +69,12 @@ type FileGroup struct {
 	fileMeta        map[string]filePartMeta
 	Groups          map[string]struct{}
 	articleObserved bool
-	proofDoubt      bool
+}
+
+type detection struct {
+	allMissing bool
+	withheld   string
+	proofs     []proof
 }
 
 func (f *FileGroup) getMetadata() *fileAnalysisResult {
@@ -101,7 +106,7 @@ func (p *NZBParser) groupFiles(
 	ctx context.Context,
 	files []manifest.File,
 	nzbName string,
-) (map[string]*FileGroup, bool, bool) {
+) (map[string]*FileGroup, detection) {
 	numberByDocumentOrder(files)
 
 	var unknownFiles []manifest.File
@@ -129,15 +134,14 @@ func (p *NZBParser) groupFiles(
 	}
 
 	unknownResults := p.batchDetectContentTypes(ctx, unknownFiles)
-	allMissing := len(unknownResults) > 0
-	doubt := false
+	found := detection{allMissing: len(unknownResults) > 0}
 
 	// Only detected, supported content proceeds to logical grouping.
 	for _, result := range unknownResults {
-		allMissing = allMissing && result.notFound
-		if result.fileType == storage.NZBFileTypeUnknown &&
-			(!result.proven || p.nameRefusal(unknownFileName{result.file.Filename, nzbName}) != refusalNone) {
-			doubt = true
+		found.allMissing = found.allMissing && result.notFound
+		found.proofs = append(found.proofs, result.proof)
+		if result.fileType == storage.NZBFileTypeUnknown {
+			found.withheld = cmp.Or(found.withheld, p.unknownFileDoubt(result, nzbName))
 		}
 		if result.fileType != storage.NZBFileTypeUnknown && result.fileType != storage.NZBFileTypeIgnore {
 			allFiles = append(allFiles, result)
@@ -151,7 +155,14 @@ func (p *NZBParser) groupFiles(
 	// each RAR volume gets its own group. This merges them back together.
 	groups = p.mergeObfuscatedRarGroups(groups)
 
-	return groups, allMissing, doubt
+	return groups, found
+}
+
+func (p *NZBParser) unknownFileDoubt(result contentResult, nzbName string) string {
+	if result.proof.verdict != VerdictArticlesMissing {
+		return fmt.Sprintf("unidentified file %q: %s", result.file.Filename, result.proof.rule)
+	}
+	return p.nameDoubt(unknownFileName{result.file.Filename, nzbName}, result.file.Filename)
 }
 
 // numberByDocumentOrder assigns XML document order as Number when every file
@@ -187,8 +198,6 @@ func (p *NZBParser) batchDetectContentTypes(ctx context.Context, unknownFiles []
 	mapped := mapper.Map(unknownFiles, func(f *manifest.File) contentResult {
 		result, err := p.inspectFileByContent(ctx, *f)
 		if err != nil {
-			result.notFound = nntp.IsArticleNotFoundError(err)
-			result.proven = VerdictOf(err) == VerdictArticlesMissing
 			p.logger.Trace().
 				Err(err).
 				Str("file", f.Filename).
@@ -412,19 +421,19 @@ func fileGroupOrder(group *FileGroup) int {
 func (p *NZBParser) inspectFileByContent(ctx context.Context, file manifest.File) (contentResult, error) {
 	result := contentResult{file: file, fileType: storage.NZBFileTypeUnknown}
 	if len(file.Segments) == 0 {
+		result.proof = withheld("file without segments", file.Filename)
 		return result, fmt.Errorf("no segments in file %s", file.Filename)
 	}
 
 	// Prefer the first/header-shaped articles, but keep searching when an
 	// early part is definitively missing. Only one healthy article body is
 	// needed for yEnc filename and magic-byte detection.
-	data, err := fetchFileHeaderPrefix(ctx, p.source, file, defaultMaxSnippetSize)
+	walk, err := fetchFileHeaderPrefix(ctx, p.source, file, defaultMaxSnippetSize)
+	result.proof, result.notFound = walk.proof, walk.notFound
 	if err != nil {
 		return result, fmt.Errorf("failed to fetch segment header for file %s: %w", file.Filename, err)
 	}
-	if data == nil {
-		return result, fmt.Errorf("segment header for file %s contained no yEnc metadata", file.Filename)
-	}
+	data := walk.meta
 	result.actualFilename = data.Name
 	result.articleObserved = true
 	result.fileSize = data.Size

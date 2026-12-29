@@ -11,6 +11,7 @@ import (
 	"html"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -293,7 +294,7 @@ func TestParseGolden(t *testing.T) {
 			t.Parallel()
 			backend, document := newFixture(t, c)
 			nzb, outcome, err := parseAndProcess(t.Context(), backend.parser(), "movie.nzb", document)
-			if (err == nil) != (outcome == Outcome{}) {
+			if (err == nil) != reflect.DeepEqual(outcome, Outcome{}) {
 				t.Errorf("outcome = %+v beside error %v", outcome, err)
 			}
 			got, err := json.MarshalIndent(backend.summary(t, nzb, err), "", "  ")

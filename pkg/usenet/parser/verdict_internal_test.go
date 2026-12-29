@@ -21,7 +21,7 @@ func bare430() error {
 }
 
 func proven430() error {
-	return &nntp.NotFoundEverywhereError{Err: fmt.Errorf("%w: %w", nntp.ErrAllProvidersFailed, bare430())}
+	return answering(nntp.AnswerMissing, fmt.Errorf("%w: %w", nntp.ErrAllProvidersFailed, bare430()))
 }
 
 type scriptSource struct {
@@ -77,22 +77,17 @@ func nzbOf(files ...string) string {
 
 func parseVerdict(t *testing.T, p *NZBParser, nzb string) (Verdict, error) {
 	t.Helper()
-	_, err := p.Parse(t.Context(), "release.nzb", []byte(nzb))
-	return VerdictOf(err), err
-}
-
-func isContentMissing(err error) bool {
-	_, ok := errors.AsType[*ContentMissingError](err)
-	return ok
+	parsed, err := p.Parse(t.Context(), "release.nzb", []byte(nzb))
+	return parsed.Outcome.Verdict, err
 }
 
 func TestHeaderPrefixAllProvenIsContentMissing(t *testing.T) {
 	t.Parallel()
 	file := manifest.File{Segments: segs("a@x", "b@x", "c@x")}
 	source := scriptSource{tb: t, header: provenHeaders}
-	_, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
-	if !isContentMissing(err) || !nntp.IsArticleNotFoundError(err) {
-		t.Fatalf("error = %v, want a ContentMissingError that is still not-found", err)
+	walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+	if walk.proof.verdict != VerdictArticlesMissing || !nntp.IsArticleNotFoundError(err) {
+		t.Fatalf("error = %v, want an articles proof beside a not-found error", err)
 	}
 }
 
@@ -105,8 +100,8 @@ func TestHeaderPrefixOneUnprovenIsNot(t *testing.T) {
 		}
 		return nil, proven430()
 	}}
-	_, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
-	if err == nil || isContentMissing(err) || !nntp.IsArticleNotFoundError(err) {
+	walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+	if err == nil || walk.proof.verdict != VerdictNone || !nntp.IsArticleNotFoundError(err) {
 		t.Fatalf("error = %v, want a plain not-found error", err)
 	}
 }
@@ -120,8 +115,8 @@ func TestHeaderPrefixYencThenProvenIsNot(t *testing.T) {
 		}
 		return nil, proven430()
 	}}
-	_, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
-	if err == nil || isContentMissing(err) {
+	walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+	if err == nil || walk.proof.verdict != VerdictNone {
 		t.Fatalf("error = %v, want no proof after a corrupt probe", err)
 	}
 }
@@ -130,8 +125,8 @@ func TestHeaderPrefixEmptyIDIsNot(t *testing.T) {
 	t.Parallel()
 	file := manifest.File{Segments: segs("a@x", "", "c@x")}
 	source := scriptSource{tb: t, header: provenHeaders}
-	_, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
-	if err == nil || isContentMissing(err) {
+	walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+	if err == nil || walk.proof.verdict != VerdictNone {
 		t.Fatalf("error = %v, want no proof with an unaskable segment", err)
 	}
 }
@@ -145,8 +140,8 @@ func TestHeaderPrefixCtxErrorIsNot(t *testing.T) {
 		}
 		return nil, context.Canceled
 	}}
-	_, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
-	if !errors.Is(err, context.Canceled) || isContentMissing(err) {
+	walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+	if !errors.Is(err, context.Canceled) || walk.proof.verdict != VerdictNone {
 		t.Fatalf("error = %v, want the context error without proof", err)
 	}
 }
@@ -157,8 +152,8 @@ func TestHeaderPrefixDuplicateNumberIsNot(t *testing.T) {
 		{Number: 1, MessageID: "a@x"}, {Number: 1, MessageID: "b@x"}, {Number: 2, MessageID: "c@x"},
 	}}
 	source := scriptSource{tb: t, header: provenHeaders}
-	_, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
-	if err == nil || isContentMissing(err) {
+	walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+	if err == nil || walk.proof.verdict != VerdictNone {
 		t.Fatalf("error = %v, want no proof when a probed number has an alternative", err)
 	}
 }
@@ -178,35 +173,35 @@ func mediaProbeGroups(files ...string) map[string]*FileGroup {
 func TestProbeAllProvenIsContentMissing(t *testing.T) {
 	t.Parallel()
 	p := NewParserWithSource(scriptSource{tb: t}, 1, zerolog.Nop())
-	err := p.probeContentAvailability(t.Context(), mediaProbeGroups("a", "b"),
-		statWith(t, func(context.Context, string) error { return proven430() }), false)
-	if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || VerdictOf(err) != VerdictArticlesMissing {
-		t.Fatalf("error = %v verdict %v, want missing with articles verdict", err, VerdictOf(err))
+	verdict, err := p.probeContentAvailability(t.Context(), mediaProbeGroups("a", "b"),
+		statWith(t, func(context.Context, string) error { return proven430() }), "")
+	if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || verdict.verdict != VerdictArticlesMissing {
+		t.Fatalf("error = %v verdict %v, want missing with articles verdict", err, verdict.verdict)
 	}
 }
 
 func TestProbeOneUnprovenIsNot(t *testing.T) {
 	t.Parallel()
 	p := NewParserWithSource(scriptSource{tb: t}, 1, zerolog.Nop())
-	err := p.probeContentAvailability(t.Context(), mediaProbeGroups("a", "b"),
+	verdict, err := p.probeContentAvailability(t.Context(), mediaProbeGroups("a", "b"),
 		statWith(t, func(_ context.Context, id string) error {
 			if id == "b@x" {
 				return bare430()
 			}
 			return proven430()
-		}), false)
-	if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || VerdictOf(err) != VerdictNone {
-		t.Fatalf("error = %v verdict %v, want missing without a verdict", err, VerdictOf(err))
+		}), "")
+	if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || verdict.verdict != VerdictNone {
+		t.Fatalf("error = %v verdict %v, want missing without a verdict", err, verdict.verdict)
 	}
 }
 
 func TestProbeWithDetectionDoubtIsNot(t *testing.T) {
 	t.Parallel()
 	p := NewParserWithSource(scriptSource{tb: t}, 1, zerolog.Nop())
-	err := p.probeContentAvailability(t.Context(), mediaProbeGroups("a"),
-		statWith(t, func(context.Context, string) error { return proven430() }), true)
-	if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || VerdictOf(err) != VerdictNone {
-		t.Fatalf("error = %v verdict %v, want missing without a verdict", err, VerdictOf(err))
+	verdict, err := p.probeContentAvailability(t.Context(), mediaProbeGroups("a"),
+		statWith(t, func(context.Context, string) error { return proven430() }), "doubt")
+	if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || verdict.verdict != VerdictNone {
+		t.Fatalf("error = %v verdict %v, want missing without a verdict", err, verdict.verdict)
 	}
 }
 
@@ -261,9 +256,9 @@ func TestParseJoinedProofIsNotProof(t *testing.T) {
 			file: deadOne,
 		},
 		{
-			name: "header walk joining a content proof",
+			name: "header walk wrapping the join",
 			source: scriptSource{tb: t, stat: provenStat, header: func(string) (*nntp.YencMetadata, error) {
-				return nil, errors.Join(&ContentMissingError{Err: proven430()}, context.DeadlineExceeded)
+				return nil, fmt.Errorf("read: %w", joined())
 			}},
 			file: deadOne,
 		},
@@ -272,9 +267,9 @@ func TestParseJoinedProofIsNotProof(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			p := NewParserWithSource(row.source, 2, zerolog.Nop())
-			_, err := parseVerdict(t, p, nzbOf(fileXML(1, 1, row.file, "1:a@x", "2:b@x")))
-			if err == nil || VerdictOf(err) != VerdictNone {
-				t.Fatalf("error = %v verdict %v, want no verdict", err, VerdictOf(err))
+			verdict, err := parseVerdict(t, p, nzbOf(fileXML(1, 1, row.file, "1:a@x", "2:b@x")))
+			if err == nil || verdict != VerdictNone {
+				t.Fatalf("error = %v verdict %v, want no verdict", err, verdict)
 			}
 		})
 	}
@@ -353,9 +348,8 @@ func TestParseOutcomeMatchesTheError(t *testing.T) {
 		!strings.Contains(err.Error(), "failed to stat segment") {
 		t.Fatalf("Parse error = %v, want missing segments from the STAT probe", err)
 	}
-	want := Outcome{Verdict: VerdictArticlesMissing, Rule: outcomeRuleErrorChain}
-	if parsed == nil || parsed.Outcome != want {
-		t.Fatalf("Parse Outcome = %+v, want %+v", parsed, want)
+	if parsed.Outcome.Verdict != VerdictArticlesMissing || parsed.Outcome.Rule != ruleAllMissing {
+		t.Fatalf("Parse Outcome = %+v, want articles missing by %q", parsed.Outcome, ruleAllMissing)
 	}
 }
 
@@ -388,9 +382,10 @@ func TestDoubtCarriesIntoProcess(t *testing.T) {
 		name string
 		nzb  string
 		want Verdict
+		rule string
 	}{
-		{"timeout beside the set", nzbOf(named, fileXML(2, 2, deadOne, "1:one@x")), VerdictNone},
-		{"no doubt", nzbOf(named), VerdictArticlesMissing},
+		{"timeout beside the set", nzbOf(named, fileXML(2, 2, deadOne, "1:one@x")), VerdictNone, `unidentified file "a8f3k2q9z7": the header fetch failed`},
+		{"no doubt", nzbOf(named), VerdictArticlesMissing, "every file group failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -408,11 +403,11 @@ func TestDoubtCarriesIntoProcess(t *testing.T) {
 				t.Fatalf("Parse: %v", err)
 			}
 			_, outcome, err := p.Process(t.Context(), parsed)
-			if err == nil || VerdictOf(err) != tc.want {
-				t.Fatalf("Process error = %v verdict %v, want verdict %v", err, VerdictOf(err), tc.want)
+			if err == nil || outcome.Verdict != tc.want {
+				t.Fatalf("Process error = %v verdict %v, want verdict %v", err, outcome.Verdict, tc.want)
 			}
-			if want := (Outcome{Verdict: tc.want, Rule: outcomeRuleErrorChain}); outcome != want {
-				t.Fatalf("Process Outcome = %+v, want %+v", outcome, want)
+			if outcome.Rule != tc.rule {
+				t.Fatalf("Process rule = %q, want %q", outcome.Rule, tc.rule)
 			}
 		})
 	}
@@ -501,11 +496,11 @@ func TestRefusedNamesWithholdProof(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
-		_, _, err = p.Process(t.Context(), parsed)
+		_, outcome, err := p.Process(t.Context(), parsed)
 		if err == nil {
 			t.Fatal("Process succeeded over missing headers")
 		}
-		return VerdictOf(err)
+		return outcome.Verdict
 	}
 
 	t.Run("refused nzb name at Process", func(t *testing.T) {
@@ -554,44 +549,9 @@ func TestProcessFileGroupsJoin(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := p.processFileGroups(t.Context(), tc.groups, "")
-			if err == nil || VerdictOf(err) != tc.want {
-				t.Fatalf("error = %v verdict %v, want verdict %v", err, VerdictOf(err), tc.want)
-			}
-		})
-	}
-}
-
-func TestVerdictOf(t *testing.T) {
-	t.Parallel()
-	cm := &ContentMissingError{Err: errors.New("gone")}
-	holes := &SegmentHolesError{File: "f", Present: 1, Span: 2}
-	for _, tc := range []struct {
-		name string
-		err  error
-		want Verdict
-	}{
-		{"nil", nil, VerdictNone},
-		{"canceled", context.Canceled, VerdictNone},
-		{"bare 430", bare430(), VerdictNone},
-		{"proven 430 alone", proven430(), VerdictNone},
-		{"content missing", cm, VerdictArticlesMissing},
-		{"wrapped twice", fmt.Errorf("a: %w", fmt.Errorf("b: %w", cm)), VerdictArticlesMissing},
-		{"holes", holes, VerdictSegmentsMissing},
-		{"sentinel beside proof", fmt.Errorf("%w: %w", customerror.ErrUsenetSegmentMissing, cm), VerdictNone},
-		{"join without proof", errors.Join(errors.New("a"), errors.New("b")), VerdictNone},
-		{"join of proofs", errors.Join(cm, fmt.Errorf("x: %w", cm)), VerdictArticlesMissing},
-		{"join proof then boom", errors.Join(cm, errors.New("boom")), VerdictNone},
-		{"join boom then proof", errors.Join(errors.New("boom"), cm), VerdictNone},
-		{"join articles and holes", errors.Join(cm, holes), VerdictNone},
-		{"join holes and articles", errors.Join(holes, cm), VerdictNone},
-		{"withheld proof", &proofWithheldError{err: cm}, VerdictNone},
-		{"withheld inside wrap", fmt.Errorf("x: %w", &proofWithheldError{err: cm}), VerdictNone},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := VerdictOf(tc.err); got != tc.want {
-				t.Fatalf("VerdictOf = %v, want %v", got, tc.want)
+			_, verdict, err := p.processFileGroups(t.Context(), tc.groups, "")
+			if err == nil || verdict.verdict != tc.want {
+				t.Fatalf("error = %v verdict %v, want verdict %v", err, verdict.verdict, tc.want)
 			}
 		})
 	}
@@ -616,40 +576,33 @@ func numbered(numbers ...int) []manifest.Segment {
 func TestSegmentNumbersHoles(t *testing.T) {
 	t.Parallel()
 	const shape = `file "movie.mkv" segment numbers are not contiguous: %d of %d numbers present, %d repeated`
-	typed := func(present, span, repeated int) *SegmentHolesError {
-		return &SegmentHolesError{File: "movie.mkv", Present: present, Span: span, Repeated: repeated}
-	}
 	for _, tc := range []struct {
 		name      string
 		numbers   []int
 		rewritten bool
-		hole      *SegmentHolesError
-		untyped   [3]int
+		holes     bool
+		counts    [3]int
 	}{
-		{name: "gap", numbers: []int{1, 3}, hole: typed(2, 3, 0)},
-		{name: "repeat then gap", numbers: []int{1, 2, 2, 4}, untyped: [3]int{3, 4, 1}},
-		{name: "repeat of the first", numbers: []int{1, 1, 3}, untyped: [3]int{2, 3, 1}},
-		{name: "triple repeat", numbers: []int{1, 1, 1, 4}, untyped: [3]int{2, 4, 2}},
-		{name: "zero based gap", numbers: []int{0, 1, 3}, untyped: [3]int{3, 4, 0}},
-		{name: "zero based gap at the start", numbers: []int{0, 2, 3}, untyped: [3]int{3, 4, 0}},
-		{name: "gap numbered from two", numbers: []int{2, 4}, untyped: [3]int{2, 3, 0}},
-		{name: "duplicates only", numbers: []int{1, 2, 2, 3}, untyped: [3]int{3, 3, 1}},
-		{name: "rewritten gap", numbers: []int{1, 3}, rewritten: true, untyped: [3]int{2, 3, 0}},
+		{name: "gap", numbers: []int{1, 3}, holes: true, counts: [3]int{2, 3, 0}},
+		{name: "repeat then gap", numbers: []int{1, 2, 2, 4}, counts: [3]int{3, 4, 1}},
+		{name: "repeat of the first", numbers: []int{1, 1, 3}, counts: [3]int{2, 3, 1}},
+		{name: "triple repeat", numbers: []int{1, 1, 1, 4}, counts: [3]int{2, 4, 2}},
+		{name: "zero based gap", numbers: []int{0, 1, 3}, counts: [3]int{3, 4, 0}},
+		{name: "zero based gap at the start", numbers: []int{0, 2, 3}, counts: [3]int{3, 4, 0}},
+		{name: "gap numbered from two", numbers: []int{2, 4}, counts: [3]int{2, 3, 0}},
+		{name: "duplicates only", numbers: []int{1, 2, 2, 3}, counts: [3]int{3, 3, 1}},
+		{name: "rewritten gap", numbers: []int{1, 3}, rewritten: true, counts: [3]int{2, 3, 0}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			file := manifest.File{Filename: "movie.mkv", Segments: numbered(tc.numbers...), Rewritten: tc.rewritten}
-			_, _, err := getNZBSegments(0, file, holeGroup())
+			_, _, holes, err := getNZBSegments(0, file, holeGroup())
 			if err == nil {
 				t.Fatal("getNZBSegments accepted the numbers")
 			}
-			if tc.hole != nil {
-				assertTypedHole(t, err, *tc.hole)
-				return
-			}
-			want := fmt.Sprintf(shape, tc.untyped[0], tc.untyped[1], tc.untyped[2])
-			if _, typed := errors.AsType[*SegmentHolesError](err); typed || err.Error() != want {
-				t.Fatalf("error = %v (typed %v), want untyped %q", err, typed, want)
+			want := fmt.Sprintf(shape, tc.counts[0], tc.counts[1], tc.counts[2])
+			if holes != tc.holes || err.Error() != want {
+				t.Fatalf("holes = %v, error = %v, want %v and %q", holes, err, tc.holes, want)
 			}
 		})
 	}
@@ -664,22 +617,22 @@ func TestMediaGroupHolesBesideARepeat(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		files []manifest.File
-		typed bool
+		want  Verdict
 	}{
 		{name: "gap then repeat", files: []manifest.File{gap, repeat}},
 		{name: "gap then rewritten", files: []manifest.File{gap, rewritten}},
-		{name: "gap then clean", files: []manifest.File{gap, clean}, typed: true},
+		{name: "gap then clean", files: []manifest.File{gap, clean}, want: VerdictSegmentsMissing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			group := holeGroup()
 			group.Files = tc.files
-			_, err := (&NZBParser{logger: zerolog.Nop()}).processMediaFile(group, "")
+			_, verdict, err := (&NZBParser{logger: zerolog.Nop()}).processMediaFile(group, "")
 			if err == nil {
 				t.Fatal("processMediaFile accepted the numbers")
 			}
-			if _, typed := errors.AsType[*SegmentHolesError](err); typed != tc.typed {
-				t.Fatalf("error = %v typed %v, want typed %v", err, typed, tc.typed)
+			if verdict.verdict != tc.want {
+				t.Fatalf("error = %v verdict %v, want %v", err, verdict.verdict, tc.want)
 			}
 		})
 	}
@@ -701,12 +654,12 @@ func TestHolesFromXML(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		nzb  string
-		want Verdict
+		want bool
 	}{
-		{"merged ranges", merged, VerdictNone},
-		{"unnumbered first segment", unnumbered, VerdictNone},
-		{"raw file with a gap", raw, VerdictSegmentsMissing},
-		{"deduplicated id beside a gap", deduplicated, VerdictNone},
+		{"merged ranges", merged, false},
+		{"unnumbered first segment", unnumbered, false},
+		{"raw file with a gap", raw, true},
+		{"deduplicated id beside a gap", deduplicated, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -714,12 +667,12 @@ func TestHolesFromXML(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, _, err = getNZBSegments(0, decoded.Files[0], holeGroup())
+			_, _, holes, err := getNZBSegments(0, decoded.Files[0], holeGroup())
 			if err == nil || !strings.Contains(err.Error(), "not contiguous") {
 				t.Fatalf("error = %v, want a contiguity failure", err)
 			}
-			if got := VerdictOf(err); got != tc.want {
-				t.Fatalf("VerdictOf = %v, want %v", got, tc.want)
+			if holes != tc.want {
+				t.Fatalf("holes = %v, want %v", holes, tc.want)
 			}
 		})
 	}
@@ -737,9 +690,6 @@ func TestArchiveHolesAreUntyped(t *testing.T) {
 	_, err := p.processArchive(t.Context(), group, "")
 	if err == nil || !strings.Contains(err.Error(), "not contiguous") {
 		t.Fatalf("error = %v, want a contiguity failure", err)
-	}
-	if _, typed := errors.AsType[*SegmentHolesError](err); typed || VerdictOf(err) != VerdictNone {
-		t.Fatalf("error = %v, want it untyped", err)
 	}
 }
 
@@ -763,22 +713,11 @@ func TestHolesInRefusedSampleAreWithheld(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Parse: %v", err)
 			}
-			_, _, err = p.Process(t.Context(), parsed)
-			if err == nil || !strings.Contains(err.Error(), "not contiguous") || VerdictOf(err) != tc.want {
-				t.Fatalf("Process error = %v verdict %v, want a hole with verdict %v", err, VerdictOf(err), tc.want)
+			_, outcome, err := p.Process(t.Context(), parsed)
+			if err == nil || !strings.Contains(err.Error(), "not contiguous") || outcome.Verdict != tc.want {
+				t.Fatalf("Process error = %v verdict %v, want a hole with verdict %v", err, outcome.Verdict, tc.want)
 			}
 		})
-	}
-}
-
-func assertTypedHole(t *testing.T, err error, want SegmentHolesError) {
-	t.Helper()
-	holes, typed := errors.AsType[*SegmentHolesError](err)
-	if !typed || *holes != want {
-		t.Fatalf("error = %v, want %+v", err, want)
-	}
-	if got := VerdictOf(fmt.Errorf("x: %w", err)); got != VerdictSegmentsMissing {
-		t.Fatalf("VerdictOf(wrapped) = %v, want segments", got)
 	}
 }
 
@@ -786,28 +725,9 @@ func TestSegmentNumbersContiguousPass(t *testing.T) {
 	t.Parallel()
 	for _, numbers := range [][]int{{0, 1, 2}, {1, 2, 3}} {
 		file := manifest.File{Filename: "movie.mkv", Segments: numbered(numbers...)}
-		if _, _, err := getNZBSegments(0, file, holeGroup()); err != nil {
+		if _, _, _, err := getNZBSegments(0, file, holeGroup()); err != nil {
 			t.Fatalf("numbers %v: %v", numbers, err)
 		}
-	}
-}
-
-type embeddedContentJoinError struct {
-	*ContentMissingError
-
-	other error
-}
-
-func (e embeddedContentJoinError) Unwrap() []error { return []error{e.ContentMissingError, e.other} }
-
-func TestVerdictOfRefusesAnEmbeddedVerdict(t *testing.T) {
-	t.Parallel()
-	mixed := embeddedContentJoinError{
-		ContentMissingError: &ContentMissingError{Err: proven430()},
-		other:               context.DeadlineExceeded,
-	}
-	if got := VerdictOf(mixed); got != VerdictNone {
-		t.Fatalf("verdict %v, want none", got)
 	}
 }
 
@@ -815,9 +735,9 @@ func TestHeaderWalkSourceVerdictIsNotProof(t *testing.T) {
 	t.Parallel()
 	source := scriptSource{tb: t, stat: provenStat, header: func(id string) (*nntp.YencMetadata, error) {
 		if id == "a@x" {
-			return nil, &ContentMissingError{Err: bare430()}
+			return nil, answering(nntp.AnswerFailed, proven430())
 		}
-		return nil, &ContentMissingError{Err: proven430()}
+		return nil, proven430()
 	}}
 	p := NewParserWithSource(source, 2, zerolog.Nop())
 	verdict, err := parseVerdict(t, p, nzbOf(fileXML(1, 1, deadOne, "1:a@x", "2:b@x")))
@@ -886,9 +806,9 @@ func TestSampleNZBNameWithholdsProof(t *testing.T) {
 				xml = append(xml, fileXML(i+1, len(row.files), name, fmt.Sprintf("1:f%d@x", i)))
 			}
 			p := NewParserWithSource(source, 2, zerolog.Nop()).WithFileFilter(filter)
-			_, err := p.Parse(t.Context(), row.nzbName, []byte(nzbOf(xml...)))
-			if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || VerdictOf(err) != row.want {
-				t.Fatalf("error = %v verdict %v, want %v", err, VerdictOf(err), row.want)
+			parsed, err := p.Parse(t.Context(), row.nzbName, []byte(nzbOf(xml...)))
+			if !errors.Is(err, customerror.ErrUsenetSegmentMissing) || parsed.Outcome.Verdict != row.want {
+				t.Fatalf("error = %v verdict %v, want %v", err, parsed.Outcome.Verdict, row.want)
 			}
 		})
 	}
@@ -897,7 +817,7 @@ func TestSampleNZBNameWithholdsProof(t *testing.T) {
 func TestProbeSourceVerdictIsNotProof(t *testing.T) {
 	t.Parallel()
 	source := scriptSource{tb: t, header: provenHeaders, stat: func(string) error {
-		return &ContentMissingError{Err: context.DeadlineExceeded}
+		return answering(nntp.AnswerFailed, proven430())
 	}}
 	p := NewParserWithSource(source, 2, zerolog.Nop())
 	verdict, err := parseVerdict(t, p, nzbOf(fileXML(1, 1, "movie.mkv", "1:a@x", "2:b@x")))
@@ -910,23 +830,11 @@ func TestHeaderPrefixPassesNoSourceVerdict(t *testing.T) {
 	t.Parallel()
 	file := manifest.File{Segments: segs("a@x", "b@x")}
 	source := scriptSource{tb: t, header: func(string) (*nntp.YencMetadata, error) {
-		return nil, &SegmentHolesError{File: "x", Present: 1, Span: 2}
+		return nil, answering(nntp.AnswerNone, proven430())
 	}}
-	_, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
-	if err == nil || VerdictOf(err) != VerdictNone {
-		t.Fatalf("error = %v verdict %v, want no verdict", err, VerdictOf(err))
-	}
-}
-
-type embeddedWithheldError struct {
-	*proofWithheldError
-}
-
-func TestVerdictOfRefusesAnEmbeddedWithheldProof(t *testing.T) {
-	t.Parallel()
-	embedded := embeddedWithheldError{&proofWithheldError{err: &ContentMissingError{Err: proven430()}}}
-	if got := VerdictOf(embedded); got != VerdictNone {
-		t.Fatalf("verdict %v, want none", got)
+	walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+	if err == nil || walk.proof.verdict != VerdictNone || walk.notFound {
+		t.Fatalf("error = %v verdict %v, want no verdict", err, walk.proof.verdict)
 	}
 }
 

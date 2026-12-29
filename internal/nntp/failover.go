@@ -195,9 +195,6 @@ func (c *Client) ExecuteArticle(
 	fn func(conn *Connection) error,
 ) (Answer, error) {
 	answer, _, err := c.executeState(ctx, workload, fn)
-	if answer.Kind() == AnswerMissing {
-		return answer, &NotFoundEverywhereError{Err: err}
-	}
 	return answer, err
 }
 

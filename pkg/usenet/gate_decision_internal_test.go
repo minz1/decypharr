@@ -3,6 +3,7 @@ package usenet
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -73,7 +74,7 @@ func TestZeroResultFromAFoldFailsFinishClosed(t *testing.T) {
 			if cause == nil || cause.Error() != tc.want {
 				t.Fatalf("stored cause = %v, want %q", cause, tc.want)
 			}
-			if result != (ProcessResult{}) {
+			if !reflect.DeepEqual(result, ProcessResult{}) {
 				t.Fatalf("ProcessResult = %+v, want GateMissing false", result)
 			}
 		})
@@ -100,7 +101,7 @@ func TestGateOutcomeMapsEveryKind(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			result, stored, failure := gateOutcome("step", tc.given)
-			if result != tc.result {
+			if !reflect.DeepEqual(result, tc.result) {
 				t.Errorf("ProcessResult = %+v, want %+v", result, tc.result)
 			}
 			if got := errText(stored); got != tc.stored {
