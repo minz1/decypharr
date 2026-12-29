@@ -3,6 +3,7 @@ package grab_test
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
@@ -43,6 +44,16 @@ func TestIntentKeysAndBuckets(t *testing.T) {
 			grab.DeleteOrphanPlacement("g", library(), why),
 			"provider_delete:orphan:g:realdebrid:main:ABC", "realdebrid:main", library(),
 		},
+		"unresolved add of a grab": {
+			grab.ReconcileAdd(grab.AddOwner{GrabID: "g"}, library(), "ABCDEF", "try-1", time.Unix(1, 0)),
+			"provider_delete:add:g::try-1:realdebrid:main:abcdef", "realdebrid:main",
+			grab.PlacementKey{Provider: provider, AccountID: account},
+		},
+		"unresolved add of an item": {
+			grab.ReconcileAdd(grab.AddOwner{ItemID: "i"}, library(), "abcdef", "try-1", time.Unix(1, 0)),
+			"provider_delete:add::i:try-1:realdebrid:main:abcdef", "realdebrid:main",
+			grab.PlacementKey{Provider: provider, AccountID: account},
+		},
 		"directory": {
 			grab.Intent{Kind: grab.IntentDirCleanup, GrabID: "g", DownloadDir: "/downloads/tv/g"},
 			"dir_cleanup:g", "filesystem", grab.PlacementKey{},
@@ -79,6 +90,13 @@ func TestIntentValidateRefusesWhatCannotBeCarriedOut(t *testing.T) {
 	t.Parallel()
 	ref := reference(t, torrent, 7)
 	missing := outcome.ArticlesMissing(answertest.Missing(t))
+	edited := func(intent grab.Intent, edit func(*grab.Intent)) grab.Intent {
+		edit(&intent)
+		return intent
+	}
+	add := grab.ReconcileAdd(grab.AddOwner{GrabID: "g"}, library(), "hash", "try-1", time.Unix(1, 0))
+	reacquire := grab.ReacquireLibraryFile("sonarr", provider, "i", "f", "repair-1", why)
+	retire := grab.DeleteLibraryPlacement("i", "scan-1", library(), why)
 	for name, intent := range map[string]grab.Intent{
 		"no kind":              {GrabID: "g"},
 		"unknown kind":         {Kind: "arr_blocklist", GrabID: "g"},
@@ -116,6 +134,17 @@ func TestIntentValidateRefusesWhatCannotBeCarriedOut(t *testing.T) {
 		"directory with a verdict": {
 			Kind: grab.IntentDirCleanup, GrabID: "g", DownloadDir: "/downloads/tv/g", Verdict: missing,
 		},
+		"add, no owner":            edited(add, func(i *grab.Intent) { i.GrabID = "" }),
+		"add, two owners":          edited(add, func(i *grab.Intent) { i.ItemID = "i" }),
+		"add, no attempt":          edited(add, func(i *grab.Intent) { i.Occurrence = "" }),
+		"add, no account":          edited(add, func(i *grab.Intent) { i.LibraryPlacement.AccountID = "" }),
+		"add, no start":            edited(add, func(i *grab.Intent) { i.PlacementAddedAt = time.Time{} }),
+		"add of a known torrent":   edited(add, func(i *grab.Intent) { i.LibraryPlacement = library() }),
+		"provisional add":          edited(add, func(i *grab.Intent) { i.Provisional = true }),
+		"provisional reacquire":    edited(reacquire, func(i *grab.Intent) { i.Provisional = true }),
+		"provisional orphan":       edited(grab.DeleteOrphanPlacement("g", library(), why), func(i *grab.Intent) { i.Provisional = true }),
+		"recovered delete":         edited(retire, func(i *grab.Intent) { i.Recovered = true }),
+		"delete with a manifest":   edited(retire, func(i *grab.Intent) { i.NZBMetaID = "meta" }),
 		"reacquire, no item":       grab.ReacquireLibraryFile("sonarr", provider, "", "f", "repair-1", why),
 		"reacquire, no file":       grab.ReacquireLibraryFile("sonarr", provider, "i", "", "repair-1", why),
 		"reacquire, no arr":        grab.ReacquireLibraryFile("", provider, "i", "f", "repair-1", why),
@@ -167,6 +196,11 @@ func TestDifferentIntentsNeverShareAKey(t *testing.T) {
 		grab.DeleteOrphanPlacement("g", library(), why),
 		grab.DeleteLibraryPlacement("orphan", "g", library(), why),
 		grab.DeleteLibraryPlacement("i", "g", library(), why),
+		grab.DeleteLibraryPlacement("add", "g", library(), why),
+		grab.ReconcileAdd(grab.AddOwner{GrabID: "g"}, library(), "hash", "1", time.Unix(1, 0)),
+		grab.ReconcileAdd(grab.AddOwner{ItemID: "g"}, library(), "hash", "1", time.Unix(1, 0)),
+		grab.ReconcileAdd(grab.AddOwner{GrabID: "g"}, library(), "hash", "2", time.Unix(1, 0)),
+		grab.ReconcileAdd(grab.AddOwner{GrabID: "g"}, library(), "other", "1", time.Unix(1, 0)),
 		grab.DeleteLibraryPlacement("i", "g:realdebrid", placement("x", "y"), why),
 		grab.DeleteLibraryPlacement("i:g", "realdebrid", placement("x", "y"), why),
 		grab.DeleteLibraryPlacement("i", "a", placement("b:c", "d"), why),

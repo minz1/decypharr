@@ -19,7 +19,10 @@ const (
 	IntentArrReacquire   IntentKind = "arr_reacquire"
 )
 
-const orphanKey = "orphan"
+const (
+	orphanKey = "orphan"
+	addKey    = "add"
+)
 
 type Intent struct {
 	Kind             IntentKind             `json:"kind"`
@@ -36,6 +39,10 @@ type Intent struct {
 	Placement        PlacementRef           `json:"placement"`
 	PlacementAddedAt time.Time              `json:"placement_added_at,omitzero"`
 	LibraryPlacement PlacementKey           `json:"library_placement"`
+	InfoHash         string                 `json:"info_hash,omitempty"`
+	NZBMetaID        string                 `json:"nzb_meta_id,omitempty"`
+	Provisional      bool                   `json:"provisional,omitempty"`
+	Recovered        bool                   `json:"recovered,omitempty"`
 	Verdict          outcome.ReleaseVerdict `json:"verdict"`
 	Reason           string                 `json:"reason"`
 }
@@ -51,6 +58,20 @@ func DeleteOrphanPlacement(grabID string, placement PlacementKey, reason string)
 	return Intent{
 		Kind: IntentProviderDelete, GrabID: grabID, Provider: placement.Provider,
 		LibraryPlacement: placement, Reason: readable(reason),
+	}
+}
+
+type AddOwner struct {
+	GrabID string
+	ItemID string
+}
+
+func ReconcileAdd(owner AddOwner, account PlacementKey, infoHash, occurrence string, startedAt time.Time) Intent {
+	return Intent{
+		Kind: IntentProviderDelete, GrabID: owner.GrabID, ItemID: owner.ItemID, Occurrence: occurrence,
+		Provider: account.Provider, InfoHash: strings.ToLower(infoHash), PlacementAddedAt: startedAt,
+		LibraryPlacement: PlacementKey{Provider: account.Provider, AccountID: account.AccountID},
+		Reason:           "the add was interrupted before its outcome was stored",
 	}
 }
 
@@ -82,6 +103,12 @@ func (i Intent) Validate() error {
 	default:
 		return fmt.Errorf("unknown intent kind %q", i.Kind)
 	}
+	if i.Provisional && (i.Kind != IntentProviderDelete || i.ItemID == "" || i.InfoHash != "") {
+		return errors.New("only the delete of a library placement is provisional")
+	}
+	if (i.Recovered || i.NZBMetaID != "") && i.Kind != IntentArrReacquire {
+		return errors.New("a file recovery belongs to no " + string(i.Kind) + " intent")
+	}
 	if !complete {
 		return fmt.Errorf("incomplete %s intent for grab %q, item %q", i.Kind, i.GrabID, i.ItemID)
 	}
@@ -93,6 +120,10 @@ func (i Intent) Validate() error {
 
 func (i Intent) validDelete() bool {
 	switch {
+	case i.InfoHash != "":
+		return (i.GrabID == "") != (i.ItemID == "") && i.Occurrence != "" && !i.Placement.Named() &&
+			i.LibraryPlacement.Provider != "" && i.LibraryPlacement.AccountID != "" &&
+			i.LibraryPlacement.ProviderTorrentID == "" && !i.PlacementAddedAt.IsZero()
 	case i.Placement.Named():
 		return i.GrabID != "" && i.ItemID == "" && i.Occurrence == "" && i.LibraryPlacement == (PlacementKey{})
 	case i.ItemID != "":
@@ -108,6 +139,16 @@ func (i Intent) DedupeKey() string {
 		return dedupeKey(i.Kind, i.GrabID, i.FailureSeq)
 	case IntentProviderDelete:
 		switch {
+		case i.InfoHash != "":
+			return dedupeKey(
+				i.Kind+":"+addKey,
+				i.GrabID,
+				i.ItemID,
+				i.Occurrence,
+				key.Provider,
+				key.AccountID,
+				i.InfoHash,
+			)
 		case i.Placement.Named():
 			return dedupeKey(i.Kind, i.GrabID, i.Placement.AttemptID())
 		case i.ItemID == "":
@@ -126,7 +167,7 @@ func dedupeKey(kind IntentKind, parts ...any) string {
 	key := []string{string(kind)}
 	for _, part := range parts {
 		text := fmt.Sprint(part)
-		if text == orphanKey || strings.ContainsAny(text, `:"`) {
+		if text == orphanKey || text == addKey || strings.ContainsAny(text, `:"`) {
 			text = fmt.Sprintf("%q", text)
 		}
 		key = append(key, text)
