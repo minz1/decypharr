@@ -136,7 +136,7 @@ func (p *NZBParser) groupFiles(
 	for _, result := range unknownResults {
 		allMissing = allMissing && result.notFound
 		if result.fileType == storage.NZBFileTypeUnknown &&
-			(!result.proven || p.refusesNamedFile(result.file.Filename, nzbName)) {
+			(!result.proven || p.nameRefusal(unknownFileName{result.file.Filename, nzbName}) != refusalNone) {
 			doubt = true
 		}
 		if result.fileType != storage.NZBFileTypeUnknown && result.fileType != storage.NZBFileTypeIgnore {

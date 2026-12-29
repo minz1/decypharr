@@ -2,14 +2,9 @@ package parser
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
-	"math"
-	"path/filepath"
 	"slices"
-	"strings"
 
-	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/manifest"
 )
@@ -82,47 +77,6 @@ func joinedVerdict(children []error) Verdict {
 	return verdict
 }
 
-func (p *NZBParser) proofNameAllowed(group *FileGroup, nzbName string) bool {
-	if group.Type != storage.NZBFileTypeMedia {
-		return !p.sampleNamed(group)
-	}
-	ext := determineExtension(group)
-	if ext == "" {
-		ext = filepath.Ext(group.ActualFilename)
-	}
-	names := []string{group.ActualFilename, group.BaseName + ext, soleOutputName(nzbName, ext)}
-	for _, file := range group.Files {
-		names = append(names, file.Filename)
-	}
-	for _, name := range names {
-		if name == "" {
-			continue
-		}
-		if !p.allowedAtAnySize(name) {
-			return false
-		}
-	}
-	return true
-}
-
-func (p *NZBParser) allowedAtAnySize(name string) bool {
-	return p.fileAllowed(name, 1) == nil && p.fileAllowed(name, math.MaxInt64) == nil
-}
-
-func (p *NZBParser) refusesNamedFile(name, nzbName string) bool {
-	if p.refusesSample(name) || p.refusesSample(nzbName) || p.refusesSample(nzbName+".mkv") {
-		return true
-	}
-	stem := name
-	for numericExtension(filepath.Ext(stem)) {
-		stem = strings.TrimSuffix(stem, filepath.Ext(stem))
-	}
-	if kind := p.detectFileType(stem); kind == storage.NZBFileTypeRar || kind == storage.NZBFileTypeZip {
-		return false
-	}
-	return filepath.Ext(stem) != "" && !p.allowedAtAnySize(stem)
-}
-
 type probeArticle struct {
 	file    manifest.File
 	segment manifest.Segment
@@ -144,34 +98,6 @@ func probeArticles(group *FileGroup) []probeArticle {
 	return []probeArticle{first, {file: lastFile, segment: tail}}
 }
 
-func soleOutputName(nzbName, fileExt string) string {
-	if strings.EqualFold(filepath.Ext(nzbName), fileExt) {
-		return nzbName
-	}
-	return nzbName + fileExt
-}
-
-func numericExtension(ext string) bool {
-	return len(ext) > 1 && strings.Trim(ext[1:], "0123456789") == ""
-}
-
 func ambiguousNumbering(file manifest.File) bool {
 	return file.Rewritten || hasRepeatedNumbers(file.Segments)
-}
-
-func (p *NZBParser) sampleNamed(group *FileGroup) bool {
-	names := []string{group.ActualFilename}
-	for _, file := range group.Files {
-		names = append(names, file.Filename)
-	}
-	for _, name := range names {
-		if name != "" && p.refusesSample(name) {
-			return true
-		}
-	}
-	return false
-}
-
-func (p *NZBParser) refusesSample(name string) bool {
-	return errors.Is(p.fileAllowed(name, 0), config.ErrFileIsSample)
 }

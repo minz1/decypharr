@@ -69,14 +69,6 @@ func (p *NZBParser) WithFileFilter(allowed func(name string, size int64) error) 
 	return p
 }
 
-// fileAllowed applies the file filter.
-func (p *NZBParser) fileAllowed(name string, size int64) error {
-	if p.fileFilter == nil {
-		return nil
-	}
-	return p.fileFilter(name, size)
-}
-
 // Metrics returns cumulative article observation metrics for this analyzer.
 func (p *NZBParser) Metrics() ArticleMetrics {
 	if p == nil || p.source == nil {
@@ -156,7 +148,7 @@ func (p *NZBParser) parse(
 		return nil, nil, fmt.Errorf("parse interrupted while identifying files: %w", ctx.Err())
 	}
 	for _, group := range fileGroups {
-		if !p.proofNameAllowed(group, nzb.Name) {
+		if p.nameRefusal(groupNames(group, nzb.Name)) != refusalNone {
 			doubt = true
 		}
 	}
@@ -315,9 +307,9 @@ func (p *NZBParser) process(
 		if hasOneFile {
 			file.Name = soleOutputName(nzb.Name, filepath.Ext(file.Name))
 		}
-		if validateFileAllowedErr := p.fileAllowed(file.Name, file.Size); validateFileAllowedErr != nil {
+		if refused, refusedErr := p.refusalOf(file.Name, file.Size); refused != refusalNone {
 			skippedFiles++
-			skippedErr = validateFileAllowedErr
+			skippedErr = refusedErr
 			continue
 		}
 		nzb.TotalSize += file.Size
@@ -409,7 +401,8 @@ func (p *NZBParser) processJoinedGroup(
 		return files, nil
 	}
 	p.logger.Warn().Err(err).Str("group", group.BaseName).Msg("Failed to process file group")
-	if p.sampleNamed(group) || (group.Type == storage.NZBFileTypeZip && len(group.Files) > 1) {
+	if p.nameRefusal(joinedGroupNames{group}) != refusalNone ||
+		(group.Type == storage.NZBFileTypeZip && len(group.Files) > 1) {
 		return nil, &proofWithheldError{err: err}
 	}
 	return nil, err
