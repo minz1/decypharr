@@ -329,7 +329,8 @@ func (w *world) attachment(from grab.State, torrentID string) store.AttachPlacem
 func (w *world) refused(o op, key grab.PlacementKey, err error) bool {
 	deleting := false
 	for _, intent := range w.intents {
-		if intent.Intent.Kind == grab.IntentProviderDelete && intent.State == store.IntentRunning &&
+		held := intent.State == store.IntentRunning || intent.State == store.IntentPending && intent.Attempts > 0
+		if intent.Intent.Kind == grab.IntentProviderDelete && held &&
 			intent.Intent.Target() == key {
 			deleting = true
 		}

@@ -38,14 +38,15 @@ func IntentSuccessors(s IntentState) []IntentState {
 }
 
 type OutboxIntent struct {
-	ID            int64
-	Intent        grab.Intent
-	State         IntentState
-	Attempts      int
-	NextAttemptAt time.Time
-	LastError     string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID             int64
+	Intent         grab.Intent
+	State          IntentState
+	Attempts       int
+	NextAttemptAt  time.Time
+	LastError      string
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+	CheckpointJSON string
 }
 
 type OutboxFilter struct {
@@ -57,8 +58,10 @@ type OutboxFilter struct {
 
 const (
 	reasonSuperseded = "the grab moved on from this failure"
-	intentColumns    = `id, dedupe_key, payload_json, state, attempts, next_attempt_ns, last_error,
-		created_at_ns, updated_at_ns`
+	idleBucket       = `NOT EXISTS (SELECT 1 FROM outbox_intents AS busy
+		WHERE busy.state = 'running' AND busy.target_bucket = due.target_bucket)`
+	intentColumns = `id, dedupe_key, payload_json, state, attempts, next_attempt_ns, last_error,
+		created_at_ns, updated_at_ns, checkpoint_json`
 	selectIntents = `SELECT ` + intentColumns + ` FROM outbox_intents `
 )
 
@@ -79,6 +82,20 @@ func (s *Store) EnqueueIntent(ctx context.Context, intent OutboxIntent) (OutboxI
 }
 
 func (s *Store) LeaseDueIntents(ctx context.Context, now time.Time, limit int) ([]OutboxIntent, error) {
+	return s.lease(ctx, now, limit, `SELECT id FROM outbox_intents WHERE state = 'pending' AND next_attempt_ns <= :now
+		ORDER BY created_at_ns, id LIMIT :limit`)
+}
+
+func (s *Store) LeaseDuePerBucket(ctx context.Context, now time.Time, limit int) ([]OutboxIntent, error) {
+	return s.lease(ctx, now, limit, `SELECT id FROM (
+		SELECT id, created_at_ns,
+			row_number() OVER (PARTITION BY target_bucket ORDER BY created_at_ns, id) AS place
+		FROM outbox_intents AS due
+		WHERE state = 'pending' AND next_attempt_ns <= :now AND `+idleBucket+`)
+		WHERE place = 1 ORDER BY created_at_ns, id LIMIT :limit`)
+}
+
+func (s *Store) lease(ctx context.Context, now time.Time, limit int, chosen string) ([]OutboxIntent, error) {
 	return writing(ctx, s, "lease due intents", func(tx *sql.Tx) ([]OutboxIntent, error) {
 		if err := dated(now, "time"); err != nil {
 			return nil, err
@@ -88,8 +105,7 @@ func (s *Store) LeaseDueIntents(ctx context.Context, now time.Time, limit int) (
 		}
 		leased, err := collect(ctx, tx, scanIntent, `UPDATE outbox_intents
 			SET state = 'running', attempts = attempts + 1, updated_at_ns = :now
-			WHERE id IN (SELECT id FROM outbox_intents WHERE state = 'pending' AND next_attempt_ns <= :now
-				ORDER BY created_at_ns, id LIMIT :limit)
+			WHERE id IN (`+chosen+`)
 			RETURNING `+intentColumns, sql.Named("now", nanos(now)), sql.Named("limit", limit))
 		slices.SortFunc(leased, func(a, b OutboxIntent) int {
 			return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
@@ -99,13 +115,58 @@ func (s *Store) LeaseDueIntents(ctx context.Context, now time.Time, limit int) (
 }
 
 func (s *Store) NextIntentDueAt(ctx context.Context) (time.Time, bool, error) {
+	return s.earliest(ctx, "SELECT min(next_attempt_ns) FROM outbox_intents WHERE state = 'pending'")
+}
+
+func (s *Store) NextBucketDueAt(ctx context.Context) (time.Time, bool, error) {
+	return s.earliest(ctx,
+		"SELECT min(next_attempt_ns) FROM outbox_intents AS due WHERE state = 'pending' AND "+idleBucket)
+}
+
+func (s *Store) earliest(ctx context.Context, query string) (time.Time, bool, error) {
 	due, err := reading(ctx, s, "read the next intent time", func(tx *sql.Tx) (sql.NullInt64, error) {
 		var next sql.NullInt64
-		err := tx.QueryRowContext(ctx,
-			"SELECT min(next_attempt_ns) FROM outbox_intents WHERE state = 'pending'").Scan(&next)
+		err := tx.QueryRowContext(ctx, query).Scan(&next)
 		return next, err
 	})
 	return instant(due.Int64), due.Valid, err
+}
+
+func (s *Store) SetIntentCheckpoint(
+	ctx context.Context, id int64, checkpointJSON string, now time.Time,
+) (OutboxIntent, bool, error) {
+	type result struct {
+		intent OutboxIntent
+		saved  bool
+	}
+	name := strconv.FormatInt(id, 10)
+	out, err := writing(ctx, s, "checkpoint intent "+name, func(tx *sql.Tx) (result, error) {
+		if err := dated(now, "time"); err != nil {
+			return result{}, err
+		}
+		if !json.Valid([]byte(checkpointJSON)) {
+			return result{}, errors.New("the checkpoint is not JSON")
+		}
+		held, err := mustFindIntent(ctx, tx, id)
+		if err != nil || held.State != IntentRunning {
+			return result{held, false}, err
+		}
+		held.CheckpointJSON, held.UpdatedAt = checkpointJSON, instant(nanos(now))
+		_, err = tx.ExecContext(ctx, `UPDATE outbox_intents SET checkpoint_json = :checkpoint,
+			updated_at_ns = :updated_at WHERE id = :id`,
+			sql.Named("checkpoint", checkpointJSON), sql.Named("updated_at", nanos(held.UpdatedAt)),
+			sql.Named("id", id))
+		return result{held, true}, err
+	})
+	return out.intent, out.saved, err
+}
+
+func mustFindIntent(ctx context.Context, tx *sql.Tx, id int64) (OutboxIntent, error) {
+	held, found, err := first(collect(ctx, tx, scanIntent, selectIntents+"WHERE id = :id", sql.Named("id", id)))
+	if err == nil && !found {
+		err = &NotFoundError{entityIntent, strconv.FormatInt(id, 10)}
+	}
+	return held, err
 }
 
 func (s *Store) RecoverRunningIntents(ctx context.Context, now time.Time) ([]OutboxIntent, error) {
@@ -140,6 +201,18 @@ func (s *Store) RetryIntent(
 			return OutboxIntent{}, err
 		}
 		return requeue(ctx, tx, held, nextAttempt, lastErr, now)
+	})
+}
+
+func (s *Store) DeferIntent(
+	ctx context.Context, id int64, nextAttempt time.Time, reason string, now time.Time,
+) (OutboxIntent, bool, error) {
+	return s.moveIntent(ctx, id, IntentPending, now, func(tx *sql.Tx, held OutboxIntent) (OutboxIntent, error) {
+		if err := dated(nextAttempt, "next attempt time"); err != nil {
+			return OutboxIntent{}, err
+		}
+		held.Attempts = max(0, held.Attempts-1)
+		return requeue(ctx, tx, held, nextAttempt, reason, now)
 	})
 }
 
@@ -303,9 +376,11 @@ func cancelFailures(ctx context.Context, tx *sql.Tx, now time.Time, which failur
 }
 
 func saveIntent(ctx context.Context, tx *sql.Tx, held OutboxIntent) error {
-	_, err := tx.ExecContext(ctx, `UPDATE outbox_intents SET state = :state, next_attempt_ns = :next,
+	_, err := tx.ExecContext(ctx, `UPDATE outbox_intents SET state = :state, attempts = :attempts,
+		next_attempt_ns = :next,
 		last_error = :last_error, updated_at_ns = :updated_at WHERE id = :id`,
-		sql.Named("state", string(held.State)), sql.Named("next", nanos(held.NextAttemptAt)),
+		sql.Named("state", string(held.State)), sql.Named("attempts", held.Attempts),
+		sql.Named("next", nanos(held.NextAttemptAt)),
 		sql.Named("last_error", held.LastError), sql.Named("updated_at", nanos(held.UpdatedAt)),
 		sql.Named("id", held.ID))
 	return err
@@ -379,7 +454,7 @@ func scanIntent(row scanner) (OutboxIntent, error) {
 		nextAttempt, created, updatedAt int64
 	)
 	if err := row.Scan(&out.ID, &key, &payload, &out.State, &out.Attempts, &nextAttempt, &out.LastError,
-		&created, &updatedAt); err != nil {
+		&created, &updatedAt, &out.CheckpointJSON); err != nil {
 		return OutboxIntent{}, err
 	}
 	intent, err := decodeIntent([]byte(payload))
@@ -396,7 +471,8 @@ func scanIntent(row scanner) (OutboxIntent, error) {
 
 func notBeingDeleted(ctx context.Context, tx *sql.Tx, entity, id string, key grab.PlacementKey) error {
 	deleting, err := count(ctx, tx, `SELECT count(*) FROM outbox_intents
-		WHERE kind = 'provider_delete' AND state = 'running' AND target_bucket = :bucket
+		WHERE kind = 'provider_delete' AND (state = 'running' OR state = 'pending' AND attempts > 0)
+			AND target_bucket = :bucket
 			AND :torrent IN (payload_json ->> '$.placement.provider_torrent_id',
 				payload_json ->> '$.library_placement.provider_torrent_id')`,
 		sql.Named("bucket", key.Bucket()), sql.Named("torrent", key.ProviderTorrentID))
