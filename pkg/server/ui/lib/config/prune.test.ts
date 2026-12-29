@@ -47,6 +47,7 @@ describe("prune settings", () => {
   it("populate then collect round-trips", () => {
     const doc = freshPage();
     populatePrune(doc, deletePrune);
+
     expect({ collected: collectPrune(doc), payload: prunePayload(doc) }).toStrictEqual({
       collected: deletePrune,
       payload: undefined,
@@ -60,6 +61,7 @@ describe("prune settings", () => {
   ])("defaults and unknown modes collect as report: %s", (_name, prune) => {
     const doc = freshPage();
     populatePrune(doc, prune);
+
     expect(collectPrune(doc).mode).toBe("report");
   });
 
@@ -68,6 +70,7 @@ describe("prune settings", () => {
     populatePrune(doc, deletePrune);
     const unchanged = prunePayload(doc);
     setValue(doc, "prune.grace", "24h");
+
     expect({ unchanged, changed: prunePayload(doc), unloaded: prunePayload(freshPage()) }).toStrictEqual({
       unchanged: undefined,
       changed: { ...deletePrune, grace: "24h" },
@@ -80,6 +83,7 @@ describe("prune settings", () => {
     populatePrune(doc, { ...deletePrune, mode: "report" });
     setValue(doc, "prune.mode", "delete");
     savedPrune(doc, prunePayload(doc));
+
     expect(prunePayload(doc)).toBeUndefined();
   });
 });
@@ -106,6 +110,7 @@ describe("confirming prune in delete mode", () => {
       messages.push(message);
       return Promise.resolve(false);
     });
+
     expect({ answer, messages }).toStrictEqual({
       answer: false,
       messages: [
@@ -120,6 +125,7 @@ describe("confirming prune in delete mode", () => {
     await confirmPruneDelete({ ...deletePrune, max_per_run: 0, grace: "" }, async (message) =>
       Promise.resolve(messages.push(message) > 0),
     );
+
     expect(messages).toStrictEqual([
       "Save prune in delete mode?\n\nFrom the next scheduled run on, each run deletes up to the default number of " +
         "entries that no library symlink has pointed to for the default grace period.",

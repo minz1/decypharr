@@ -48,6 +48,7 @@ describe("the stream count badges", () => {
 describe("the total download speed", () => {
   it("shows the speed and the cap", () => {
     const { speed, maxSpeed } = parseStreams({ count: 0, speed: 1_572_864, max_speed: 10_485_760, streams: [] });
+
     expect(speedView(speed, maxSpeed)).toStrictEqual({ speed: "1.5 MB/s", cap: "Cap: 10 MB/s" });
   });
 
@@ -95,6 +96,7 @@ describe("a stream's client label", () => {
 describe("the streams section", () => {
   it("reads a missing section or stream list as no streams", () => {
     const none = { count: 0, speed: 0, maxSpeed: 0, streams: [] };
+
     expect(parseStreams()).toStrictEqual(none);
     expect(parseStreams({ count: 0, streams: parsedValue("null") })).toStrictEqual(none);
   });

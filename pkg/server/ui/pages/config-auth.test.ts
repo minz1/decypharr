@@ -55,6 +55,7 @@ describe("the API token", () => {
     const tokenOnly = [input("api-token-display").value, input("auth-username").disabled, input("auth-username").value];
     input("auth-token-only").checked = false;
     input("auth-token-only").dispatchEvent(new Event("change"));
+
     expect({ tokenOnly, disabled: input("auth-username").disabled }).toStrictEqual({
       tokenOnly: ["abc", true, ""],
       disabled: false,
@@ -66,6 +67,7 @@ describe("the API token", () => {
     const { requests } = await loaded({ routes: { "POST api/refresh-token": () => respond(200, reply) } });
     click("#refresh-token-btn");
     await waitForToast("alert-success Token refreshed");
+
     expect({
       token: input("api-token-display").value,
       posts: posts(requests, "api/refresh-token").length,
@@ -79,14 +81,18 @@ describe("the API token", () => {
     await loaded({ routes: { "POST api/refresh-token": () => respond(500, "nope") } });
     click("#refresh-token-btn");
     await waitForToast("alert-error Failed to refresh token: Failed to refresh token");
+
     expect({ disabled: element("#refresh-token-btn", HTMLButtonElement).disabled }).toStrictEqual({ disabled: false });
   });
+});
 
+describe("copying the API token", () => {
   it("does not copy the hidden saved token", async () => {
     const writes = fakeClipboard();
     await loaded(withConfig({ api_token: "********" }));
     click("#copy-token-btn");
     await waitForToast("alert-warning The saved token is hidden. Refresh it to get a new one to copy.");
+
     expect(writes).toStrictEqual([]);
   });
 
@@ -95,6 +101,7 @@ describe("the API token", () => {
     await loaded(withConfig({ api_token: "" }));
     await copyToken("", "alert-warning No token to copy. Please refresh the token first.");
     await copyToken("secret", "alert-success Copied to clipboard");
+
     expect(writes).toStrictEqual(["secret"]);
   });
 });
@@ -106,6 +113,7 @@ describe("the credentials", () => {
     fill("#auth-password-confirm", "b");
     const mismatch = element("#password-match-indicator", HTMLElement).className;
     fill("#auth-password-confirm", "a");
+
     expect([mismatch, element("#password-match-indicator", HTMLElement).textContent]).toStrictEqual([
       "label-text-alt text-error",
       "✓ Passwords match",
@@ -118,6 +126,7 @@ describe("the credentials", () => {
     fill("#auth-password-confirm", "b");
     click("#update-auth-btn");
     await waitForToast("alert-error Passwords do not match");
+
     expect(posts(requests, "api/update-auth")).toStrictEqual([]);
   });
 
@@ -129,6 +138,7 @@ describe("the credentials", () => {
     fill("#auth-password-confirm", "pw");
     click("#update-auth-btn");
     await waitForToast("alert-warning Updated");
+
     expect({
       body: posts(requests, "api/update-auth").map((request) => request.body),
       fields: [input("api-token-display").value, input("auth-password").value, input("auth-password-confirm").value],
@@ -152,6 +162,7 @@ describe("the magnet handler", () => {
     click("#registerMagnetLink");
     await waitForToast("alert-success Magnet link handler registered successfully");
     const button = element("#registerMagnetLink", HTMLButtonElement);
+
     expect([handlers, localStorage.getItem("magnetHandler"), button.textContent, button.disabled]).toStrictEqual([
       [`magnet ${globalThis.location.origin}/decypharr/download?magnet=%s`],
       "true",
@@ -164,6 +175,7 @@ describe("the magnet handler", () => {
     vi.stubGlobal("navigator", {});
     await bootSettings();
     click("#registerMagnetLink");
+
     await expect(
       shownToasts("alert-warning Magnet link registration not supported in this browser"),
     ).resolves.toHaveLength(1);
@@ -177,6 +189,7 @@ describe("regenerating STRM files", () => {
     click("#strmRegenerateBtn");
     await waitForToast("alert-success STRM regeneration started in the background");
     click("#strmRegenerateBtn");
+
     await expect(shownToasts("alert-error STRM regenerate failed: STRM is disabled")).resolves.toHaveLength(2);
   });
 });
@@ -185,6 +198,7 @@ describe("tabs", () => {
   it("opens a moved tab's parent and sub-tab from the hash", async () => {
     globalThis.location.hash = "tab-auth";
     await bootSettings();
+
     expect([
       isHidden('[data-tab-content="general"]'),
       isHidden('[data-subtab-panel="auth"]'),
@@ -195,6 +209,7 @@ describe("tabs", () => {
   it("switches tabs on click and follows the loaded mount type", async () => {
     await loaded(withConfig({ mount: { type: "rclone", mount_path: "/mnt" } }));
     click('[data-tab="mounts"]');
+
     expect({
       shown: [isHidden('[data-tab-content="mounts"]'), isHidden('[data-mount-tab-content="rclone"]')],
       hidden: [isHidden('[data-tab-content="general"]'), isHidden('[data-mount-tab-content="dfs"]')],

@@ -55,6 +55,7 @@ describe("debouncing", () => {
     call("b");
     vi.advanceTimersByTime(99);
     vi.useRealTimers();
+
     expect(seen).toStrictEqual([]);
   });
 
@@ -65,6 +66,7 @@ describe("debouncing", () => {
     call("b");
     vi.advanceTimersByTime(100);
     vi.useRealTimers();
+
     expect(seen).toStrictEqual(["b"]);
   });
 });

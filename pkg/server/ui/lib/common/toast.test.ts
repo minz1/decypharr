@@ -42,6 +42,7 @@ describe("creating a toast", () => {
   it("clones the template with the type's class and icon", () => {
     page();
     const id = createToast("Saved", "warning");
+
     expect(only().id).toBe(id);
     expect([...only().classList]).toContain("alert-warning");
     expect(icons(only())).toStrictEqual(["warning"]);
@@ -51,6 +52,7 @@ describe("creating a toast", () => {
   it("defaults to success", () => {
     page();
     createToast("Done");
+
     expect([...only().classList]).toContain("alert-success");
     expect(icons(only())).toStrictEqual(["success"]);
   });
@@ -58,6 +60,7 @@ describe("creating a toast", () => {
   it("renders markup in the message as text", () => {
     page();
     createToast('<img src=x onerror="alert(1)">', "error");
+
     expect(messageOf(only()).textContent).toBe('<img src=x onerror="alert(1)">');
     expect(messageOf(only()).querySelector("img")).toBeNull();
   });
@@ -65,12 +68,14 @@ describe("creating a toast", () => {
   it("turns newlines into line breaks", () => {
     page();
     createToast("one\ntwo\nthree", "info");
+
     expect(messageOf(only()).querySelectorAll("br")).toHaveLength(2);
     expect(messageOf(only()).textContent).toBe("onetwothree");
   });
 
   it("gives each toast its own id", () => {
     page();
+
     expect(createToast("a")).not.toBe(createToast("b"));
   });
 });
@@ -85,10 +90,15 @@ describe("a toast's lifetime", () => {
     page();
     createToast("x", type);
     vi.advanceTimersByTime(duration - 1);
+
     expect([...only().classList]).not.toContain("toast-closing");
+
     vi.advanceTimersByTime(1);
+
     expect([...only().classList]).toContain("toast-closing");
+
     vi.advanceTimersByTime(300);
+
     expect(toasts()).toHaveLength(0);
   });
 
@@ -96,6 +106,7 @@ describe("a toast's lifetime", () => {
     page();
     createToast("x", "success", 50);
     vi.advanceTimersByTime(350);
+
     expect(toasts()).toHaveLength(0);
   });
 
@@ -104,6 +115,7 @@ describe("a toast's lifetime", () => {
     createToast("x");
     only().querySelector<HTMLButtonElement>('[data-action="close-toast"]')?.click();
     vi.advanceTimersByTime(300);
+
     expect(toasts()).toHaveLength(0);
   });
 });
@@ -112,12 +124,14 @@ describe("a page without the toast markup", () => {
   it("gets a container when it has none", () => {
     page(TOAST_TEMPLATE);
     createToast("x");
+
     expect(toasts()).toHaveLength(1);
   });
 
   it("gets a plain alert when the template is missing", () => {
     page('<div class="toast-container"></div>');
     const id = createToast("<b>a</b>\nb", "error");
+
     expect(only().id).toBe(id);
     expect([...only().classList]).toContain("alert-error");
     expect(only().textContent).toBe("<b>a</b>b");
@@ -129,10 +143,15 @@ describe("closing a toast", () => {
   it("animates out, then removes the toast", () => {
     page();
     closeToast(createToast("x"));
+
     expect([...only().classList]).toContain("toast-closing");
+
     vi.advanceTimersByTime(299);
+
     expect(toasts()).toHaveLength(1);
+
     vi.advanceTimersByTime(1);
+
     expect(toasts()).toHaveLength(0);
   });
 
@@ -141,6 +160,7 @@ describe("closing a toast", () => {
     createToast("x");
     closeToast("nope");
     vi.advanceTimersByTime(300);
+
     expect(toasts()).toHaveLength(1);
   });
 });
@@ -152,6 +172,7 @@ describe("closing every toast", () => {
     createToast("b", "error");
     closeAllToasts();
     vi.advanceTimersByTime(300);
+
     expect(toasts()).toHaveLength(0);
   });
 });

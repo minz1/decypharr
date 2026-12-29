@@ -31,6 +31,7 @@ const text =
 describe("opening the wizard", () => {
   it("loads the config under the URL base and shows step 1", async () => {
     const booted = await bootSetup({ fixture: "setup@base" });
+
     expect({
       requests: booted.requests.map((request) => request.url),
       steps: visibleSteps(),
@@ -57,6 +58,7 @@ describe("opening the wizard", () => {
         rclone: { enabled: true, mount_path: "/mnt/rclone", buffer_size: "64M" },
       }),
     });
+
     expect([
       value("auth-username"),
       element("#debrid-provider", HTMLSelectElement).value,
@@ -72,11 +74,13 @@ describe("opening the wizard", () => {
 describe("opening the wizard when something is wrong", () => {
   it("starts empty when the config cannot be read", async () => {
     await bootSetup({ config: text("denied", 401) });
+
     expect({ steps: visibleSteps(), toasts: errorToasts() }).toStrictEqual({ steps: ["step-1"], toasts: [] });
   });
 
   it("reports a malformed config in a toast and still starts", async () => {
     await bootSetup({ config: text("{", 200) });
+
     expect({ steps: visibleSteps(), toasts: errorToasts() }).toStrictEqual({
       steps: ["step-1"],
       toasts: ["Failed to load config: response is not JSON"],
@@ -103,6 +107,7 @@ describe("moving through the steps", () => {
     const blocked = { steps: visibleSteps(), error: shownError() };
     fill({ "auth-password": "secret", "auth-confirm-password": "secret" });
     click("auth-next-btn");
+
     expect([blocked, { steps: visibleSteps(), error: shownError() }]).toStrictEqual([
       { steps: ["step-1"], error: "Password is required" },
       { steps: ["step-2"], error: "" },
@@ -117,6 +122,7 @@ describe("moving through the steps", () => {
     const thirdMarked = marked().length;
     click("usenet-back-btn");
     click("debrid-back-btn");
+
     expect([third, thirdMarked, visibleSteps(), marked()]).toStrictEqual([
       { steps: ["step-3"], label: "Step 3 of 6" },
       3,
@@ -132,6 +138,7 @@ describe("the wizard's guards", () => {
     click("token-only-btn");
     click("skip-debrid-btn");
     click("skip-usenet-btn");
+
     expect({ steps: visibleSteps(), error: shownError() }).toStrictEqual({
       steps: ["step-3"],
       error: "Please configure at least one Debrid or Usenet provider before continuing.",
@@ -141,6 +148,7 @@ describe("the wizard's guards", () => {
   it("shows the rclone options only for rclone and external mounts", async () => {
     await bootSetup();
     const radios = ["mount-type-rclone", "mount-type-dfs", "mount-type-external", "mount-type-none"];
+
     expect(radios.map((id) => choose(id))).toStrictEqual([true, false, true, false]);
   });
 
@@ -151,6 +159,7 @@ describe("the wizard's guards", () => {
     fillUsenet("<img src=x onerror=alert(1)>");
     click("usenet-next-btn");
     passDownloadAndMount();
+
     expect({
       steps: visibleSteps(),
       usenet: element("#overview-usenet", HTMLElement).textContent.replaceAll(/\s+/gu, " ").trim(),

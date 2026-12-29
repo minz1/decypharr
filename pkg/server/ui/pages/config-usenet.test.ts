@@ -42,6 +42,7 @@ describe("new usenet providers", () => {
     const first = addedPriority(3);
     fill(priority(0), "1");
     fill(priority(3), "");
+
     expect([first, addedPriority(4)]).toStrictEqual(["6", "5"]);
   });
 });
@@ -58,6 +59,7 @@ describe("a saved usenet password", () => {
     fill('[name="usenet.providers[0].password"]', "");
     submitSettings();
     const body = await savedBody(requests);
+
     expect(member(body["usenet"], "providers")).toMatchObject([{ host: "a", password: "********" }]);
   });
 });

@@ -167,6 +167,7 @@ describe("the provider requirement", () => {
     state.usenet = { host: "h", port: 1, username: "u", password: "p", ssl: false, skip_usenet: false };
     const server = providerConfigured(state);
     state.usenet = { skip_usenet: true };
+
     expect([unmet, debrid, skipped, server, providerConfigured(state)]).toStrictEqual([
       false,
       true,
@@ -180,6 +181,7 @@ describe("the provider requirement", () => {
 describe("the setup payload", () => {
   it("starts with every step empty", () => {
     const payload = setupPayload(emptySetupState());
+
     expect(JSON.stringify(payload)).toBe('{"auth":{},"debrid":{},"usenet":{},"download":{},"mount":{}}');
   });
 });

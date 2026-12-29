@@ -75,6 +75,7 @@ describe("the rclone transfers", () => {
 
   it("measures a transfer of unknown size against one byte", () => {
     const stats = parseRclone({ core: { transferring: [{ name: "a", bytes: 5, size: 0 }] } });
+
     expect(rcloneView(stats).transfers[0]).toMatchObject({ progress: 500, percent: "500.0%" });
   });
 });

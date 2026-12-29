@@ -18,6 +18,7 @@ describe("the dashboard's deadlines", () => {
       ]),
     );
     await waitForRows(3);
+
     expect([cellText(0, "deadline"), cellText(1, "deadline"), cellText(2, "deadline")]).toStrictEqual([
       `waiting for a fresh answer from realdebrid (gives up ${new Date(due).toLocaleString()})`,
       `pending_deadline at ${new Date(due).toLocaleString()}`,
@@ -37,6 +38,7 @@ describe("the dashboard's retry reason", () => {
       ]),
     );
     await waitForRows(3);
+
     expect([cellText(0, "retry"), cellText(1, "retry"), cellText(2, "retry")]).toStrictEqual([error, "", ""]);
   });
 });
@@ -45,6 +47,7 @@ describe("the dashboard's rows", () => {
   it("render the queue, with names as text", async () => {
     await bootDashboard(twoTorrents);
     await waitForRows(2);
+
     expect({
       img: document.querySelectorAll("#torrentsList img").length,
       cells: ["name", "hash", "size", "percent", "speed", "state", "protocol", "seeds"].map((name) =>
@@ -61,6 +64,7 @@ describe("the dashboard's rows", () => {
   it("fill the category filter and the page summary", async () => {
     await bootDashboard(twoTorrents);
     await waitForRows(2);
+
     expect({
       info: element("#paginationInfo", HTMLElement).textContent,
       categories: [...element("#categoryFilter", HTMLSelectElement).options].map((option) => option.value),
@@ -72,6 +76,7 @@ describe("the dashboard's rows", () => {
     await vi.waitFor(() => {
       expect(element("#paginationInfo", HTMLElement).textContent).toBe("No items found");
     });
+
     expect({
       empty: element("#emptyState", HTMLElement).classList.contains("hidden"),
       table: element("#torrentsList", HTMLElement).closest(".card")?.classList.contains("hidden"),
@@ -83,6 +88,7 @@ describe("loading the dashboard", () => {
   it("asks under the URL base", async () => {
     const requests = await bootDashboard(twoTorrents, { fixture: "index@base" });
     await waitForRows(2);
+
     expect(requests.map((request) => request.url)).toStrictEqual([
       "/decypharr/api/torrents?page=1&limit=20&sort_by=added_on&sort_order=desc",
     ]);
@@ -91,6 +97,7 @@ describe("loading the dashboard", () => {
   it("reports a failed load as a toast and re-enables refresh", async () => {
     await bootDashboard(() => new Response("queue unavailable", { status: 500 }));
     await waitForAnyToast();
+
     expect({ toasts: toasts(), refresh: element("#refreshBtn", HTMLButtonElement).disabled }).toStrictEqual({
       toasts: ["Error loading items: Failed to fetch items"],
       refresh: false,
@@ -100,6 +107,7 @@ describe("loading the dashboard", () => {
   it("reports a malformed response as a toast", async () => {
     await bootDashboard(() => new Response("{not json", { status: 200 }));
     await waitForAnyToast();
+
     expect(toasts()).toStrictEqual(["Error loading items: response is not JSON"]);
   });
 
@@ -110,6 +118,7 @@ describe("loading the dashboard", () => {
       },
     });
     await waitForAnyToast();
+
     expect(toasts()).toStrictEqual(["dashboard: missing #refreshBtn"]);
   });
 });
@@ -120,6 +129,7 @@ describe("refreshing the dashboard", () => {
     const refresh = element("#refreshBtn", HTMLButtonElement);
     refresh.click();
     refresh.click();
+
     expect({ disabled: refresh.disabled, requests: requests.length }).toStrictEqual({ disabled: true, requests: 1 });
   });
 
@@ -127,6 +137,7 @@ describe("refreshing the dashboard", () => {
     const requests = await bootDashboard(twoTorrents);
     await waitForRows(2);
     element("#refreshBtn", HTMLButtonElement).click();
+
     expect(requests).toHaveLength(2);
   });
 
@@ -135,6 +146,7 @@ describe("refreshing the dashboard", () => {
     await waitForRows(2);
     const loaded = requests.length;
     await vi.advanceTimersByTimeAsync(10_000);
+
     expect([loaded, requests.length]).toStrictEqual([1, 2]);
   });
 });
@@ -148,6 +160,7 @@ describe("polling while hidden", () => {
     const hidden = requests.length;
     visibility.mockReturnValue("visible");
     await vi.advanceTimersByTimeAsync(10_000);
+
     expect([hidden, requests.length]).toStrictEqual([1, 2]);
   });
 });

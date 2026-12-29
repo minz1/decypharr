@@ -15,7 +15,9 @@ const badgeAfter = async (response: Response): Promise<{ text: string | null; cl
   await vi.waitFor(() => {
     expect(badge?.textContent).not.toBe("Loading...");
   });
+
   expect(urls).toStrictEqual(["/decypharr/version"]);
+
   return {
     text: badge?.textContent ?? "",
     classes: [...(badge?.classList ?? [])],
@@ -38,6 +40,7 @@ describe("the version badge", () => {
 
   it("renders the version as text", async () => {
     const shown = await badgeAfter(Response.json({ version: "<b>1</b>", channel: "stable" }));
+
     expect({ text: shown.text, bold: document.querySelector("#version-badge b") }).toStrictEqual({
       text: "stable-<b>1</b>",
       bold: document.querySelector("#absent"),

@@ -14,6 +14,7 @@ describe("the settings sections", () => {
     const body = assembleSettings(
       collectedFor({ "": { log_level: "info" }, mount: { type: "dfs", mount_path: "/mnt" } }),
     );
+
     expect({ keys: Object.keys(body), mount: body["mount"] }).toStrictEqual({
       keys: [
         "log_level",
@@ -44,6 +45,7 @@ describe("the settings sections", () => {
 
   it("reads a section's value by its prefix", () => {
     const config = { mount: { rclone: { port: "1" } } };
+
     expect([valueAt(config, ""), valueAt(config, "mount.rclone"), valueAt(config, "smb.port")]).toStrictEqual([
       config,
       { port: "1" },

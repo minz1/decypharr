@@ -83,6 +83,7 @@ describe("debrid cards", () => {
     click("#addDebridBtn");
     fill('[name="debrid[1].name"]', "torbox-main");
     element('[name="debrid[1].name"]', HTMLInputElement).dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+
     expect({
       titles: texts(".debrid-config [data-card-title]"),
       labelFor: element('.debrid-config[data-index="1"] label', HTMLLabelElement).htmlFor,
@@ -97,6 +98,7 @@ describe("debrid cards", () => {
   it("removes a debrid and drops it from the arr picker", async () => {
     await loaded();
     click('.debrid-config[data-index="0"] [data-action="remove-debrid"]');
+
     expect({
       cards: exists(".debrid-config"),
       options: values('[name="arr[0].selected_debrid"] option'),
@@ -113,6 +115,7 @@ describe("arr and usenet cards", () => {
     addArrAndProvider();
     submitSettings();
     const body = await savedBody(requests);
+
     expect({
       arrs: texts(".arr-config [data-card-title]"),
       provider: texts('label[for="usenet_provider_0_host"]'),
@@ -132,6 +135,7 @@ describe("arr and usenet cards", () => {
     await vi.waitFor(() => {
       expect({ card: exists(".arr-config") }).toStrictEqual({ card: true });
     });
+
     expect({
       border: element(".arr-config", HTMLElement).classList.contains("border-info"),
       badge: exists(".arr-config [data-auto-badge]"),
@@ -149,6 +153,7 @@ describe("adding virtual folders", () => {
     click("#addVirtualFolderBtn");
     const before = [element("[data-vf-title]", HTMLElement).textContent, status(), exists("[data-vf-empty-state]")];
     fill("[data-vf-name]", "4K Movies");
+
     expect({ before, after: element("[data-vf-title]", HTMLElement).textContent, rows: conditionRows() }).toStrictEqual(
       {
         before: ["New virtual folder 1", "Added New virtual folder 1.", false],
@@ -163,6 +168,7 @@ describe("adding virtual folders", () => {
     click("#addVirtualFolderBtn");
     click('[data-action="apply-sample"][data-sample="4k"]');
     click('[data-action="apply-sample"][data-sample="torrent"]');
+
     expect({ rows: conditionRows(), values: values("[data-vf-value]"), status: status() }).toStrictEqual({
       rows: [
         ["0", "entry_name"],
@@ -186,6 +192,7 @@ describe("editing virtual folder conditions", () => {
       values("[data-vf-operator]"),
     ];
     click('[data-action="remove-condition"]');
+
     expect({ changed, rows: conditionRows(), none: exists("[data-vf-no-conditions]") }).toStrictEqual({
       changed: ["number", [""], ["greater_than"]],
       rows: [],
@@ -205,6 +212,7 @@ describe("editing virtual folder conditions", () => {
     await vi.waitFor(() => {
       expect(document.querySelector("[data-vf-empty-state]")).not.toBeNull();
     });
+
     expect({ kept, confirms: confirms.length, empty: exists("[data-vf-empty-state]"), status: status() }).toStrictEqual(
       {
         kept: true,
@@ -223,6 +231,7 @@ describe("previewing a virtual folder", () => {
     const { requests } = await loaded();
     click("#addVirtualFolderBtn");
     click('[data-action="preview"]');
+
     expect({ errors: texts("[data-vf-preview-result] li"), sent: posts(requests, "preview") }).toStrictEqual({
       errors: ["Folder name is required.", "Condition 1 needs a value."],
       sent: [],
@@ -238,6 +247,7 @@ describe("previewing a virtual folder", () => {
     await vi.waitFor(() => {
       expect(texts("[data-vf-preview-result] li")).toStrictEqual(["<b>x</b>rd · 1 KB"]);
     });
+
     expect(posts(requests, "preview").map((request) => request.body)).toStrictEqual([
       '{"folder":{"name":"Movies 4K","match":"all","include_bad":false,"conditions":[{"field":"entry_name","operator":"contains","value":"2160p","case_sensitive":false}]},"limit":5}',
     ]);
@@ -253,6 +263,7 @@ describe("saving virtual folders", () => {
     await waitForToast(
       "alert-error Error saving configuration: Virtual folder #1: Folder name is required.Virtual folder #1: Condition 1 needs a value.",
     );
+
     expect({
       posts: posts(requests, "api/config"),
       listed: texts("[data-vf-validation-list] li"),
@@ -275,6 +286,7 @@ describe("queue cleanup rules", () => {
     click('#queueCleanupCustom .queue-cleanup-custom-row:last-child [data-action="remove-rule"]');
     submitSettings();
     const body = await savedBody(requests);
+
     expect({
       catalog: texts("#queueCleanupCatalog [data-rule-label]").length,
       custom: lastItem(member(body["queue_cleanup"], "rules")),

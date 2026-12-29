@@ -113,6 +113,7 @@ describe("paging jobs", () => {
 
   it("clamps the page and slices it", () => {
     const page = jobsPage(jobs, 9, 10);
+
     expect({ ...page, jobs: page.jobs.map((item) => item.id) }).toStrictEqual({
       jobs: ["20", "21", "22"],
       total: 23,

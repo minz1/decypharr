@@ -31,7 +31,9 @@ const submitMagnet = async (respond: Respond): Promise<string[]> => {
   input("arr").value = "sonarr";
   element("#submitDownload", HTMLButtonElement).click();
   const shown = await waitForToasts(1);
+
   expect(document.querySelector("#submitDownload:not([disabled])")).not.toBeNull();
+
   return shown;
 };
 
@@ -43,6 +45,7 @@ describe("adding torrents", () => {
     giveFiles("torrentFiles", [torrent]);
     input("arr").value = "sonarr";
     await submitTwice(requests);
+
     expect(requests).toStrictEqual([
       {
         url: "/api/add",
@@ -68,6 +71,7 @@ describe("adding torrents", () => {
     const requests = await bootDownload();
     input("arr").value = "sonarr";
     element("#submitDownload", HTMLButtonElement).click();
+
     expect([await waitForToasts(1), requests]).toStrictEqual([
       ["alert-warning: Please provide at least one torrent or NZB"],
       [],
@@ -85,6 +89,7 @@ describe("adding NZBs", () => {
     input("arr").value = "sonarr";
     element("#submitDownload", HTMLButtonElement).click();
     await waitForToasts(1);
+
     expect(
       requests.map((request) => [request.url, request.fields.filter(([name]) => name !== "rmTrackerUrls")]),
     ).toStrictEqual([
@@ -107,6 +112,7 @@ describe("adding NZBs", () => {
 describe("the server's answer", () => {
   it("warns about a partial success and lists the errors as text", async () => {
     const shown = await submitMagnet(added(["queued", "error"]));
+
     expect({ shown, bold: document.querySelectorAll(".toast-container b").length }).toStrictEqual({
       shown: [
         "alert-warning: Added 1 item(s) with 1 error(s)",
@@ -130,11 +136,13 @@ describe("opening the page", () => {
   it("keeps tracker removal checked and locked when the config forces it", async () => {
     await bootDownload({ fixture: "download-options", stored: { rmTrackerUrls: "false" } });
     const box = input("rmTrackerUrls");
+
     expect([box.checked, box.disabled]).toStrictEqual([true, true]);
   });
 
   it("shows the configured download folder when none is saved", async () => {
     await bootDownload({ fixture: "download@base" });
+
     expect(input("downloadFolder").value).toBe("/downloads");
   });
 
@@ -146,6 +154,7 @@ describe("opening the page", () => {
     const uncached = element("#downloadUncached", HTMLInputElement).checked;
     input("downloadFolder").value = "/y";
     input("downloadFolder").dispatchEvent(new Event("change", { bubbles: true }));
+
     expect([
       loaded,
       uncached,
@@ -156,6 +165,7 @@ describe("opening the page", () => {
 
   it("fills the magnet field, says so and leaves the address clean", async () => {
     await bootDownload({ url: "/download?magnet=magnet%3A%3Fxt%3D1" });
+
     expect([textArea("magnetURI").value, await waitForToasts(1), location.search]).toStrictEqual([
       "magnet:?xt=1",
       ["alert-info: Magnet link loaded from URL"],
@@ -170,6 +180,7 @@ describe("choosing files", () => {
     giveFiles("torrentFiles", [new File(["t"], "<img src=x onerror=alert(1)>.torrent")]).dispatchEvent(
       new Event("change", { bubbles: true }),
     );
+
     expect([await waitForToasts(1), document.querySelectorAll(".toast-container img").length]).toStrictEqual([
       ["alert-info: Selected 1 torrent file: <img src=x onerror=alert(1)>.torrent"],
       0,
@@ -182,6 +193,7 @@ describe("choosing files", () => {
     const nzbs = giveFiles("nzbFile", []);
     const drop = dropEvent([new File(["t"], "a.torrent"), new File(["n"], "b.nzb"), new File(["n"], "c.nzb")]);
     element("#downloadForm", HTMLFormElement).dispatchEvent(drop);
+
     expect([names(torrents.files), names(nzbs.files), drop.defaultPrevented]).toStrictEqual([
       ["a.torrent"],
       ["b.nzb"],
@@ -198,6 +210,7 @@ describe("dragging over the form", () => {
       form.dispatchEvent(new Event(name, { bubbles: true, cancelable: true }));
       return `${name}:${HIGHLIGHT.filter((highlight) => form.classList.contains(highlight)).length}`;
     };
+
     expect(["dragenter", "dragleave", "dragover"].map((name) => after(name))).toStrictEqual([
       "dragenter:4",
       "dragleave:0",
@@ -210,6 +223,7 @@ describe("dragging over the form", () => {
     const form = element("#downloadForm", HTMLFormElement);
     form.dispatchEvent(new Event("dragover", { bubbles: true, cancelable: true }));
     form.dispatchEvent(dropEvent([new File(["o"], "e.txt")]));
+
     expect([HIGHLIGHT.filter((name) => form.classList.contains(name)), await waitForToasts(1)]).toStrictEqual([
       [],
       ["alert-warning: Please drop .torrent or .nzb files only"],
@@ -224,6 +238,7 @@ describe("a template out of step with the page", () => {
         document.querySelector("#submitDownload")?.remove();
       },
     });
+
     await expect(waitForToasts(1)).resolves.toStrictEqual(["alert-error: download: missing #submitDownload"]);
   });
 });

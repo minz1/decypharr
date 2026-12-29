@@ -33,6 +33,7 @@ describe("errors nobody caught", () => {
     globalThis.dispatchEvent(new ErrorEvent("error", { error: "text" }));
     const blank = Object.assign(new Error("blank"), { message: "" });
     globalThis.dispatchEvent(new ErrorEvent("error", { error: blank }));
+
     expect(toasts()).toStrictEqual([
       "alert-error Unexpected error: boom",
       "alert-error Unexpected error: Unknown error",
@@ -45,6 +46,7 @@ describe("errors nobody caught", () => {
     globalThis.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: new Error("no") }));
     globalThis.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: "text" }));
     globalThis.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason: { message: "plain" } }));
+
     expect(toasts()).toStrictEqual([
       "alert-error Promise rejected: no",
       "alert-error Promise rejected: Unknown error",
@@ -58,6 +60,7 @@ describe("the connection", () => {
     page("");
     globalThis.dispatchEvent(new Event("offline"));
     globalThis.dispatchEvent(new Event("online"));
+
     expect(toasts()).toStrictEqual([
       "alert-warning Connection lost - working offline",
       "alert-success Connection restored",
@@ -73,6 +76,7 @@ describe("an invalid field", () => {
     const during = classesOf("#field");
     vi.advanceTimersByTime(3000);
     vi.useRealTimers();
+
     expect({ during, after: classesOf("#field") }).toStrictEqual({ during: ["input-error"], after: [] });
   });
 });
@@ -83,6 +87,7 @@ describe("the Escape key", () => {
       <div id="dropdown" class="dropdown dropdown-open"></div>
       <div id="menu" class="context-menu"></div>`);
     keydown("Escape");
+
     expect({
       modal: document.querySelector("#modal")?.hasAttribute("open"),
       dropdown: document.querySelector("#dropdown")?.className,
@@ -93,6 +98,7 @@ describe("the Escape key", () => {
   it("leaves things open on other keys", () => {
     page('<div id="dropdown" class="dropdown dropdown-open"></div>');
     keydown("Enter");
+
     expect(document.querySelector("#dropdown")?.className).toBe("dropdown dropdown-open");
   });
 });
@@ -107,6 +113,7 @@ describe("an in-page link", () => {
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     document.querySelector("#link")?.dispatchEvent(click);
     vi.restoreAllMocks();
+
     expect({ prevented: click.defaultPrevented, scrolled }).toStrictEqual({
       prevented: true,
       scrolled: [{ behavior: "smooth", block: "start" }],
@@ -117,6 +124,7 @@ describe("an in-page link", () => {
     page('<a id="link" href="#">top</a>');
     const click = new MouseEvent("click", { bubbles: true, cancelable: true });
     document.querySelector("#link")?.dispatchEvent(click);
+
     expect({ prevented: click.defaultPrevented }).toStrictEqual({ prevented: false });
   });
 });

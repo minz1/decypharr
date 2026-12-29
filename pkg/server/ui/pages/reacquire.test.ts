@@ -30,6 +30,7 @@ const JOBS = [
 describe("loading the reacquire page", () => {
   it("reads the jobs and the index", async () => {
     const requests = await bootReacquire();
+
     expect(requests.map((request) => `${request.method} ${request.url}`).toSorted()).toStrictEqual([
       "GET /api/arr/index",
       "GET /api/arr/reacquire/jobs",
@@ -38,6 +39,7 @@ describe("loading the reacquire page", () => {
 
   it("reads under the URL base", async () => {
     const requests = await bootReacquire({}, "reacquire@base");
+
     expect(requests.map((request) => request.url).toSorted()).toStrictEqual([
       "/decypharr/api/arr/index",
       "/decypharr/api/arr/reacquire/jobs",
@@ -46,6 +48,7 @@ describe("loading the reacquire page", () => {
 
   it("says when there are no jobs", async () => {
     await bootReacquire();
+
     expect({ line: text("#reacquireStatusLine"), rows: jobRows(), info: text("#jobsPaginationInfo") }).toStrictEqual({
       line: "No reacquisitions yet.",
       rows: [["No jobs to show. A stream or repair failure queues one automatically."]],
@@ -57,6 +60,7 @@ describe("loading the reacquire page", () => {
 describe("the jobs table", () => {
   it("renders each job as text", async () => {
     await bootReacquire({ "GET /api/arr/reacquire/jobs": () => Response.json(JOBS) });
+
     expect({
       rows: jobRows(),
       images: document.querySelectorAll("#jobsTableBody img").length,
@@ -82,6 +86,7 @@ describe("the jobs table", () => {
 
   it("counts the jobs by group", async () => {
     await bootReacquire({ "GET /api/arr/reacquire/jobs": () => Response.json(JOBS) });
+
     expect({
       line: text("#reacquireStatusLine"),
       count: text("#jobsCount"),
@@ -104,6 +109,7 @@ describe("a failing reacquire API", () => {
       "GET /api/arr/reacquire/jobs": () =>
         Response.json({ error: "Arr reacquisition service is not available" }, { status: 503 }),
     });
+
     expect({ line: text("#reacquireStatusLine"), rows: jobRows() }).toStrictEqual({
       line: "Reacquisition service is unavailable.",
       rows: [["No jobs to show. A stream or repair failure queues one automatically."]],
@@ -112,6 +118,7 @@ describe("a failing reacquire API", () => {
 
   it("says the index is unavailable when it is malformed", async () => {
     await bootReacquire({ "GET /api/arr/index": () => new Response("<html>", { status: 200 }) });
+
     expect(text("#indexSummary")).toBe("Index is unavailable.");
   });
 
@@ -132,6 +139,7 @@ describe("polling jobs", () => {
     useFakeTimers();
     const requests = await bootReacquire({ "GET /api/arr/reacquire/jobs": () => Response.json(JOBS) });
     await vi.advanceTimersByTimeAsync(5000);
+
     expect(requests.filter((request) => request.url === "/api/arr/reacquire/jobs")).toHaveLength(2);
   });
 
@@ -141,6 +149,7 @@ describe("polling jobs", () => {
       "GET /api/arr/reacquire/jobs": () => Response.json([job("b", "ready"), job("c", "needs_attention")]),
     });
     await vi.advanceTimersByTimeAsync(20_000);
+
     expect(requests.filter((request) => request.url === "/api/arr/reacquire/jobs")).toHaveLength(1);
   });
 });

@@ -31,6 +31,7 @@ describe("the login page", () => {
   it("posts the credentials once to /login", async () => {
     const requests = await bootLogin("login", new Response("", { status: 200 }));
     await submit("admin", "<img src=x onerror=alert(1)>");
+
     expect(requests).toStrictEqual([
       { url: "/login", method: "POST", body: '{"username":"admin","password":"<img src=x onerror=alert(1)>"}' },
     ]);
@@ -39,12 +40,14 @@ describe("the login page", () => {
   it("posts under the URL base", async () => {
     const requests = await bootLogin("login@base", new Response("", { status: 200 }));
     await submit("admin", "secret");
+
     expect(requests.map((request) => request.url)).toStrictEqual(["/decypharr/login"]);
   });
 
   it("shows the server's refusal as text", async () => {
     await bootLogin("login", new Response("<b>Invalid credentials</b>", { status: 401 }));
     await submit("admin", "wrong");
+
     expect({ toasts: toasts(), bold: document.querySelectorAll(".toast-container b").length }).toStrictEqual({
       toasts: ["<b>Invalid credentials</b>"],
       bold: 0,

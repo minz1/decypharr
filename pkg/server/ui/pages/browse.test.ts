@@ -25,6 +25,7 @@ describe("the browse root", () => {
   it("lists library and virtual folders without actions", async () => {
     await bootBrowse(library);
     await waitForName("Kids");
+
     expect({
       rows: [rowText(0), rowText(1)],
       disabled: rows().map((row) => row.querySelector<HTMLInputElement>(".entry-checkbox")?.disabled),
@@ -41,6 +42,7 @@ describe("the browse root", () => {
   it("asks under the URL base", async () => {
     const requests = await bootBrowse(library, { fixture: "browse@base", location: "/decypharr/browse" });
     await waitForName("Kids");
+
     expect(browseCalls(requests)).toStrictEqual([
       "GET /decypharr/api/browse/?page=1&limit=20&sort_by=name&sort_order=asc",
     ]);
@@ -54,6 +56,7 @@ describe("a library folder", () => {
     await vi.waitFor(() => {
       expect(rowControl(0, '[data-field="health"] span', HTMLElement).textContent).toBe("healthy");
     });
+
     expect({
       img: document.querySelectorAll("#fileBrowserList img").length,
       row: rowText(0),
@@ -72,6 +75,7 @@ describe("a library folder", () => {
       location: "/browse?path=%2F__all__&page=2&search=x&limit=50&sort_by=size&sort_order=desc",
     });
     await waitForName("Show");
+
     expect({
       calls: browseCalls(requests),
       search: element("#searchInput", HTMLInputElement).value,
@@ -90,12 +94,14 @@ describe("loading a folder", () => {
   it("reports a failed load as a toast", async () => {
     await bootBrowse(() => new Response("broken", { status: 500 }));
     await waitForAnyToast();
+
     expect(toasts()).toStrictEqual(["Failed to load directory"]);
   });
 
   it("reports a malformed response as a toast", async () => {
     await bootBrowse(() => new Response("{not json"));
     await waitForAnyToast();
+
     expect(toasts()).toStrictEqual(["Failed to load directory"]);
   });
 
@@ -106,6 +112,7 @@ describe("loading a folder", () => {
       },
     });
     await waitForAnyToast();
+
     expect(toasts()).toStrictEqual(["browse: missing #fileBrowserList"]);
   });
 
@@ -114,6 +121,7 @@ describe("loading a folder", () => {
     await vi.waitFor(() => {
       expect(element("#emptyState", HTMLElement).classList).not.toContain("hidden");
     });
+
     expect({
       notice: element("#currentViewNotice", HTMLElement).classList.contains("hidden"),
       message: element("#emptyStateMessage", HTMLElement).textContent,
@@ -137,6 +145,7 @@ describe("overlapping loads", () => {
     await waitForName("Kids");
     first.resolve(library("/api/browse/__all__", "GET"));
     await vi.advanceTimersByTimeAsync(1);
+
     expect(rowText(1)).toBe("Select Kids Kids Virtual view - - - — —");
   });
 });

@@ -42,11 +42,13 @@ const useFakeTimers = (): void => {
 describe("loading the repair page", () => {
   it("reads config, status, history and Arrs from the API", async () => {
     const requests = await bootRepair();
+
     expect(requests.map((request) => `${request.method} ${request.url}`).toSorted()).toStrictEqual(LOADS);
   });
 
   it("reads under the URL base", async () => {
     const requests = await bootRepair({}, "repair@base");
+
     expect(requests.map((request) => request.url).toSorted()).toStrictEqual(
       LOADS.map((load) => load.replace("GET /", "/decypharr/")),
     );
@@ -54,6 +56,7 @@ describe("loading the repair page", () => {
 
   it("lists the Arrs as text", async () => {
     await bootRepair();
+
     expect({
       arrs: [...element("#recheckArr", HTMLSelectElement).options].map((option) => option.textContent),
       images: document.querySelectorAll("#recheckArr img").length,
@@ -64,6 +67,7 @@ describe("loading the repair page", () => {
 describe("the repair status", () => {
   it("shows an idle status with its counts", async () => {
     await bootRepair();
+
     expect({
       line: text("#repairStatusLine"),
       badge: text("#brokenCountBadge"),
@@ -87,6 +91,7 @@ describe("the repair status", () => {
 
   it("shows an active run with its stats", async () => {
     await bootRepair({ "GET /api/repair/status": () => Response.json(ACTIVE_STATUS) });
+
     expect({
       line: text("#repairStatusLine"),
       header: ["#activeRunStage", "#activeRunIdText"].map((selector) => text(selector)),
@@ -107,6 +112,7 @@ describe("the run history", () => {
   it("renders each run as text", async () => {
     await bootRepair({ "GET /api/repair/runs": () => Response.json([FAILED_RUN]) });
     const cells = [...document.querySelectorAll("#runsTableBody td")];
+
     expect({
       cells: cells.map((cell) => cell.textContent.trim()),
       classes: [...document.querySelectorAll("#runsTableBody .badge"), cells[4], cells[5]].map(
@@ -124,6 +130,7 @@ describe("the run history", () => {
 
   it("says when there are no runs", async () => {
     await bootRepair();
+
     expect({ hidden: hidden("#noRunsMessage") }).toStrictEqual({ hidden: false });
   });
 });
@@ -131,11 +138,13 @@ describe("the run history", () => {
 describe("a failing repair API", () => {
   it("reports a failing status request as an error toast", async () => {
     await bootRepair({ "GET /api/repair/status": () => new Response("repair offline", { status: 500 }) });
+
     expect(toasts("error")).toStrictEqual(["Failed to load status: repair offline"]);
   });
 
   it("reports malformed history as an error toast", async () => {
     await bootRepair({ "GET /api/repair/runs": () => new Response("<html>", { status: 200 }) });
+
     expect(toasts("error")).toStrictEqual(["Failed to load history: response is not JSON"]);
   });
 
@@ -161,6 +170,7 @@ describe("status polling", () => {
     await vi.advanceTimersByTimeAsync(2000);
     const afterOnePoll = statusCount();
     await vi.advanceTimersByTimeAsync(2000);
+
     expect({ afterOnePoll, last: requests.slice(-2).map((request) => request.url) }).toStrictEqual({
       afterOnePoll: 2,
       last: ["/api/repair/status", "/api/repair/runs"],
@@ -174,6 +184,7 @@ describe("status polling", () => {
     await vi.advanceTimersByTimeAsync(14_000);
     const early = statusCount();
     await vi.advanceTimersByTimeAsync(1000);
+
     expect([early, statusCount()]).toStrictEqual([1, 2]);
   });
 });

@@ -103,6 +103,7 @@ const crowded = {
 describe("running prune now", () => {
   it("run now confirms when the saved config is delete", async () => {
     const { requests, confirms } = await run({ "GET /api/config": json(200, { prune: deletePrune }) }, [false]);
+
     expect({ requests, confirms }).toStrictEqual({
       requests: ["GET /api/config"],
       confirms: ["Run prune now in delete mode? It deletes up to 5 eligible entries."],
@@ -112,6 +113,7 @@ describe("running prune now", () => {
   it("run now posts after an accepted delete confirm", async () => {
     const routes = { "GET /api/config": json(200, { prune: deletePrune }), "POST /api/prune/run": json(200, report) };
     const { requests } = await run(routes, [true]);
+
     expect(requests).toStrictEqual(["GET /api/config", "POST /api/prune/run"]);
   });
 
@@ -125,6 +127,7 @@ describe("running prune now", () => {
       },
     };
     const { confirms, button } = await run(routes);
+
     expect({
       confirms,
       during,
@@ -150,6 +153,7 @@ describe("a failed prune run", () => {
     ["malformed", new Response("{"), "alert-error Could not read the saved prune settings: response is not JSON"],
   ])("run now aborts when the config read fails: %s", async (_name, failure, toast) => {
     const { requests, button } = await run({ "GET /api/config": failure });
+
     expect({ requests, toasts: labelledToasts(), disabled: button.disabled }).toStrictEqual({
       requests: ["GET /api/config"],
       toasts: [toast],
@@ -177,6 +181,7 @@ describe("a failed prune run", () => {
     ],
   ])("run now reports the server errors: %s", async (_name, answer, toast) => {
     const { button } = await run({ ...reportConfig, "POST /api/prune/run": answer });
+
     expect({ toasts: labelledToasts(), disabled: button.disabled }).toStrictEqual({ toasts: [toast], disabled: false });
   });
 });
@@ -192,6 +197,7 @@ describe("the prune status text", () => {
         { name: "b", provider: "rd", excluded: xss, size: 0 },
       ],
     });
+
     expect({
       images: container.querySelectorAll("img").length,
       aborted: cellTexts(container, ".alert-warning"),
@@ -201,6 +207,7 @@ describe("the prune status text", () => {
 
   it("an aborted run with null candidates shows the reason", () => {
     const container = render({ ...report, aborted: "referenced fell below 90%", candidates: noCandidates });
+
     expect(cellTexts(container, ".alert-warning")).toStrictEqual(["Aborted: referenced fell below 90%"]);
   });
 
@@ -214,6 +221,7 @@ describe("the prune status text", () => {
     loadFixture("config");
     serve({ "GET /api/prune/status": json(500, { error: "status broke" }) });
     await loadPruneStatus(document);
+
     expect(document.querySelector("#pruneStatus")?.textContent.trim()).toBe(
       "Could not load the prune status: status broke",
     );
@@ -228,12 +236,14 @@ describe("the prune candidates", () => {
       started_at: "2026-10-24T12:00:00+02:00",
       candidates: [{ name: "late", provider: "rd", excluded: "", size: 1, eligible_at: "2026-10-24T11:00:00Z" }],
     });
+
     expect(counts(container)).toContainEqual(["Eligible", "0"]);
   });
 
   it("candidates sort eligible, waiting, excluded and cap at 100", () => {
     const container = render(crowded);
     const names = cellTexts(container, "tbody td:first-child");
+
     expect({
       first: names.slice(0, 4),
       rows: names.length,
@@ -255,6 +265,7 @@ describe("the prune candidates", () => {
       bytes_freed: 2048,
       candidates: [{ name: "a", provider: "rd", excluded: "manual", size: 1024 }],
     });
+
     expect({
       started: cellTexts(container, "[data-prune-started]"),
       counts: cellTexts(container, "dd"),

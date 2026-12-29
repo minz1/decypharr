@@ -24,12 +24,14 @@ describe("fetching through the URL base", () => {
   it("prefixes the URL base", async () => {
     const calls = stubFetch("/decypharr/");
     await fetcher("/api/torrents");
+
     expect(calls.map((call) => call.url)).toStrictEqual(["/decypharr/api/torrents"]);
   });
 
   it("uses / when the page has no URL base", async () => {
     const calls = stubFetch("");
     await fetcher("api/torrents");
+
     expect(calls.map((call) => call.url)).toStrictEqual(["/api/torrents"]);
   });
 
@@ -37,6 +39,7 @@ describe("fetching through the URL base", () => {
     const calls = stubFetch("/");
     const init: RequestInit = { method: "POST", body: "{}" };
     await fetcher("/api/x", init);
+
     expect(sentHeaders(calls)).toStrictEqual({ "content-type": "application/json" });
     expect(calls[0]?.init?.method).toBe("POST");
     expect(calls[0]?.init?.body).toBe("{}");
@@ -46,18 +49,21 @@ describe("fetching through the URL base", () => {
   it("lets the caller's headers win", async () => {
     const calls = stubFetch("/");
     await fetcher("/api/x", { headers: { "Content-Type": "text/plain", "X-Extra": "1" } });
+
     expect(sentHeaders(calls)).toStrictEqual({ "content-type": "text/plain", "x-extra": "1" });
   });
 
   it("leaves Content-Type to the browser for FormData", async () => {
     const calls = stubFetch("/");
     await fetcher("/api/x", { method: "POST", body: new FormData() });
+
     expect(sentHeaders(calls)).toStrictEqual({});
   });
 
   it("returns the response", async () => {
     stubFetch("/");
     const response = await fetcher("/api/x");
+
     await expect(response.text()).resolves.toBe("ok");
   });
 });

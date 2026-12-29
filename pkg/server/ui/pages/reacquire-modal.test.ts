@@ -39,6 +39,7 @@ const typeQuery = (value: string): void => {
 describe("the binding index", () => {
   it("shows each Arr's summary and fills the Arr filter", async () => {
     await bootReacquire();
+
     expect({
       cards: [...document.querySelectorAll("#indexSummary > div")].map((card) =>
         card.textContent.replaceAll(/\s+/gu, " ").trim(),
@@ -52,6 +53,7 @@ describe("the binding index", () => {
 
   it("says when nothing is indexed", async () => {
     await bootReacquire({ "GET /api/arr/index": () => Response.json([]) });
+
     expect(element("#indexSummary", HTMLElement).textContent.replaceAll(/\s+/gu, " ").trim()).toBe(
       "Nothing is indexed yet. Only Sonarr and Radarr instances are indexed; rebuild once they hold imported files.",
     );
@@ -66,6 +68,7 @@ describe("the binding index", () => {
     element("#refreshIndexBtn", HTMLButtonElement).click();
     await click("#refreshIndexBtn");
     await vi.advanceTimersByTimeAsync(3000);
+
     expect({ posted: mutations(requests), toasts: toasts("success"), last: requests.at(-1)?.url }).toStrictEqual({
       posted: [{ url: "/api/arr/index/refresh", method: "POST", body: "" }],
       toasts: ["Index rebuild queued"],
@@ -76,6 +79,7 @@ describe("the binding index", () => {
   it("reports a failed rebuild", async () => {
     await bootReacquire({ "POST /api/arr/index/refresh": () => new Response("", { status: 503 }) });
     await click("#refreshIndexBtn");
+
     expect(toasts("error")).toStrictEqual(["Could not queue the index rebuild"]);
   });
 });
@@ -93,6 +97,7 @@ describe("a new search", () => {
     await settle();
     element("#reacquireSubmit", HTMLButtonElement).click();
     await settle();
+
     expect({
       disabled: element("#reacquireSubmit", HTMLButtonElement).disabled,
       posted: mutations(requests),
@@ -103,6 +108,7 @@ describe("a new search", () => {
 describe("searching the binding index", () => {
   it("lists the bindings as text when the modal opens", async () => {
     const requests = await openModal();
+
     expect({
       open: element("#reacquireModal", HTMLDialogElement).open,
       url: requests.at(-1)?.url,
@@ -137,14 +143,18 @@ describe("searching the binding index", () => {
     await vi.waitFor(() => {
       expect(resultRows()).toStrictEqual(["No indexed file matches."]);
     });
+
     expect(requests.map((request) => request.url).filter((url) => url.includes("q="))).toStrictEqual([
       "/api/arr/bindings?q=Show+1",
       "/api/arr/bindings?q=Show+1&arr=Sonarr+4K",
     ]);
   });
+});
 
+describe("a failed binding search", () => {
   it("says when the search fails", async () => {
     await openModal({ "GET /api/arr/bindings?": () => new Response("down", { status: 503 }) });
+
     expect(resultRows()).toStrictEqual(["Search failed."]);
   });
 });
@@ -153,6 +163,7 @@ describe("reacquiring a file", () => {
   it("posts the chosen file once and reloads the jobs", async () => {
     const requests = await openModal({ "POST /api/arr/reacquire": () => Response.json({ id: "j" }) });
     await choose();
+
     expect({
       posted: mutations(requests),
       open: element("#reacquireModal", HTMLDialogElement).open,
@@ -176,6 +187,7 @@ describe("reacquiring a file", () => {
     await openModal({ "POST /api/arr/reacquire": () => Response.json({ error: XSS }, { status: 409 }) });
     await choose();
     const error = element("#reacquireError", HTMLElement);
+
     expect({
       text: error.textContent,
       hidden: error.classList.contains("hidden"),
@@ -186,6 +198,7 @@ describe("reacquiring a file", () => {
   it("closes with Cancel", async () => {
     await openModal();
     await click("#reacquireCancelBtn");
+
     expect({ open: element("#reacquireModal", HTMLDialogElement).open }).toStrictEqual({ open: false });
   });
 });
@@ -194,6 +207,7 @@ describe("the strategy of a reacquisition", () => {
   it("preselects Search only, which blocklists nothing", async () => {
     await openModal();
     const strategy = element("#reacquireStrategy", HTMLSelectElement);
+
     expect({ value: strategy.value, options: [...strategy.options].map((option) => option.value) }).toStrictEqual({
       value: "command_search",
       options: ["command_search", "history_failed", "interactive_best"],
@@ -203,6 +217,7 @@ describe("the strategy of a reacquisition", () => {
   it("posts the strategy chosen in the modal as it is", async () => {
     const requests = await openModal({ "POST /api/arr/reacquire": () => Response.json({ id: "j" }) });
     await choose("history_failed");
+
     expect(mutations(requests).map((request) => request.body)).toStrictEqual([
       `{"entryId":"entry-${XSS}","fileId":"file-${XSS}","cause":"manual","strategy":"history_failed"}`,
     ]);

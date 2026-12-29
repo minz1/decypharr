@@ -33,6 +33,7 @@ describe("the ctrl + / shortcut", () => {
     page(HELP);
     const event = press("ctrlKey");
     const dialog = document.querySelector("body > dialog.modal");
+
     expect({
       prevented: event.defaultPrevented,
       open: dialog?.hasAttribute("open"),
@@ -45,12 +46,14 @@ describe("the ctrl + / shortcut", () => {
     press("metaKey");
     const opened = document.querySelectorAll("body > dialog[open]").length;
     document.querySelector<HTMLDialogElement>("body > dialog")?.close();
+
     expect({ opened, left: document.querySelectorAll("body > dialog").length }).toStrictEqual({ opened: 1, left: 0 });
   });
 
   it("does nothing without the help template", () => {
     page("");
     press("ctrlKey");
+
     expect(document.querySelectorAll("dialog")).toHaveLength(0);
   });
 });
@@ -59,6 +62,7 @@ describe("a plain /", () => {
   it("is left alone", () => {
     page(HELP);
     const event = press("none");
+
     expect({
       prevented: event.defaultPrevented,
       dialogs: document.querySelectorAll("body > dialog").length,

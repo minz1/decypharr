@@ -15,6 +15,7 @@ describe("a loading button", () => {
   it("disables the button and shows a spinner while loading", () => {
     const save = button();
     setButtonLoading(save, true);
+
     expect({ disabled: save.disabled, text: save.textContent }).toStrictEqual({
       disabled: true,
       text: "Processing...",
@@ -28,6 +29,7 @@ describe("a loading button", () => {
     const icon = save.querySelector("i");
     setButtonLoading(save, true);
     setButtonLoading(save, false);
+
     expect({ disabled: save.disabled, text: save.textContent }).toStrictEqual({ disabled: false, text: " Save" });
     expect(save.querySelector("i")).toBe(icon);
   });
@@ -37,12 +39,14 @@ describe("a loading button", () => {
     setButtonLoading(save, true);
     setButtonLoading(save, true);
     setButtonLoading(save, false);
+
     expect(save.textContent).toBe(" Save");
   });
 
   it("shows Submit when restoring a button it never set loading, as common.js did", () => {
     const save = button();
     setButtonLoading(save, false);
+
     expect({ disabled: save.disabled, text: save.textContent }).toStrictEqual({ disabled: false, text: "Submit" });
   });
 

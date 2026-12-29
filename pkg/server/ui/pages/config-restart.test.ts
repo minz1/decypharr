@@ -25,6 +25,7 @@ describe("a save whose restart could not be requested", () => {
     submitSettings();
     await waitForToast("alert-warning Saved; restart failed: no generation to restart");
     await vi.advanceTimersByTimeAsync(10_000);
+
     expect({ toasts: labelledToasts(), reloads, overlay: isHidden("#loadingOverlay") }).toStrictEqual({
       toasts: ["alert-warning Saved; restart failed: no generation to restart"],
       reloads: [],
@@ -40,6 +41,7 @@ describe("a save whose restart could not be requested", () => {
     submitSettings();
     await waitForToast("alert-success Configuration saved successfully! Services are restarting...");
     await vi.advanceTimersByTimeAsync(2000);
+
     expect(reloads).toStrictEqual(["reload"]);
   });
 });

@@ -24,6 +24,7 @@ describe("the confirm dialog", () => {
         lines: message?.classList.contains("whitespace-pre-line"),
       };
       answer("ok");
+
       expect({ shown, answer: await answered, open: dialog()?.open }).toStrictEqual({
         shown: { open: true, text: "Delete <b>x</b>?\nSure?", lines: true },
         answer: true,
@@ -40,6 +41,7 @@ describe("answering the confirm dialog", () => {
     const focused = document.activeElement;
     answer("cancel");
     await answered;
+
     expect(focused).toBe(document.querySelector('#confirmDialog [data-answer="cancel"]'));
   });
 
@@ -47,6 +49,7 @@ describe("answering the confirm dialog", () => {
     loadFixture("index");
     const answered = askConfirm("Delete?");
     answer("cancel");
+
     expect({ answer: await answered }).toStrictEqual({ answer: false });
   });
 
@@ -54,6 +57,7 @@ describe("answering the confirm dialog", () => {
     loadFixture("index");
     const answered = askConfirm("Delete?");
     document.querySelector<HTMLButtonElement>("#confirmDialog .modal-backdrop button")?.click();
+
     expect({ answer: await answered, open: dialog()?.open }).toStrictEqual({ answer: false, open: false });
   });
 
@@ -62,6 +66,7 @@ describe("answering the confirm dialog", () => {
     const answered = askConfirm("Delete?");
     dialog()?.dispatchEvent(new Event("cancel", { cancelable: true }));
     dialog()?.close();
+
     expect({ answer: await answered }).toStrictEqual({ answer: false });
   });
 });
@@ -72,6 +77,7 @@ describe("asking again", () => {
     const first = askConfirm("Delete?");
     const second = askConfirm("Delete again?");
     answer("ok");
+
     expect([await first, await second]).toStrictEqual([true, false]);
   });
 
@@ -82,6 +88,7 @@ describe("asking again", () => {
     await first;
     const second = askConfirm("Delete again?");
     answer("cancel");
+
     expect([await first, await second]).toStrictEqual([true, false]);
   });
 });

@@ -39,16 +39,19 @@ describe("looking up an element", () => {
     page();
     const input = byId("name", HTMLInputElement);
     input.value = "typed";
+
     expect(input.value).toBe("typed");
   });
 
   it("throws naming the id when it is missing", () => {
     page();
+
     expect(() => byId("absent", HTMLElement)).toThrow(new TypeError("missing #absent"));
   });
 
   it("throws naming the id when the element has another type", () => {
     page();
+
     expect(() => byId("go", HTMLInputElement)).toThrow(new TypeError("missing #go"));
   });
 
@@ -56,12 +59,14 @@ describe("looking up an element", () => {
     page();
     const doc = document.implementation.createHTMLDocument();
     doc.body.innerHTML = '<p id="elsewhere"></p>';
+
     expect(byId("elsewhere", HTMLParagraphElement, doc).tagName).toBe("P");
     expect(() => byId("elsewhere", HTMLElement)).toThrow(new TypeError("missing #elsewhere"));
   });
 
   it("finds an id that needs escaping in a selector", () => {
     document.body.innerHTML = '<p id="a.b:c"></p>';
+
     expect(byId("a.b:c", HTMLParagraphElement).id).toBe("a.b:c");
   });
 });
@@ -71,6 +76,7 @@ describe("cloning a template", () => {
     page();
     const first = cloneTemplate("row");
     const second = cloneTemplate("row");
+
     expect(first.querySelector(".row")).not.toBeNull();
     expect(first.querySelector(".row")).not.toBe(second.querySelector(".row"));
     expect(document.querySelectorAll("#list .row")).toHaveLength(0);
@@ -78,11 +84,13 @@ describe("cloning a template", () => {
 
   it("throws naming the template when it is missing", () => {
     page();
+
     expect(() => cloneTemplate("absent")).toThrow(new TypeError("missing template #absent"));
   });
 
   it("throws when the id is not a template", () => {
     page();
+
     expect(() => cloneTemplate("list")).toThrow(new TypeError("missing template #list"));
   });
 });
@@ -92,6 +100,7 @@ describe("delegating actions", () => {
     const seen = recordActions();
     click("inner");
     click("open-one");
+
     expect(seen).toStrictEqual(["1:click", "1:click"]);
   });
 
@@ -100,6 +109,7 @@ describe("delegating actions", () => {
     click("unknown");
     click("plain");
     click("list");
+
     expect(seen).toStrictEqual([]);
   });
 
@@ -108,7 +118,9 @@ describe("delegating actions", () => {
     document.body.dataset["action"] = "open";
     click("plain");
     click("outside-inner");
+
     expect(seen).toStrictEqual([]);
+
     delete document.body.dataset["action"];
   });
 });
@@ -120,6 +132,7 @@ describe("booting a page", () => {
     bootPage("page", () => {
       started.push("page");
     });
+
     expect(started).toStrictEqual(["page"]);
     expect(errorToasts()).toStrictEqual([]);
   });
@@ -166,7 +179,9 @@ describe("a page whose boot failed", () => {
       });
     });
     click("go");
+
     expect(clicks).toStrictEqual(["go"]);
+
     await vi.waitFor(() => {
       expect(errorToasts()).toStrictEqual(["broken: missing #absent"]);
     });

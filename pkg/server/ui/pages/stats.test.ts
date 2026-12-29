@@ -9,6 +9,7 @@ describe("loading the stats page", () => {
   it("fetches the stats once and shows them", async () => {
     const sent = await bootStats(statsRoute());
     await loaded();
+
     expect(sent.map((request) => `${request.method} ${request.url}`)).toStrictEqual(["GET /debug/stats"]);
     expect({
       loading: element("#loading-stats", HTMLElement).style.display,
@@ -36,12 +37,14 @@ describe("loading the stats page", () => {
   it("fetches under the URL base", async () => {
     const sent = await bootStats(statsRoute(), "stats@base");
     await loaded();
+
     expect(sent.map((request) => request.url)).toStrictEqual(["/decypharr/debug/stats"]);
   });
 
   it("renders user-controlled names as text", async () => {
     await bootStats(statsRoute());
     await loaded();
+
     expect(document.querySelectorAll("#stats-content img")).toHaveLength(0);
     expect([
       textOf("#streams-content h4"),
@@ -57,6 +60,7 @@ describe("a failed stats load", () => {
     await vi.waitFor(() => {
       expect(element("#error-stats", HTMLElement).style.display).toBe("flex");
     });
+
     expect([textOf("#error-message"), element("#stats-content", HTMLElement).style.display]).toStrictEqual([
       "HTTP 500: Internal Server Error",
       "none",
@@ -105,7 +109,9 @@ describe("refreshing the stats", () => {
     const sent = await bootStats(statsRoute());
     await loaded();
     vi.advanceTimersByTime(29_000);
+
     expect(sent).toHaveLength(1);
+
     vi.advanceTimersByTime(1000);
     await vi.waitFor(() => {
       expect(sent).toHaveLength(2);
@@ -124,6 +130,7 @@ describe("switching tabs", () => {
     const active = [...document.querySelectorAll<HTMLElement>("#stats-tabs .tab-active")].map(
       (link) => link.dataset["tab"],
     );
+
     expect({ visible: visible.map((panel) => panel.id), active }).toStrictEqual({
       visible: [`tab-${tab}`],
       active: [tab],

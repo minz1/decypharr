@@ -17,6 +17,7 @@ describe("the stats snapshot", () => {
       repair: {},
       hearsay: { enabled: false },
     });
+
     expect({
       goroutines: snapshot.overview.system.goroutines,
       debrids: snapshot.debrids.map((debrid) => debrid.name),

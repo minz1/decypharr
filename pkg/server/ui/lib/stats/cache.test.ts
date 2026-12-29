@@ -14,6 +14,7 @@ describe("the cache cleanup toast", () => {
         cleanup_warning_count: 0,
       },
     });
+
     expect(cleanupToast(result)).toStrictEqual({
       message: `Cache cleanup completed. Freed 1.5 MB and evicted ${(1234).toLocaleString()} file(s).`,
       type: "success",
@@ -45,6 +46,7 @@ describe("the cache purge toast", () => {
       status: "success",
       cache: { purge_freed_bytes: 2048, purge_removed_items: 3, purge_warning_count: 0, purge_skipped_busy_items: 0 },
     });
+
     expect(purgeToast(result)).toStrictEqual({
       message: "Cache purge completed. Freed 2 KB and removed 3 file(s).",
       type: "success",

@@ -39,6 +39,7 @@ describe("testing an NNTP server's speed", () => {
     button(NNTP).click();
     button(NNTP).click();
     element(`${NNTP} .loading`, HTMLElement).click();
+
     expect({
       disabled: button(NNTP).disabled,
       label: textOf(NNTP),
@@ -48,10 +49,12 @@ describe("testing an NNTP server's speed", () => {
       label: "Testing...",
       spinner: true,
     });
+
     reply.answer(Response.json(nntpResult));
     await vi.waitFor(() => {
       expect(textOf("#usenet-content [data-field=speed-result]")).toBe(`42ms latency ${tested}`);
     });
+
     expect({ disabled: button(NNTP).disabled, label: textOf(NNTP), posts: sent.slice(1) }).toStrictEqual({
       disabled: false,
       label: "Test Speed",
@@ -65,7 +68,9 @@ describe("testing an NNTP server's speed", () => {
       ],
     });
   });
+});
 
+describe("a failed NNTP speed test", () => {
   it.each([
     [json({ ...nntpResult, error: XSS }), XSS],
     [text("boom", 500), "HTTP 500"],
@@ -77,6 +82,7 @@ describe("testing an NNTP server's speed", () => {
     await vi.waitFor(() => {
       expect(textOf("#usenet-content [data-field=speed-result] .text-error")).toBe(message);
     });
+
     expect(document.querySelectorAll("#stats-content img")).toHaveLength(0);
   });
 });
@@ -89,15 +95,18 @@ describe("testing a debrid provider's speed", () => {
     button(DEBRID).click();
     button(DEBRID).click();
     element(`${DEBRID} .loading`, HTMLElement).click();
+
     expect({
       disabled: button(DEBRID).disabled,
       label: textOf(DEBRID),
       result: textOf("#debrid-content [data-field=speed-result]"),
     }).toStrictEqual({ disabled: true, label: "", result: "Testing..." });
+
     reply.answer(Response.json(debridResult));
     await vi.waitFor(() => {
       expect(textOf("#debrid-content [data-field=speed-result]")).toBe(`80ms latency 100.0 Mbps ${tested}`);
     });
+
     expect({ label: textOf(DEBRID), posts: sent.slice(1).map((request) => [request.url, request.body]) }).toStrictEqual(
       {
         label: "Test Speed",
@@ -109,6 +118,7 @@ describe("testing a debrid provider's speed", () => {
   it("shows the stored result from the stats", async () => {
     await bootStats(statsRoute({ debrids: [{ ...debridEntry, speed_test_result: debridResult }] }));
     await loaded();
+
     expect(textOf("#debrid-content [data-field=speed-result]")).toBe(`80ms latency 100.0 Mbps ${tested}`);
   });
 });
@@ -127,7 +137,9 @@ describe("copying a connection command", () => {
     await vi.waitFor(() => {
       expect(copy.querySelector(".bi-check-lg")).not.toBeNull();
     });
+
     expect(copied).toStrictEqual([String.raw`net use Z: \\${pageHost()}\media /user:kim`]);
+
     await vi.waitFor(
       () => {
         expect(copy.querySelector(".bi-clipboard")).not.toBeNull();

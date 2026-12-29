@@ -37,6 +37,7 @@ describe("finishing the setup", () => {
     await vi.waitFor(() => {
       expect(booted.navigations).toStrictEqual(["/decypharr/"]);
     }, REDIRECT_WAIT);
+
     expect(posted(booted)).toStrictEqual([
       {
         url: "/decypharr/api/setup/complete",
@@ -63,6 +64,7 @@ describe("finishing the setup", () => {
     await vi.waitFor(() => {
       expect(shownError()).toBe(error);
     });
+
     expect([
       element("#finish-btn", HTMLButtonElement).disabled,
       hidden("finish-btn-text"),
@@ -85,6 +87,7 @@ describe("finishing a token-only setup", () => {
     await vi.waitFor(() => {
       expect(booted.navigations).toStrictEqual(["/"]);
     }, REDIRECT_WAIT);
+
     expect(shown).toStrictEqual({ token: "tok-<b>1</b>", navigations: [] });
     expect(postedBodies(booted)).toMatchObject([{ auth: { token_only: true } }]);
   });

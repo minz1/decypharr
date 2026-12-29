@@ -40,6 +40,7 @@ describe("paging jobs", () => {
     await bootReacquire({ "GET /api/arr/reacquire/jobs": () => Response.json(MANY) });
     const first = pageLabels();
     await click('#jobsPaginationControls button[data-page="3"]');
+
     expect({
       first,
       info: element("#jobsPaginationInfo", HTMLElement).textContent,
@@ -63,6 +64,7 @@ describe("paging jobs", () => {
     select("#jobStatusFilter", "active");
     const active = element("#jobsPaginationInfo", HTMLElement).textContent;
     select("#jobStatusFilter", "failed");
+
     expect({ sized, active, empty: element("#jobsTableBody", HTMLElement).textContent.trim() }).toStrictEqual({
       sized: "Showing 1-25 of 26 jobs",
       active: "Showing 1-1 of 1 matching jobs",
@@ -76,6 +78,7 @@ describe("filtering jobs", () => {
     await bootReacquire({ "GET /api/arr/reacquire/jobs": () => Response.json(MANY) });
     await click('#jobsPaginationControls button[data-page="3"]');
     select("#jobStatusFilter", "ready");
+
     expect(element("#jobsPaginationInfo", HTMLElement).textContent).toBe("Showing 1-10 of 25 matching jobs");
   });
 });
@@ -94,6 +97,7 @@ describe("selecting jobs", () => {
     await tick("#selectAllJobs");
     const all = element("#selectedJobsCount", HTMLElement).textContent;
     await click("#clearJobSelectionBtn");
+
     expect({ one, all, after: element("#jobBulkActions", HTMLElement).classList.contains("hidden") }).toStrictEqual({
       one: { bar: false, count: "1", indeterminate: true },
       all: "2",
@@ -109,6 +113,7 @@ describe("deleting selected jobs", () => {
     });
     const asked = await deleteBoth("cancel");
     await click("#refreshJobsBtn");
+
     expect({ asked, posted: mutations(requests) }).toStrictEqual({
       asked: "Permanently delete 2 selected jobs?\n\nOnly the job history will be removed. This cannot be undone.",
       posted: [],
@@ -121,6 +126,7 @@ describe("deleting selected jobs", () => {
       "DELETE /api/arr/reacquire/jobs": () => Response.json({ deleted: 2 }),
     });
     await deleteBoth("ok");
+
     expect({ posted: mutations(requests), toasts: toasts("success"), last: requests.at(-1)?.url }).toStrictEqual({
       posted: [{ url: "/api/arr/reacquire/jobs", method: "DELETE", body: '{"ids":["a","b"]}' }],
       toasts: ["Deleted 2 jobs"],
@@ -134,6 +140,7 @@ describe("deleting selected jobs", () => {
       "DELETE /api/arr/reacquire/jobs": () => Response.json({ error: "store is read-only" }, { status: 500 }),
     });
     await deleteBoth("ok");
+
     expect(toasts("error")).toStrictEqual(["Could not delete jobs: store is read-only"]);
   });
 });

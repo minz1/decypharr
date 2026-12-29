@@ -39,6 +39,7 @@ describe("folder navigation", () => {
     const requests = await bootBrowse(library);
     await waitForName("Kids");
     await openFolder(0, "Show");
+
     expect({ calls: browseCalls(requests), address: globalThis.location.search, crumbs: crumbs() }).toStrictEqual({
       calls: [
         "GET /api/browse/?page=1&limit=20&sort_by=name&sort_order=asc",
@@ -56,6 +57,7 @@ describe("folder navigation", () => {
       new MouseEvent("click", { bubbles: true, cancelable: true }),
     );
     await waitForName("Show");
+
     expect({ followed, call: browseCalls(requests).at(-1) }).toStrictEqual({
       followed: false,
       call: "GET /api/browse/__all__?page=1&limit=20&sort_by=name&sort_order=asc",
@@ -68,6 +70,7 @@ describe("folder navigation", () => {
     globalThis.history.replaceState({}, "", "/browse");
     globalThis.dispatchEvent(new PopStateEvent("popstate"));
     await waitForName("Kids");
+
     expect(browseCalls(requests).at(-1)).toBe("GET /api/browse/?page=1&limit=20&sort_by=name&sort_order=asc");
   });
 });
@@ -78,6 +81,7 @@ describe("files", () => {
     await waitForName("a.mkv");
     const opened = stubOpen();
     rowControl(0, '[data-action="open"]', HTMLButtonElement).click();
+
     expect(opened).toStrictEqual(["_blank /decypharr/api/browse/download/Show/a.mkv"]);
   });
 });
@@ -87,6 +91,7 @@ describe("sorting and paging", () => {
     const requests = await bootBrowse(library);
     await waitForName("Kids");
     element('[data-sort-key="size"]', HTMLButtonElement).click();
+
     expect({
       call: browseCalls(requests).at(-1),
       address: globalThis.location.search,
@@ -103,6 +108,7 @@ describe("sorting and paging", () => {
     await waitForName("One");
     const next = [...element("#paginationControls", HTMLElement).querySelectorAll("button")].at(-1);
     next?.click();
+
     expect(browseCalls(requests).at(-1)).toBe("GET /api/browse/?page=2&limit=20&sort_by=name&sort_order=asc");
   });
 
@@ -114,6 +120,7 @@ describe("sorting and paging", () => {
     const early = browseCalls(requests).length;
     await vi.advanceTimersByTimeAsync(1);
     setValue("#pageSizeSelect", "50", "change");
+
     expect({ early, calls: browseCalls(requests).slice(1) }).toStrictEqual({
       early: 1,
       calls: [
@@ -131,6 +138,7 @@ describe("an entry's actions", () => {
     rowControl(0, '[data-action="delete"]', HTMLButtonElement).click();
     const asked = await answerConfirm("ok");
     await waitForAnyToast();
+
     expect({ asked, call: browseCalls(requests)[1], toasts: toasts() }).toStrictEqual({
       asked: `Permanently delete the original item "${XSS}"?\n\nThis removes it from every library and virtual folder, and removes its placement from the provider. This cannot be undone from Decypharr.`,
       call: "DELETE /api/browse/torrents/abc",
@@ -145,6 +153,7 @@ describe("an entry's actions", () => {
     await vi.waitFor(() => {
       expect(toasts()).toHaveLength(2);
     });
+
     expect({
       call: requests.filter((request) => request.method === "POST").map((request) => request.url),
       toasts: toasts(),
@@ -165,6 +174,7 @@ describe("an entry's actions", () => {
     await vi.waitFor(() => {
       expect(toasts()).toHaveLength(2);
     });
+
     expect(toasts()[1]).toBe("Recheck failed: checker offline");
   });
 });

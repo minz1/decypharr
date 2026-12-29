@@ -13,6 +13,7 @@ describe("filling fields", () => {
     page();
     const root = document.body;
     setFields(root, { name: "<img src=x onerror=alert(1)>", size: "1 KB" });
+
     expect([field(root, "name").textContent, field(root, "size").textContent]).toStrictEqual([
       "<img src=x onerror=alert(1)>",
       "1 KB",
@@ -22,6 +23,7 @@ describe("filling fields", () => {
 
   it("throws naming a missing field", () => {
     page();
+
     expect(() => field(document.body, "absent")).toThrow(new TypeError('missing [data-field="absent"]'));
   });
 });
@@ -30,11 +32,13 @@ describe("cloning a template's element", () => {
   it("returns a detached copy of the first element", () => {
     page();
     const row = cloneElement("row");
+
     expect([row.tagName, row.isConnected]).toStrictEqual(["LI", false]);
   });
 
   it("throws when the template holds no element", () => {
     page();
+
     expect(() => cloneElement("blank")).toThrow(new TypeError("empty template #blank"));
   });
 });

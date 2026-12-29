@@ -38,6 +38,7 @@ describe("the run modal", () => {
     await bootRepair();
     element("#runIgnoreLastChecked", HTMLInputElement).checked = true;
     await click("#runNowBtn");
+
     expect({
       open: dialogOpen("#runRepairModal"),
       toggles: ["#runIgnoreLastChecked", "#runAutoRepair", "#runVerifyContent", "#runProtocolAll"].map((selector) =>
@@ -50,6 +51,7 @@ describe("the run modal", () => {
     await bootRepair();
     await click("#runNowBtn");
     await click("#runRepairCancelBtn");
+
     expect({ open: dialogOpen("#runRepairModal") }).toStrictEqual({ open: false });
   });
 });
@@ -58,6 +60,7 @@ describe("running a sweep", () => {
   it("posts the options once and reports the start", async () => {
     const requests = await bootRepair({ "POST /api/repair/run": () => Response.json({ id: "r" }) });
     await submitRun();
+
     expect({
       posted: mutations(requests),
       open: dialogOpen("#runRepairModal"),
@@ -76,6 +79,7 @@ describe("running a sweep", () => {
   it("reports a refused run and keeps the modal open", async () => {
     await bootRepair({ "POST /api/repair/run": () => new Response("already running", { status: 409 }) });
     await submitRun();
+
     expect({ toasts: toasts("error"), open: dialogOpen("#runRepairModal") }).toStrictEqual({
       toasts: ["Run failed: already running"],
       open: true,
@@ -86,6 +90,7 @@ describe("running a sweep", () => {
     const requests = await bootRepair({ "POST /api/repair/stop": () => new Response("", { status: 200 }) });
     element("#stopRunBtn", HTMLButtonElement).disabled = false;
     await click("#stopRunBtn");
+
     expect({ posted: mutations(requests), toasts: toasts("info") }).toStrictEqual({
       posted: [{ url: "/api/repair/stop", method: "POST", body: "" }],
       toasts: ["Stop requested"],
@@ -99,6 +104,7 @@ describe("fixing every broken entry", () => {
     await click("#fixBrokenBtn");
     const asked = await answerConfirm("cancel");
     await click("#refreshHistoryBtn");
+
     expect({ asked, posted: mutations(requests) }).toStrictEqual({
       asked: "Send delete + re-search for every currently broken entry to its Arr?",
       posted: [],
@@ -110,6 +116,7 @@ describe("fixing every broken entry", () => {
     const reloads = stubReload();
     await click("#fixBrokenBtn");
     await answerConfirm("ok");
+
     expect({ posted: mutations(requests), reloads: reloads.count, toasts: toasts("success") }).toStrictEqual({
       posted: [{ url: "/api/repair/fix", method: "POST", body: "{}" }],
       reloads: 1,
@@ -121,6 +128,7 @@ describe("fixing every broken entry", () => {
     await bootRepair({ "POST /api/repair/fix": () => new Response("", { status: 502 }) });
     await click("#fixBrokenBtn");
     await answerConfirm("ok");
+
     expect({ toasts: toasts("error"), disabled: element("#fixBrokenBtn", HTMLButtonElement).disabled }).toStrictEqual({
       toasts: ["Fix failed: HTTP 502"],
       disabled: false,
@@ -133,6 +141,7 @@ describe("the clear state modal", () => {
     await bootRepair();
     tick("broken");
     await click("#clearStateBtn");
+
     expect({
       open: dialogOpen("#clearStateModal"),
       ticked: document.querySelectorAll('input[name="repair_state"]:checked').length,
@@ -144,6 +153,7 @@ describe("the clear state modal", () => {
     const requests = await bootRepair();
     await submitClear();
     const error = element("#clearStateError", HTMLElement);
+
     expect({
       error: error.textContent,
       hidden: error.classList.contains("hidden"),
@@ -156,6 +166,7 @@ describe("clearing repair state", () => {
   it("posts the ticked states and reports the count", async () => {
     const requests = await bootRepair({ "POST /api/repair/clear-state": () => Response.json({ cleared: 1 }) });
     await submitClear("broken", "stale");
+
     expect({
       posted: mutations(requests),
       toasts: toasts("success"),
@@ -177,6 +188,7 @@ describe("clearing repair state", () => {
       "POST /api/repair/clear-state": () => Response.json({ error: "Repair service not available" }, { status: 503 }),
     });
     await submitClear("unknown");
+
     expect({ error: element("#clearStateError", HTMLElement).textContent, toasts: toasts("error") }).toStrictEqual({
       error: "Repair service not available",
       toasts: ["Clear failed: Repair service not available"],

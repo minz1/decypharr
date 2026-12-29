@@ -29,12 +29,14 @@ describe("the theme toggle", () => {
     const before = document.documentElement.dataset["theme"];
     document.querySelector<HTMLInputElement>("#themeToggle")?.click();
     const after = document.documentElement.dataset["theme"];
+
     expect(new Set([before, after])).toStrictEqual(new Set(["dark", "light"]));
     expect(localStorage.getItem("theme")).toBe(after);
   });
 
   it.each(["light", "dark"])("starts from the stored %s theme", async (theme) => {
     await loadLayout("index", theme);
+
     expect({
       theme: document.documentElement.dataset["theme"],
       checked: document.querySelector<HTMLInputElement>("#themeToggle")?.checked,
@@ -48,6 +50,7 @@ describe("the keyboard", () => {
     press("/", true);
     const opened = document.querySelectorAll("body > dialog.modal[open]").length;
     press("Escape", false);
+
     expect(opened).toBeGreaterThan(0);
     expect(document.querySelectorAll("body > dialog.modal[open]")).toHaveLength(0);
   });
@@ -57,6 +60,7 @@ describe("the global listeners", () => {
   it("toast a global error with the toast template", async () => {
     await loadLayout("index");
     globalThis.dispatchEvent(new ErrorEvent("error", { error: new Error("<img src=x onerror=alert(1)>") }));
+
     expect(new Set(toasts("error"))).toStrictEqual(new Set(["Unexpected error: <img src=x onerror=alert(1)>"]));
     expect(document.querySelectorAll(".toast-container img")).toHaveLength(0);
   });
@@ -72,6 +76,7 @@ describe("the version badge", () => {
       expect(document.querySelector("#version-badge a")?.textContent).toBe("beta-1.2.3");
     });
     const badge = document.querySelector("#version-badge");
+
     expect({
       urls,
       href: badge?.querySelector("a")?.href,

@@ -29,6 +29,7 @@ const text = (selector: string): string => element(selector, HTMLElement).textCo
 describe("the broken entries modal", () => {
   it("loads the broken entries and renders names as text", async () => {
     const requests = await openBroken([brokenEntry(XSS, "2026-01-01T00:00:00Z"), brokenEntry("a.show")]);
+
     expect({
       url: requests.at(-1)?.url,
       open: element("#brokenModal", HTMLDialogElement).open,
@@ -54,6 +55,7 @@ describe("the broken entries modal", () => {
     await openBroken([brokenEntry("a.show")]);
     await click("#brokenTableBody > tr td:nth-child(2)");
     const detail = element("#brokenTableBody > tr:nth-child(2)", HTMLElement);
+
     expect({
       hidden: detail.classList.contains("hidden"),
       cells: [...detail.querySelectorAll("tbody td")].map((cell) => cell.textContent.trim()),
@@ -64,9 +66,12 @@ describe("the broken entries modal", () => {
       caret: "rotate(90deg)",
     });
   });
+});
 
+describe("the broken entries modal with nothing broken", () => {
   it("shows the empty message", async () => {
     await openBroken([]);
+
     expect(
       [element("#noBrokenMessage", HTMLElement), element("#brokenPaginationBar", HTMLElement)].map((part) =>
         part.classList.contains("hidden"),
@@ -82,6 +87,7 @@ describe("paging broken entries", () => {
     );
     const firstPage = pageLabels();
     await click('#brokenPaginationControls button[data-page="2"]');
+
     expect({
       firstPage,
       info: text("#brokenPaginationInfo"),
@@ -110,6 +116,7 @@ describe("acting on one broken entry", () => {
     await click("#brokenTableBody [data-action='recheck-entry']");
     const before = requests.length;
     await vi.advanceTimersByTimeAsync(800);
+
     expect({
       posted: mutations(requests),
       toasts: toasts("success"),
@@ -131,6 +138,7 @@ describe("acting on one broken entry", () => {
     const reloads = stubReload();
     await click("#brokenTableBody [data-action='fix-entry']");
     const asked = await answerConfirm("ok");
+
     expect({ asked, posted: mutations(requests), reloads: reloads.count, toasts: toasts("success") }).toStrictEqual({
       asked: `Send delete + re-search for "${XSS}" to its Arr?`,
       posted: [{ url: "/api/repair/fix", method: "POST", body: JSON.stringify({ names: [XSS] }) }],

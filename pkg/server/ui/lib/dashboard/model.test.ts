@@ -66,6 +66,7 @@ describe("the torrent page parser", () => {
   it("falls back to dlspeed, and reads num_seeds when present", () => {
     const { speed: _speed, ...withoutSpeed } = torrent;
     const [parsed] = parseTorrentPage({ torrents: [{ ...withoutSpeed, dlspeed: 7, num_seeds: 4 }] }).torrents;
+
     expect({ speed: parsed?.speed, seeds: parsed?.numSeeds }).toStrictEqual({ speed: 7, seeds: 4 });
   });
 });
@@ -101,6 +102,7 @@ describe("the torrents URL", () => {
 
   it("adds search, category and state only when set", () => {
     const state = { ...createDashboardState(), page: 2, search: "a b&c", category: "sonarr", stateFilter: "error" };
+
     expect(torrentsURL(state)).toBe(
       "/api/torrents?page=2&limit=20&sort_by=added_on&sort_order=desc&search=a+b%26c&category=sonarr&state=error",
     );
@@ -159,6 +161,7 @@ describe("dashboard badges cover every phase", () => {
   it("gives each phase a class and shows its label", () => {
     for (const row of phaseRows()) {
       const badge = stateBadge(row.phase, row.label);
+
       expect([row.phase, badge.className]).not.toContain("badge-ghost");
       expect(badge.text).toBe(row.label);
     }
@@ -170,6 +173,7 @@ describe("dashboard badges cover every phase", () => {
       option.value,
       option.textContent.trim(),
     ]);
+
     expect(values).toStrictEqual([["", "All States"], ...phaseRows().map((row) => [row.phase, row.label])]);
   });
 });

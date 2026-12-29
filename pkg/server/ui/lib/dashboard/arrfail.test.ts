@@ -30,6 +30,7 @@ describe("the Arr fail intent", () => {
         torrent,
       ],
     }).torrents;
+
     expect(shown?.arrFail).toStrictEqual({
       state: "pending",
       arr: "sonarr",
@@ -81,6 +82,7 @@ describe("the deadline", () => {
         torrent,
       ],
     }).torrents;
+
     expect(waiting?.deadline).toStrictEqual({ event: "link_wait_expired", due, waitingFor: "links" });
     expect(plain?.deadline).toStrictEqual({ event: "pending_deadline", due });
     expect(bare).not.toHaveProperty("deadline");

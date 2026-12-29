@@ -26,6 +26,7 @@ describe("a password input's toggle", () => {
     button.click();
     const shown = { type: input?.type, icon: icon.className };
     button.click();
+
     expect([shown, { type: input?.type, icon: icon.className }]).toStrictEqual([
       { type: "text", icon: "bi bi-eye-slash" },
       { type: "password", icon: "bi bi-eye" },
@@ -35,6 +36,7 @@ describe("a password input's toggle", () => {
   it("works from a click on its icon", () => {
     const { icon } = page('<input id="secret" type="password">');
     icon.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
     expect(document.querySelector<HTMLInputElement>("#secret")?.type).toBe("text");
   });
 });
@@ -50,6 +52,7 @@ describe("a password textarea's toggle", () => {
     button.click();
     const shown = read();
     button.click();
+
     expect([shown, read()]).toStrictEqual([
       { visible: "true", icon: "bi bi-eye-slash" },
       { visible: "false", icon: "bi bi-eye" },

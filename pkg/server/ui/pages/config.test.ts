@@ -1,7 +1,6 @@
 import { describe, expect, inject, it, onTestFinished, vi } from "vitest";
 
 import { JSON_NULL } from "#ui/lib/common/json";
-import { assembleSettings, collectSections, populateSections } from "#ui/lib/config/sections";
 import {
   bootSettings,
   click,
@@ -17,9 +16,7 @@ import {
   waitForToast,
 } from "#ui/lib/testing/config";
 import { element } from "#ui/lib/testing/dom";
-import { loadFixture } from "#ui/lib/testing/fixture";
 import { legacyNoEditSave } from "#ui/lib/testing/legacy-save";
-import { isExcluded, leavesOf, readExclusions, roundTripMismatches } from "#ui/lib/testing/round-trip";
 import { labelledToasts } from "#ui/lib/testing/toast";
 
 const xss = "<img src=x onerror=alert(1)>";
@@ -68,52 +65,6 @@ const editOneOfEachType = (): void => {
   fill('[name="categories"]', "tv, movies");
 };
 
-describe("the settings sections", () => {
-  it("round-trips every config field", () => {
-    loadFixture("config");
-    populateSections(document, inject("configSample"));
-    const collected = assembleSettings(collectSections(document));
-    expect(roundTripMismatches(inject("configSample"), collected, inject("configExclusions"))).toStrictEqual([]);
-  });
-});
-
-const onlyTrue = (value: unknown, path: string, flag: string): unknown => {
-  if (typeof value === "boolean") {
-    return path === flag;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => onlyTrue(item, `${path}[]`, flag));
-  }
-  if (typeof value === "object" && value !== null) {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, item]) => [key, onlyTrue(item, path === "" ? key : `${path}.${key}`, flag)]),
-    );
-  }
-  return value;
-};
-
-const exclusions = readExclusions(inject("configExclusions"));
-const flags = [...leavesOf(inject("configSample"))]
-  .filter(([path, values]) => !isExcluded(exclusions, path) && values.some((value) => typeof value === "boolean"))
-  .map(([path]) => path);
-const trueFlags = (body: unknown): string[] =>
-  [...leavesOf(body)]
-    .filter(([path, values]) => !isExcluded(exclusions, path) && values.includes(true))
-    .map(([path]) => path);
-
-describe("each settings checkbox", () => {
-  it("covers the sample's flags", () => {
-    expect(flags.length).toBeGreaterThan(0);
-  });
-
-  it.each(flags)("%s alone saves as the only true flag", (flag) => {
-    loadFixture("config");
-    populateSections(document, onlyTrue(inject("configSample"), "", flag));
-    const body = assembleSettings(collectSections(document));
-    expect(trueFlags(body)).toStrictEqual([flag]);
-  });
-});
-
 describe("the queue-cleanup blocklist limits", () => {
   it("are sent only once set", async () => {
     const { requests } = await bootSettings();
@@ -123,6 +74,7 @@ describe("the queue-cleanup blocklist limits", () => {
     submitSettings();
     const body = await savedBody(requests);
     const queue = JSON.stringify(body["queue_cleanup"]);
+
     expect(queue).toContain('"blocklist_per_arr":60');
     expect(queue).toContain('"blocklist_window":"30m"');
     expect(queue).not.toContain("blocklist_per_bucket");
@@ -139,6 +91,7 @@ describe("saving loaded settings", () => {
       ...legacyNoEditSave,
       arrs: legacyNoEditSave.arrs.map((arr) => Object.assign(structuredClone(arr), { download_uncached: JSON_NULL })),
     };
+
     expect(posts(requests, "api/config").map((request) => request.body)).toStrictEqual([JSON.stringify(expected)]);
   });
 
@@ -150,6 +103,7 @@ describe("saving loaded settings", () => {
     submitSettings();
     const body = await savedBody(requests);
     const saved = Object.fromEntries(Object.keys(loaded).map((key) => [key, body[key]]));
+
     expect(saved).toStrictEqual({
       retries: 7,
       allow_samples: true,
@@ -163,6 +117,7 @@ describe("saving loaded settings", () => {
     await settingsLoaded();
     submitSettings();
     await savedBody(requests);
+
     expect(requests.map((request) => `${request.method} ${request.url}`).toSorted()).toStrictEqual([
       "GET /decypharr/api/config",
       "GET /decypharr/api/prune/status",
@@ -182,6 +137,7 @@ describe("a failed config load", () => {
     await waitForToast("alert-error Error loading configuration");
     submitSettings();
     await waitForToast("alert-error Settings didn't load. Reload the page before saving.");
+
     expect({ posts: posts(requests, "api/config"), overlay: isHidden("#loadingOverlay") }).toStrictEqual({
       posts: [],
       overlay: true,
@@ -195,6 +151,7 @@ describe("the save reply", () => {
     await settingsLoaded();
     submitSettings();
     const toasts = await shownToasts("alert-error Error saving configuration: invalid virtual folders: bad");
+
     expect({ toasts: toasts.length, overlay: isHidden("#loadingOverlay") }).toStrictEqual({ toasts: 1, overlay: true });
   });
 
@@ -212,6 +169,7 @@ describe("the save reply", () => {
     submitSettings();
     await waitForToast("alert-success Configuration saved successfully! Services are restarting...");
     await vi.advanceTimersByTimeAsync(2000);
+
     expect({ reloads, overlay: isHidden("#loadingOverlay") }).toStrictEqual({ reloads: ["reload"], overlay: false });
   });
 
@@ -221,6 +179,7 @@ describe("the save reply", () => {
     await settingsLoaded();
     submitSettings();
     await waitForToast("alert-success Configuration saved and applied.");
+
     expect({ toasts: labelledToasts(), overlay: isHidden("#loadingOverlay") }).toStrictEqual({
       toasts: ["alert-warning WebDAV auth locks out", "alert-success Configuration saved and applied."],
       overlay: true,
@@ -235,6 +194,7 @@ describe("saving prune in delete mode", () => {
       expect(confirms).toHaveLength(1);
       expect([...element("#loadingOverlay", HTMLElement).classList]).toContain("hidden");
     });
+
     expect({ posts: posts(requests, "api/config"), overlay: isHidden("#loadingOverlay") }).toStrictEqual({
       posts: [],
       overlay: true,
@@ -245,6 +205,7 @@ describe("saving prune in delete mode", () => {
     const { requests, confirms } = await switchPruneToDelete([true]);
     const first = await savedBody(requests);
     const second = await secondSave(requests);
+
     expect({ prune: first["prune"], confirms: confirms.length, second: hasKey(second, "prune") }).toStrictEqual({
       prune: { ...reportPrune, mode: "delete" },
       confirms: 1,
@@ -260,6 +221,7 @@ describe("the review focus cases", () => {
     submitSettings();
     submitSettings();
     await waitForToast("alert-success Configuration saved and applied.");
+
     expect({
       posts: posts(requests, "api/config").length,
       enabled: !element('#configForm button[type="submit"]', HTMLButtonElement).disabled,
@@ -269,6 +231,7 @@ describe("the review focus cases", () => {
   it("renders user-controlled names as text", async () => {
     await bootSettings({ routes: { "GET api/config": serving(hostileConfig) } });
     await settingsLoaded();
+
     expect({
       images: element("#configForm", HTMLFormElement).querySelectorAll("img").length,
       title: element("[data-vf-title]", HTMLElement).textContent,
@@ -279,6 +242,7 @@ describe("the review focus cases", () => {
 
   it("reports a missing element by its selector", async () => {
     await bootSettings({ before: () => document.querySelector("#addDebridBtn")?.remove() });
+
     await expect(shownToasts("alert-error config: missing #addDebridBtn")).resolves.toHaveLength(1);
   });
 
@@ -288,6 +252,7 @@ describe("the review focus cases", () => {
       globalThis.history.replaceState({}, "", "/");
     });
     await bootSettings();
+
     await expect(shownToasts("alert-warning Incomplete configuration: no debrid")).resolves.toHaveLength(1);
   });
 });

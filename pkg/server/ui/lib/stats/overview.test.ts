@@ -121,6 +121,7 @@ describe("the library cards", () => {
 
   it("leaves a card alone when its section is missing", () => {
     const shown = texts({ storage: parsedValue("null"), queue: undefined, repair: undefined });
+
     expect(["db-size", "total-entries", "queue-pending", "repair-active"].filter((id) => id in shown)).toStrictEqual(
       [],
     );
@@ -159,6 +160,7 @@ describe("the hearsay card", () => {
     [{ enabled: true, participate: true, publish: false }, "Receive · shadow", "badge badge-info badge-sm ml-auto"],
   ])("labels %j as %j", (hearsay, text, className) => {
     const overview = parseOverview(snapshot({ hearsay }));
+
     expect(hearsayBadge(overview.hearsay)).toStrictEqual({ text, className });
   });
 });

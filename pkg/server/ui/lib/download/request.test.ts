@@ -53,6 +53,7 @@ describe("building the add request", () => {
       nzbURLs: "https://x/1.nzb\n https://x/2.nzb",
       debrid: "torbox",
     });
+
     expect(entries(outcome)).toStrictEqual([
       ["nzbURLs", "https://x/1.nzb\nhttps://x/2.nzb"],
       ["arr", "sonarr"],
@@ -141,6 +142,7 @@ describe("picking files", () => {
     const upper = new File(["t"], "C.TORRENT");
     const second = new File(["n"], "d.NZB");
     const other = new File(["o"], "e.txt");
+
     expect(partitionDrop([other, torrent, second, upper, nzb])).toStrictEqual({
       torrents: [torrent, upper],
       nzbs: [second],

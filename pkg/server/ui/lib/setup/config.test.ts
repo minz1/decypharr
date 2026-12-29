@@ -40,6 +40,7 @@ describe("reading the saved config", () => {
 describe("reading saved servers and mounts", () => {
   it("reads the first usenet server only from a list", () => {
     const server = { host: "h", port: 563, username: "u", password: "p", max_connections: 0, ssl: true };
+
     expect([
       parseSetupConfig({ usenet: [server] }).usenet,
       parseSetupConfig({ usenet: { providers: [server] } }).usenet,

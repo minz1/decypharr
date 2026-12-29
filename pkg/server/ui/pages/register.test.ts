@@ -61,6 +61,7 @@ describe("registering", () => {
     await vi.waitFor(() => {
       expect(booted.navigations).toStrictEqual(["/"]);
     });
+
     expect(booted.requests).toStrictEqual([
       {
         url: "/register",
@@ -81,6 +82,7 @@ describe("registering", () => {
     await vi.waitFor(() => {
       expect(booted.navigations).toStrictEqual(["/decypharr/"]);
     });
+
     expect(booted.requests.map((request) => request.url)).toStrictEqual(["/decypharr/register"]);
   });
 });
@@ -93,12 +95,15 @@ describe("a registration in flight", () => {
     submit();
     submit();
     const save = document.querySelector<HTMLButtonElement>("#saveAuthBtn");
+
     expect({ requests: booted.requests.length, disabled: save?.disabled }).toStrictEqual({
       requests: 1,
       disabled: true,
     });
+
     pending.resolve(new Response("taken", { status: 400 }));
     await waitForAnyToast("error");
+
     expect({ disabled: save?.disabled, label: save?.textContent }).toStrictEqual({ disabled: false, label: "Save" });
   });
 });
@@ -109,6 +114,7 @@ describe("a registration that does not go through", () => {
     fill("admin", "secret", "other");
     submit();
     await waitForAnyToast("error");
+
     expect({ toasts: toasts("error"), requests: booted.requests }).toStrictEqual({
       toasts: ["Passwords do not match!"],
       requests: [],
@@ -120,6 +126,7 @@ describe("a registration that does not go through", () => {
     fill("admin", "secret", "secret");
     submit();
     await waitForAnyToast("error");
+
     expect({
       toasts: toasts("error"),
       images: document.querySelectorAll(".toast-container img").length,
@@ -132,6 +139,7 @@ describe("a registration that does not go through", () => {
     fill("admin", "secret", "secret");
     submit();
     await waitForAnyToast("error");
+
     expect(toasts("error")).toStrictEqual(["Registration failed"]);
   });
 
@@ -140,6 +148,7 @@ describe("a registration that does not go through", () => {
     fill("admin", "secret", "secret");
     submit();
     await waitForAnyToast("error");
+
     expect(toasts("error")).toStrictEqual(["Registration failed: offline"]);
   });
 });
@@ -151,6 +160,7 @@ describe("skipping authentication", () => {
     await vi.waitFor(() => {
       expect(booted.navigations).toStrictEqual(["/decypharr/"]);
     });
+
     expect(booted.requests).toStrictEqual([{ url: "/decypharr/skip-auth", method: "POST", fields: [] }]);
   });
 
@@ -158,6 +168,7 @@ describe("skipping authentication", () => {
     const booted = await bootRegister("register", reply("nope", 500));
     skip();
     await waitForAnyToast("error");
+
     expect({ toasts: toasts("error"), navigations: booted.navigations }).toStrictEqual({
       toasts: ["Error: Failed to skip authentication"],
       navigations: [],
@@ -168,6 +179,7 @@ describe("skipping authentication", () => {
     await bootRegister("register", async () => Promise.reject(new Error("offline")));
     skip();
     await waitForAnyToast("error");
+
     expect(toasts("error")).toStrictEqual(["Error: offline"]);
   });
 });
@@ -178,6 +190,7 @@ describe("a template out of step with the page", () => {
       document.querySelector("#skipAuthBtn")?.remove();
     });
     await waitForAnyToast("error");
+
     expect(toasts("error")).toStrictEqual(["register: missing #skipAuthBtn"]);
   });
 });

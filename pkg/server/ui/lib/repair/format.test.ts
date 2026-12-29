@@ -108,6 +108,7 @@ describe("sorting broken entries", () => {
       entry("new", "2026-02-01T00:00:00Z"),
       entry("zero", "0001-01-01T00:00:00Z"),
     ]);
+
     expect(sorted.map((item) => item.entryName)).toStrictEqual(["new", "old", "a", "b", "zero"]);
   });
 });
@@ -151,6 +152,7 @@ describe("the page buttons", () => {
 
   it("marks only one gap when the window touches an end", () => {
     const buttons = pageButtons(10, 10);
+
     expect(buttons.map((button) => button.label)).toStrictEqual(["«", "1", "…", "8", "9", "10", "»"]);
     expect(buttons.at(-1)).toStrictEqual({ label: "»", target: 11, active: false, disabled: true });
     expect(buttons[2]).toStrictEqual({ label: "…", target: undefined, active: false, disabled: true });

@@ -37,10 +37,10 @@ const debounce = <Args extends unknown[]>(
   action: (...args: Args) => void,
   waitMs: number,
 ): ((...args: Args) => void) => {
-  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  const pending: { timer?: ReturnType<typeof setTimeout> } = {};
   return (...args: Args): void => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => {
       action(...args);
     }, waitMs);
   };

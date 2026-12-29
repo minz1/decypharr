@@ -77,7 +77,7 @@ const fillHealthCell = (cell: HTMLElement, entry: Entry, health: Health | undefi
 
 const fillCells = (row: ParentNode, entry: Entry, health: Health | undefined): void => {
   field(row, "icon").classList.add(...entryIcon(entry));
-  field(row, "size").textContent = entry.size <= 0 ? "-" : formatBytes(entry.size);
+  field(row, "size").textContent = entry.size > 0 ? formatBytes(entry.size) : "-";
   field(row, "modified").textContent = entry.modTime === "" ? "-" : entry.modTime;
   fillProvider(field(row, "provider"), entry.activeDebrid);
   fillHealthCell(field(row, "health"), entry, health);

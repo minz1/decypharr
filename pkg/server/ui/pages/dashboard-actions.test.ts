@@ -45,6 +45,7 @@ describe("the dashboard's pagination", () => {
     await waitForRows(2);
     const buttons = [...element("#paginationControls", HTMLElement).querySelectorAll("button")];
     buttons[2]?.click();
+
     expect({ labels: buttons.map((button) => button.textContent.trim()), url: lastURL(requests) }).toStrictEqual({
       labels: ["«", "1", "2", "3", "»"],
       url: "/api/torrents?page=2&limit=20&sort_by=added_on&sort_order=desc",
@@ -55,6 +56,7 @@ describe("the dashboard's pagination", () => {
     const requests = await bootDashboard(threePages);
     await waitForRows(2);
     element("#paginationControls button", HTMLButtonElement).click();
+
     expect(requests).toHaveLength(1);
   });
 });
@@ -66,6 +68,7 @@ describe("the dashboard's filters", () => {
     change("#stateFilter", "failed");
     change("#categoryFilter", "radarr");
     change("#sortSelector", "name_asc");
+
     expect(lastURL(requests)).toBe(
       "/api/torrents?page=1&limit=20&sort_by=name&sort_order=asc&category=radarr&state=failed",
     );
@@ -78,6 +81,7 @@ describe("the dashboard's filters", () => {
     await vi.advanceTimersByTimeAsync(299);
     const early = requests.length;
     await vi.advanceTimersByTimeAsync(1);
+
     expect({ early, late: requests.length, url: lastURL(requests) }).toStrictEqual({
       early: 1,
       late: 2,
@@ -93,6 +97,7 @@ describe("deleting one torrent", () => {
     rowControl(1, '[data-action="delete-debrid"]', HTMLButtonElement).click();
     const asked = await answerConfirm("ok");
     await waitForAnyToast();
+
     expect({ asked, request: requests[1], toasts: toasts() }).toStrictEqual({
       asked: "Are you sure you want to delete this torrent?",
       request: { url: "/api/torrents/radarr/bbbbbbbbbbbb?removeFromDebrid=true", method: "DELETE" },
@@ -106,6 +111,7 @@ describe("deleting one torrent", () => {
     rowControl(0, '[data-action="delete"]', HTMLButtonElement).click();
     await answerConfirm("cancel");
     await vi.advanceTimersByTimeAsync(1);
+
     expect(requests).toHaveLength(1);
   });
 
@@ -115,6 +121,7 @@ describe("deleting one torrent", () => {
     rowControl(0, '[data-action="delete"]', HTMLButtonElement).click();
     await answerConfirm("ok");
     await waitForAnyToast();
+
     expect(toasts()).toStrictEqual(["Failed to delete entry"]);
   });
 });
@@ -124,6 +131,7 @@ describe("the dashboard's selection", () => {
     await bootDashboard(twoTorrents);
     await waitForRows(2);
     check(rowControl(0, ".torrent-select", HTMLInputElement));
+
     expect({
       batch: ["#batchDeleteBtn", "#batchDeleteDebridBtn"].map((id) =>
         element(id, HTMLButtonElement).classList.contains("hidden"),
@@ -139,6 +147,7 @@ describe("the dashboard's selection", () => {
     element("#batchDeleteBtn", HTMLButtonElement).click();
     const asked = await answerConfirm("ok");
     await waitForAnyToast();
+
     expect({ asked, request: requests[1], toasts: toasts() }).toStrictEqual({
       asked: "Delete 2 selected items?",
       request: { url: "/api/torrents?hashes=aaaaaaaaaaaa,bbbbbbbbbbbb&removeFromDebrid=false", method: "DELETE" },
@@ -152,6 +161,7 @@ describe("the dashboard's context menu", () => {
     await bootDashboard(twoTorrents);
     await waitForRows(2);
     const menu = openMenu();
+
     expect({
       shown: !menu.classList.contains("hidden"),
       title: menu.querySelector(".torrent-name")?.textContent,
@@ -165,6 +175,7 @@ describe("the dashboard's context menu", () => {
     const menu = openMenu();
     element('#torrentContextMenu [data-action="copy-magnet"]', HTMLElement).click();
     await waitForAnyToast();
+
     expect({ copied, toasts: toasts(), hidden: menu.classList.contains("hidden") }).toStrictEqual({
       copied: ["magnet:?xt=urn:btih:aaaaaaaaaaaa"],
       toasts: ["Magnet link copied to clipboard"],
@@ -181,6 +192,7 @@ describe("deleting from the dashboard's context menu", () => {
     element('#torrentContextMenu [data-action="delete"]', HTMLElement).click();
     await answerConfirm("ok");
     await waitForAnyToast();
+
     expect(requests[1]).toStrictEqual({
       url: "/api/torrents/sonarr/aaaaaaaaaaaa?removeFromDebrid=false",
       method: "DELETE",
@@ -194,6 +206,7 @@ describe("deleting from the dashboard's context menu", () => {
     element('#torrentContextMenu [data-action="delete-debrid"]', HTMLElement).click();
     await answerConfirm("ok");
     await waitForAnyToast();
+
     expect(requests[1]).toStrictEqual({
       url: "/api/torrents/sonarr/aaaaaaaaaaaa?removeFromDebrid=true",
       method: "DELETE",

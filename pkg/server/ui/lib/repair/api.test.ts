@@ -66,6 +66,7 @@ describe("the repair status", () => {
           '"stats":{"candidates":9,"skipped_fresh":1,"probed":4,"healthy":3,"broken":1,"repair_failed":2}}}',
       ),
     );
+
     expect(status).toStrictEqual({
       enabled: true,
       nextRunAt: "2026-01-02T03:04:05Z",
@@ -156,6 +157,7 @@ describe("a broken entry", () => {
 describe("an entry without details", () => {
   it("counts the broken files when broken_count is missing", () => {
     const [entry] = parseEntries(parsed('[{"entry_name":"a","broken_files":[{},{}]}]'));
+
     expect(entry).toStrictEqual({
       entryName: "a",
       protocol: "",

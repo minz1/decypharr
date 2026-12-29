@@ -24,6 +24,7 @@ describe("clearing a stored value", () => {
     fill('[name="debrid[0].download_api_keys"]', "  \n ");
     submitSettings();
     const body = await savedBody(requests);
+
     expect([
       sent(firstItem(body, "arrs"), "download_uncached"),
       sent(firstItem(body, "debrids"), "download_api_keys"),

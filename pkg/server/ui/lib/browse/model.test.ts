@@ -113,6 +113,7 @@ describe("the browse location", () => {
 
   it("writes only what differs from the defaults", () => {
     const state = { ...createBrowseState(), path: "/a b", page: 2, search: "q", perPage: 50, sortBy: "size" as const };
+
     expect([browseQuery(createBrowseState()), browseQuery({ ...state, sortOrder: "desc" })]).toStrictEqual([
       "",
       "?path=%2Fa+b&page=2&search=q&limit=50&sort_by=size&sort_order=desc",
@@ -140,6 +141,7 @@ describe("sorting by a header", () => {
 
   it("starts size and date descending, text ascending", () => {
     const state = createBrowseState();
+
     expect([nextSort(state, "size"), nextSort(state, "mod_time"), nextSort(state, "active_debrid")]).toStrictEqual([
       { sortBy: "size", sortOrder: "desc" },
       { sortBy: "mod_time", sortOrder: "desc" },
@@ -153,6 +155,7 @@ describe("sorting by a header", () => {
 
   it("marks the sorted column's direction", () => {
     const state = { ...createBrowseState(), sortOrder: "desc" as const };
+
     expect([sortIndicator(state, "name"), sortIndicator(state, "size")]).toStrictEqual([
       "bi bi-sort-down text-xs",
       "bi bi-arrow-down-up text-xs",

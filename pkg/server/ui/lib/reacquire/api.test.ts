@@ -46,6 +46,7 @@ const RAW_JOB = {
 describe("the jobs", () => {
   it("reads a job with its bindings and mutations", () => {
     const [job] = parseJobs(parsed(JSON.stringify([RAW_JOB])));
+
     expect(job).toStrictEqual({
       id: "j1",
       status: "ready",

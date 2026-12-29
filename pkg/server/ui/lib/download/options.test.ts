@@ -31,11 +31,13 @@ describe("loading the saved download options", () => {
       rmTrackerUrls: "true",
       downloadFolder: "/data",
     });
+
     expect(loadDownloadOptions(storage, "/downloads")).toStrictEqual(options);
   });
 
   it("treats empty values as unset and only true as checked", () => {
     const storage = stored({ downloadAction: "", downloadFolder: "", downloadUncached: "yes" });
+
     expect(loadDownloadOptions(storage, "/downloads")).toMatchObject({
       action: "symlink",
       uncached: false,
@@ -49,12 +51,14 @@ describe("saving the download options", () => {
     const storage = stored({});
     saveDownloadOptions(storage, options, true);
     const keys = ["downloadCategory", "downloadAction", "downloadUncached", "rmTrackerUrls", "downloadFolder"];
+
     expect(keys.map((key) => storage.getItem(key))).toStrictEqual(["sonarr", "download", "true", "true", "/data"]);
   });
 
   it("leaves the tracker choice alone when the config forces it", () => {
     const storage = stored({ rmTrackerUrls: "false" });
     saveDownloadOptions(storage, options, false);
+
     expect(storage.getItem("rmTrackerUrls")).toBe("false");
   });
 });

@@ -125,11 +125,13 @@ describe("the mount's own state", () => {
 
   it.each(rcloneStates)("rclone %s has its badge", (name) => {
     const [text, cls] = rcloneBadge[name];
+
     expect(state(rclone(name))).toMatchObject({ statusText: text, statusClass: cls });
   });
 
   it.each(dfsStates)("dfs %s has its badge", (name) => {
     const [text, cls] = dfsBadge[name];
+
     expect(state(dfs(name))).toMatchObject({ statusText: text, statusClass: cls });
   });
 
@@ -141,6 +143,7 @@ describe("the mount's own state", () => {
     for (const name of ["degraded", "failed"] as const) {
       expect(state(rclone(name)).message).toContain("boom");
     }
+
     expect(state(dfs("failed")).message).toContain("boom");
   });
 
@@ -153,6 +156,7 @@ describe("the mount's own state", () => {
 
   it("shows restarts on their own line and keeps the stats panel when Active", () => {
     const mounted = state(rclone("mounted", { restarts: 2 }));
+
     expect(mounted).toMatchObject({ statusText: "Active", message: undefined, note: "rclone restarted 2 times" });
     expect(parseMount(rclone("mounted")).rclone).toBeDefined();
     expect(state(rclone("mounted")).note).toBeUndefined();

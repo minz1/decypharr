@@ -33,16 +33,19 @@ const state = (): { theme: string; stored: string; checked: boolean } => ({
 describe("the theme on load", () => {
   it("is the stored theme", () => {
     page("light", true);
+
     expect(state()).toStrictEqual({ theme: "light", stored: "light", checked: false });
   });
 
   it("follows the system when nothing is stored, and stores nothing", () => {
     page("", true);
+
     expect(state()).toStrictEqual({ theme: "dark", stored: "", checked: true });
   });
 
   it("is light when the system is not dark", () => {
     page("", false);
+
     expect(state()).toStrictEqual({ theme: "light", stored: "", checked: false });
   });
 });
@@ -51,6 +54,7 @@ describe("the theme toggle", () => {
   it("flips the theme and stores it", () => {
     page("dark", true);
     document.querySelector<HTMLInputElement>("#themeToggle")?.click();
+
     expect(state()).toStrictEqual({ theme: "light", stored: "light", checked: false });
   });
 
@@ -59,6 +63,7 @@ describe("the theme toggle", () => {
     document.querySelector<HTMLInputElement>("#themeToggle")?.click();
     document.body.innerHTML = '<input type="checkbox" id="themeToggle">';
     setupThemeToggle(document);
+
     expect(state()).toStrictEqual({ theme: "dark", stored: "dark", checked: true });
   });
 
@@ -67,6 +72,7 @@ describe("the theme toggle", () => {
     document.body.innerHTML = "";
     localStorage.clear();
     setupThemeToggle(document);
+
     expect(state()).toStrictEqual({ theme: "dark", stored: "", checked: false });
   });
 });
@@ -78,6 +84,7 @@ describe("a system theme change", () => {
     const kept = state().theme;
     localStorage.clear();
     systemChange(list, false);
+
     expect({ kept, followed: state().theme }).toStrictEqual({ kept: "dark", followed: "light" });
   });
 
@@ -85,6 +92,7 @@ describe("a system theme change", () => {
     const list = page("", false);
     systemChange(list, true);
     systemChange(list, false);
+
     expect(state()).toStrictEqual({ theme: "light", stored: "", checked: false });
   });
 });

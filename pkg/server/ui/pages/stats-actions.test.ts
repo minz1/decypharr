@@ -37,6 +37,7 @@ describe("running a cache cleanup", () => {
     await vi.waitFor(() => {
       expect(requests(sent)).toStrictEqual(["GET /debug/stats", "POST /api/mount/cache/cleanup", "GET /debug/stats"]);
     });
+
     expect(sent[1]).toMatchObject({ body: "", contentType: "application/json" });
   });
 
@@ -63,6 +64,7 @@ describe("running a cache cleanup", () => {
     await vi.waitFor(() => {
       expect(toasts()).toStrictEqual([message]);
     });
+
     expect(requests(sent)).toStrictEqual(["GET /debug/stats", "POST /api/mount/cache/cleanup"]);
   });
 });
@@ -84,14 +86,17 @@ describe("a cache action in flight", () => {
       click(target);
     }
     await settle();
+
     expect([buttonState(CLEANUP), requests(sent)]).toStrictEqual([
       [true, "Processing..."],
       ["GET /debug/stats", "POST /api/mount/cache/cleanup"],
     ]);
+
     reply.resolve(new Response("Mount is not ready", { status: 503 }));
     await vi.waitFor(() => {
       expect(toasts()).toStrictEqual(["Cache cleanup failed: Mount is not ready"]);
     });
+
     expect(buttonState(CLEANUP)).toStrictEqual([false, "Run Cleanup"]);
   });
 
@@ -100,11 +105,14 @@ describe("a cache action in flight", () => {
     await openPurge({ "POST /api/mount/cache/purge": async () => reply.promise });
     click("#confirm-purge-cache");
     await settle();
+
     expect(buttonState(PURGE)).toStrictEqual([true, "Processing..."]);
+
     reply.resolve(new Response("", { status: 500 }));
     await vi.waitFor(() => {
       expect(toasts()).toStrictEqual(["Cache purge failed: HTTP 500"]);
     });
+
     expect(buttonState(PURGE)).toStrictEqual([false, "Purge Cache"]);
   });
 });
@@ -112,6 +120,7 @@ describe("a cache action in flight", () => {
 describe("purging the cache", () => {
   it("asks first, showing what will be purged", async () => {
     const sent = await openPurge({});
+
     expect({
       open: dialog().open,
       title: textOf("#purge-cache-modal h3"),
@@ -134,6 +143,7 @@ describe("purging the cache", () => {
     click("#cancel-purge-cache");
     click("#confirm-purge-cache");
     await settle();
+
     expect({ open: dialog().open, requests: requests(sent) }).toStrictEqual({
       open: false,
       requests: ["GET /debug/stats"],
@@ -145,6 +155,7 @@ describe("purging the cache", () => {
     dialog().close();
     click("#confirm-purge-cache");
     await settle();
+
     expect(requests(sent)).toStrictEqual(["GET /debug/stats"]);
   });
 });
@@ -164,6 +175,7 @@ describe("confirming a cache purge", () => {
         "GET /decypharr/debug/stats",
       ]);
     });
+
     expect([dialog().open, sent[1]?.contentType]).toStrictEqual([false, "application/json"]);
   });
 
@@ -181,6 +193,7 @@ describe("confirming a cache purge", () => {
     );
     await loaded();
     click('#mount-content [data-action="cache-purge"]');
+
     expect([textOf("#purge-cache-files"), textOf("#purge-cache-disk-used"), sent.length]).toStrictEqual([
       "0",
       "0 B / unlimited",
@@ -205,6 +218,7 @@ describe("the rclone mount", () => {
     };
     await bootStats(statsRoute({ mount: rclone }));
     await loaded();
+
     expect({
       badges: [textOf("#mount-type"), textOf("#mount-status")],
       logs: element("#rclone-logs-btn", HTMLElement).style.display,
@@ -227,6 +241,7 @@ describe("the rclone mount", () => {
   it("says when no mount is configured", async () => {
     await bootStats(statsRoute({ mount: { ready: false, enabled: false } }));
     await loaded();
+
     expect([textOf("#mount-type"), textOf("#mount-status"), textOf("#mount-content")]).toStrictEqual([
       "None",
       "Disabled",

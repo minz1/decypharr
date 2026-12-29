@@ -21,6 +21,7 @@ describe("the overview of skipped steps", () => {
     state.auth = { skip_auth: true };
     state.debrid = { skip_debrid: true };
     state.usenet = { skip_usenet: true };
+
     expect(setupOverview(state)).toMatchObject({
       auth: "Authentication disabled (skipped)",
       debrid: "Debrid disabled (skipped)",
@@ -31,6 +32,7 @@ describe("the overview of skipped steps", () => {
   it("describes token-only authentication", () => {
     const state = emptySetupState();
     state.auth = { token_only: true };
+
     expect(setupOverview(state).auth).toBe("API token only (no username or password)");
   });
 });
@@ -51,6 +53,7 @@ describe("the overview of configured steps", () => {
     };
     state.download = { download_folder: "/downloads" };
     state.mount = { mount_type: "external_rclone", mount_path: "/mnt", cache_dir: "" };
+
     expect(setupOverview(state)).toStrictEqual({
       auth: "Username: admin",
       debrid: [["Provider:", "torbox"]],
@@ -76,6 +79,7 @@ describe("the overview of configured steps", () => {
   ])("names the %s mount type %s", (mountType, name) => {
     const state = emptySetupState();
     state.mount = { mount_type: mountType, mount_path: "", cache_dir: "" };
+
     expect(setupOverview(state).mount).toContainEqual(["Type:", name]);
   });
 });

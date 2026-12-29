@@ -17,6 +17,7 @@ describe("copying to the clipboard", () => {
       written.push(text);
       return Promise.resolve();
     });
+
     expect({ copied: await copyToClipboard("tok") }).toStrictEqual({ copied: true });
     expect(written).toStrictEqual(["tok"]);
     expect(messages()).toStrictEqual(["Copied to clipboard"]);
@@ -24,6 +25,7 @@ describe("copying to the clipboard", () => {
 
   it("toasts an error and resolves false when the write fails", async () => {
     stubClipboard(async () => Promise.reject(new Error("denied")));
+
     expect({ copied: await copyToClipboard("tok") }).toStrictEqual({ copied: false });
     expect(messages()).toStrictEqual(["Failed to copy to clipboard"]);
   });
@@ -33,6 +35,7 @@ describe("copying to the clipboard", () => {
     vi.spyOn(navigator, "clipboard", "get").mockImplementation(() => {
       throw new TypeError("navigator.clipboard is undefined");
     });
+
     expect({ copied: await copyToClipboard("tok") }).toStrictEqual({ copied: false });
     expect(messages()).toStrictEqual(["Failed to copy to clipboard"]);
   });

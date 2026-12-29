@@ -36,6 +36,7 @@ describe("selecting entries", () => {
     await bootBrowse(library, { location: "/browse?path=%2F__all__" });
     await waitForName("Show");
     check(rowControl(0, ".entry-checkbox", HTMLInputElement));
+
     expect({ bar: bar(), indeterminate: element("#selectAllCheckbox", HTMLInputElement).indeterminate }).toStrictEqual({
       bar: { hidden: false, count: "1" },
       indeterminate: true,
@@ -48,6 +49,7 @@ describe("selecting entries", () => {
     check(element("#selectAllCheckbox", HTMLInputElement));
     const all = bar();
     element("#clearSelectionBtn", HTMLButtonElement).click();
+
     expect({ all, cleared: bar(), checked: checkedBoxes() }).toStrictEqual({
       all: { hidden: false, count: "2" },
       cleared: { hidden: true, count: "0" },
@@ -61,6 +63,7 @@ describe("select all", () => {
     await bootBrowse(mixed);
     await waitForName("rd");
     check(element("#selectAllCheckbox", HTMLInputElement));
+
     expect(
       [...document.querySelectorAll<HTMLInputElement>(".entry-checkbox")].map(
         (box) => `${box.disabled} ${box.checked}`,
@@ -76,6 +79,7 @@ describe("bulk actions", () => {
     const opened = stubOpen();
     check(element("#selectAllCheckbox", HTMLInputElement));
     element("#bulkDownloadBtn", HTMLButtonElement).click();
+
     expect({ opened, toasts: toasts() }).toStrictEqual({
       opened: ["_blank /api/browse/download/Show/a.mkv", "_blank /api/browse/download/Show/b.mkv"],
       toasts: ["Downloading 2 file(s)"],
@@ -90,6 +94,7 @@ describe("bulk actions", () => {
     element("#bulkDeleteBtn", HTMLButtonElement).click();
     const asked = await answerConfirm("ok");
     await waitForAnyToast();
+
     expect({
       asked,
       deletes: requests.filter((request) => request.method === "DELETE"),
@@ -107,6 +112,7 @@ describe("bulk actions", () => {
     await waitForName("Show");
     check(element("#selectAllCheckbox", HTMLInputElement));
     element("#bulkDownloadBtn", HTMLButtonElement).click();
+
     expect(toasts()).toStrictEqual(["No files selected for download"]);
   });
 });
@@ -116,6 +122,7 @@ describe("the context menu", () => {
     await bootBrowse(library, { location: "/browse?path=%2F__all__" });
     await waitForName("Show");
     const menu = openMenu(1);
+
     expect(
       ["#contextMenu", "#contextDownload", "#contextDelete"].map((id) =>
         element(id, HTMLElement).classList.contains("hidden"),
@@ -131,6 +138,7 @@ describe("the context menu", () => {
     element("#contextDelete button", HTMLButtonElement).click();
     await answerConfirm("ok");
     await waitForAnyToast();
+
     expect({
       calls: browseCalls(requests)[1],
       hidden: element("#contextMenu", HTMLElement).classList.contains("hidden"),
@@ -147,6 +155,7 @@ describe("the context menu", () => {
     openMenu(0);
     const shown = !element("#contextDownload", HTMLElement).classList.contains("hidden");
     element("#contextDownload button", HTMLButtonElement).click();
+
     expect({ shown, opened }).toStrictEqual({ shown: true, opened: ["_blank /api/browse/download/Show/a.mkv"] });
   });
 });

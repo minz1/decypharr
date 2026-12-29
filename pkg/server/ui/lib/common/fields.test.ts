@@ -23,6 +23,7 @@ describe("reading loose JSON fields", () => {
 
   it("reads an absent or null list as empty and rejects a non-list", () => {
     const record: Record<string, unknown> = { none: JSON.parse("null"), list: [1, 2], bad: "x" };
+
     expect([optList(record, "missing"), optList(record, "none"), optList(record, "list")]).toStrictEqual([
       [],
       [],
@@ -33,6 +34,7 @@ describe("reading loose JSON fields", () => {
 
   it("falls back to an empty string and zero", () => {
     const record: Record<string, unknown> = { name: "a", size: 3, none: JSON.parse("null") };
+
     expect([
       strOrEmpty(record, "name"),
       strOrEmpty(record, "none"),
@@ -45,12 +47,14 @@ describe("reading loose JSON fields", () => {
 describe("shared DOM lookups", () => {
   it("finds a data-field and names a missing one", () => {
     page();
+
     expect(field(document, "name").textContent).toBe("x");
     expect(() => field(document, "size")).toThrow('missing [data-field="size"]');
   });
 
   it("clones a template's row and names a template without one", () => {
     page();
+
     expect(cloneRow("row").textContent).toBe("one");
     expect(() => cloneRow("no-row")).toThrow("template #no-row has no row");
   });
@@ -66,6 +70,7 @@ describe("shared DOM lookups", () => {
     });
     button.click();
     await Promise.resolve();
+
     expect(ran).toStrictEqual(["sync", "async"]);
   });
 });
@@ -78,6 +83,7 @@ describe("getting JSON", () => {
       urls.push(url);
       return Promise.resolve(Response.json({ ok: true }));
     });
+
     expect({ body: await getJSON("/api/x"), urls }).toStrictEqual({ body: { ok: true }, urls: ["/base/api/x"] });
   });
 });

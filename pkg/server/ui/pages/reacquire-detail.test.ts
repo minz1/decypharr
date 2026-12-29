@@ -32,6 +32,7 @@ const detailText = (selector: string): string[] =>
 describe("the job detail", () => {
   it("shows the job as text", async () => {
     await openDetail();
+
     expect({
       open: element("#jobDetailModal", HTMLDialogElement).open,
       rows: detailText(".grid > div"),
@@ -63,6 +64,7 @@ describe("acknowledging a job", () => {
     const requests = await openDetail({ "POST /api/arr/reacquire/jobs/a%2F1/acknowledge": () => Response.json({}) });
     await click("#jobDetailBody > button");
     const asked = await answerConfirm("ok");
+
     expect({
       asked,
       posted: mutations(requests),
@@ -83,6 +85,7 @@ describe("acknowledging a job", () => {
     });
     await click("#jobDetailBody > button");
     await answerConfirm("ok");
+
     expect({
       toasts: toasts("error"),
       disabled: element("#jobDetailBody > button", HTMLButtonElement).disabled,
@@ -94,6 +97,7 @@ describe("acknowledging a job", () => {
     await click("#jobDetailBody > button");
     await answerConfirm("cancel");
     await click("#refreshJobsBtn");
+
     expect(mutations(requests)).toStrictEqual([]);
   });
 });
