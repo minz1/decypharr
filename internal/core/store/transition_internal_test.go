@@ -357,7 +357,7 @@ func TestMovingOnCancelsAnUndeliveredFailure(t *testing.T) {
 			t.Parallel()
 			s := memoryStore(t)
 			failed := rejected(t, s, "g")
-			rejected(t, s, "other")
+			rejectedAs(t, s, "other", "DEF")
 			commit(t, s, failed, tc.event)
 			owed := listed(t, s, OutboxFilter{GrabID: "g"})
 			if got := summary(owed); !slices.Equal(got, tc.want) {

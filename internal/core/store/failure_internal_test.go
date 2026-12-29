@@ -182,7 +182,7 @@ func TestDeletingAGrabCancelsItsFailures(t *testing.T) {
 	for _, state := range []IntentState{IntentPending, IntentRunning} {
 		s := memoryStore(t)
 		failed, message := leasedFailure(t, s)
-		rejected(t, s, "other")
+		rejectedAs(t, s, "other", "DEF")
 		commit(t, s, failed, grab.DeleteRequested{At: clockAt(9)})
 		if _, err := s.db.ExecContext(t.Context(), "UPDATE outbox_intents SET state = ? WHERE kind = 'arr_fail'",
 			string(state)); err != nil {

@@ -63,6 +63,7 @@ func TestPruneLedger(t *testing.T) {
 	mark("a", 5, 5, 5)
 	mark("b", 9, 5, 9)
 	mark("b", 7, 5, 9)
+	mark("b", 2, 5, 9)
 	ledger, err := s.ListPruneLedger(t.Context())
 	want := []PruneLedgerEntry{
 		{"c", clockAt(4), clockAt(4)}, {"a", clockAt(5), clockAt(5)}, {"b", clockAt(5), clockAt(9)},

@@ -66,13 +66,12 @@ func TestATorrentBeingDeletedCannotBeClaimed(t *testing.T) {
 	}
 }
 
-func TestOnlyARunningDeleteOfTheSameTorrentBlocks(t *testing.T) {
+func TestOnlyADeleteOfTheSameTorrentBlocks(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		key   grab.PlacementKey
 		lease bool
 	}{
-		"not leased yet":   {libraryKey("realdebrid", torrent), false},
 		"another torrent":  {libraryKey("realdebrid", "DEF"), true},
 		"another provider": {libraryKey("torbox", torrent), true},
 		"another account": {
@@ -186,5 +185,36 @@ func TestAnAttachAfterTheGrabIsGoneLeavesNoTorrent(t *testing.T) {
 	_, err := s.AttachPlacement(t.Context(), unnamed)
 	if _, missing := errors.AsType[*NotFoundError](err); err == nil || missing {
 		t.Errorf("an unnamed torrent of a deleted grab = %v, want the intent refused", err)
+	}
+}
+
+func TestAnOwedDeleteBlocksUnlessItIsProvisional(t *testing.T) {
+	t.Parallel()
+	key := libraryKey("realdebrid", torrent)
+	for name, provisional := range map[string]bool{"retirement": false, "switch guard": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := memoryStore(t)
+			owed := libraryDelete(key)
+			owed.Intent.Provisional = provisional
+			enqueue(t, s, owed)
+			st := commit(t, s, created(t, s, "g", grab.ProtocolTorrent, 0), grab.SubmitStarted{At: clockAt(1)})
+			_, attachErr := s.AttachPlacement(t.Context(), attachment(st, torrent, 2))
+			_, publishErr := s.PublishLibraryItem(t.Context(), published("i"))
+			if provisional {
+				if err := errors.Join(attachErr, publishErr); err != nil {
+					t.Error(err)
+				}
+				lease(t, s, 1, 1)
+				_, publishErr = s.PublishLibraryItem(t.Context(), published("j"))
+				wantConflict(t, publishErr, "publishing while the switch guard runs")
+				return
+			}
+			wantConflict(t, attachErr, "attaching a torrent whose delete is owed")
+			wantConflict(t, publishErr, "publishing a torrent whose delete is owed")
+			if left := references(t, s, key); left != 0 {
+				t.Errorf("%d references were kept", left)
+			}
+		})
 	}
 }

@@ -151,7 +151,10 @@ func attach(ctx context.Context, tx *sql.Tx, held GrabSnapshot, params AttachPla
 	if err := unchanged(current, params.From); err != nil {
 		return Committed{}, err
 	}
-	if err := notBeingDeleted(ctx, tx, entityGrab, current.ID, params.key()); err != nil {
+	if err := errors.Join(
+		notBeingDeleted(ctx, tx, entityGrab, current.ID, params.key()),
+		notBeingReconciled(ctx, tx, entityGrab, current.ID, params.key(), current.LookupKey),
+	); err != nil {
 		return Committed{}, err
 	}
 	ref, err := insertPlacement(ctx, tx, params)

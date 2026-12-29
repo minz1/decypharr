@@ -90,9 +90,17 @@ func placed(tb testing.TB, s *Store, id string) grab.State {
 
 func rejected(tb testing.TB, s *Store, id string) grab.State {
 	tb.Helper()
-	st := placed(tb, s, id)
+	return rejectedAs(tb, s, id, torrent)
+}
+
+func rejectedAs(tb testing.TB, s *Store, id, torrentID string) grab.State {
+	tb.Helper()
+	st := commit(tb, s, created(tb, s, id, grab.ProtocolTorrent, 0), grab.SubmitStarted{At: clockAt(1)})
+	st = attached(tb, s, st, torrentID, 2).Grab.State
+	held := seen()
+	held.ProviderTorrentID = torrentID
 	return commit(tb, s, st, grab.ProviderObserved{
-		Placement: st.Active, Observation: outcome.ProviderRejected(seen(), why), At: clockAt(3),
+		Placement: st.Active, Observation: outcome.ProviderRejected(held, why), At: clockAt(3),
 	})
 }
 
@@ -160,10 +168,20 @@ func TestEveryOperationReportsAClosedStore(t *testing.T) {
 		"ListLibraryItems":     func() error { _, e := s.ListLibraryItems(ctx); return e },
 		"GetLibraryFile":       func() error { _, _, e := s.GetLibraryFile(ctx, "f"); return e },
 		"DeleteLibraryItem":    func() error { _, e := s.DeleteLibraryItem(ctx, "i"); return e },
-		"RemoveLibraryPlacement": func() error {
-			_, e := s.RemoveLibraryPlacement(ctx, "i", grab.PlacementKey{}, why, now, now)
+		"SwitchLibraryItem": func() error {
+			_, e := s.SwitchLibraryItem(ctx, SwitchLibraryItemParams{})
 			return e
 		},
+		"CompleteGrabAndPublish": func() error {
+			_, e := s.CompleteGrabAndPublish(ctx, CompleteGrabParams{})
+			return e
+		},
+		"PruneLibraryItem": func() error {
+			_, e := s.PruneLibraryItem(ctx, PruneLibraryItemParams{})
+			return e
+		},
+		"BeginAdd":              func() error { _, e := s.BeginAdd(ctx, OutboxIntent{}); return e },
+		"EndAdd":                func() error { _, e := s.EndAdd(ctx, 1); return e },
 		"MarkLibraryItemBad":    func() error { _, e := s.MarkLibraryItemBad(ctx, "i", true, now, now); return e },
 		"EnqueueIntent":         func() error { _, e := s.EnqueueIntent(ctx, OutboxIntent{}); return e },
 		"LeaseDueIntents":       func() error { _, e := s.LeaseDueIntents(ctx, now, 1); return e },

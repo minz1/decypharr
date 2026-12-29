@@ -329,7 +329,7 @@ func (w *world) attachment(from grab.State, torrentID string) store.AttachPlacem
 func (w *world) refused(o op, key grab.PlacementKey, err error) bool {
 	deleting := false
 	for _, intent := range w.intents {
-		held := intent.State == store.IntentRunning || intent.State == store.IntentPending && intent.Attempts > 0
+		held := intent.State == store.IntentRunning || intent.State == store.IntentPending
 		if intent.Intent.Kind == grab.IntentProviderDelete && held &&
 			intent.Intent.Target() == key {
 			deleting = true
@@ -337,7 +337,7 @@ func (w *world) refused(o op, key grab.PlacementKey, err error) bool {
 	}
 	_, conflict := errors.AsType[*store.ConflictError](err)
 	if conflict != deleting {
-		w.failf("%v: claiming %+v while a delete is running (%v) = %v", o, key, deleting, err)
+		w.failf("%v: claiming %+v while a delete is owed (%v) = %v", o, key, deleting, err)
 	}
 	return conflict
 }

@@ -92,8 +92,17 @@ func TestATimePast2262IsRefusedEverywhere(t *testing.T) {
 			_, err := s.SwitchLibraryPlacement(ctx, "i", "torbox", "main", "T1", clockAt(3), tooLate())
 			return err
 		},
-		"remove": func() error {
-			_, err := s.RemoveLibraryPlacement(ctx, "i", libraryKey("torbox", "T1"), why, clockAt(3), tooLate())
+		"provider switch": func() error {
+			_, err := s.SwitchLibraryItem(ctx, SwitchLibraryItemParams{
+				ItemID: "i", Placement: LibraryPlacement{Key: libraryKey("torbox", "T1")},
+				ExpectedUpdatedAt: clockAt(3), UpdatedAt: tooLate(),
+			})
+			return err
+		},
+		"prune": func() error {
+			_, err := s.PruneLibraryItem(ctx, PruneLibraryItemParams{
+				ItemID: "i", ExpectedUpdatedAt: clockAt(3), UnreferencedBefore: clockAt(9), At: tooLate(), Reason: why,
+			})
 			return err
 		},
 		"enqueued": func() error {

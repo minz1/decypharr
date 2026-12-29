@@ -487,14 +487,32 @@ func scanIntent(row scanner) (OutboxIntent, error) {
 
 func notBeingDeleted(ctx context.Context, tx *sql.Tx, entity, id string, key grab.PlacementKey) error {
 	deleting, err := count(ctx, tx, `SELECT count(*) FROM outbox_intents
-		WHERE kind = 'provider_delete' AND (state = 'running' OR state = 'pending' AND attempts > 0)
-			AND target_bucket = :bucket
+		WHERE kind = 'provider_delete' AND target_bucket = :bucket
+			AND (state = 'running' OR state = 'pending'
+				AND (attempts > 0 OR coalesce(payload_json ->> '$.provisional', 0) = 0))
 			AND :torrent IN (payload_json ->> '$.placement.provider_torrent_id',
 				payload_json ->> '$.library_placement.provider_torrent_id')`,
 		sql.Named("bucket", key.Bucket()), sql.Named("torrent", key.ProviderTorrentID))
 	if err == nil && deleting > 0 {
 		err = &ConflictError{entity, id, fmt.Sprintf(
 			"torrent %q at %q is being deleted", key.ProviderTorrentID, key.Bucket())}
+	}
+	return err
+}
+
+func notBeingReconciled(
+	ctx context.Context,
+	tx *sql.Tx,
+	entity, id string,
+	key grab.PlacementKey,
+	infoHash string,
+) error {
+	reconciling, err := count(ctx, tx, `SELECT count(*) FROM outbox_intents
+		WHERE kind = 'provider_delete' AND state = 'running' AND target_bucket = :bucket
+			AND payload_json ->> '$.info_hash' = lower(:hash)`,
+		sql.Named("bucket", key.Bucket()), sql.Named("hash", infoHash))
+	if err == nil && reconciling > 0 {
+		err = &ConflictError{entity, id, fmt.Sprintf("an interrupted add at %q is being cleaned up", key.Bucket())}
 	}
 	return err
 }
