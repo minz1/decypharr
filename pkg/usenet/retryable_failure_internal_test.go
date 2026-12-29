@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -110,5 +111,37 @@ func TestProcessRecordsARejectedLoginAsFailed(t *testing.T) {
 	header, err := u.nzbStorage.GetNZBHeader(nzb.ID)
 	if err != nil || header.Status != NZBStatusFailed {
 		t.Fatalf("record = %+v, %v; want failed and kept by a discard", header, err)
+	}
+}
+
+func TestDiscardKeepsTheRecordOfASourceItCannotRemove(t *testing.T) {
+	t.Parallel()
+	for name, discard := range map[string]func(*Usenet, string) error{
+		"before a retry": (*Usenet).Discard, "on a delete": (*Usenet).DiscardUnfinished,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			u, nzb, source := parsingNZB(t, "stuck")
+			blocker := filepath.Join(source, "file")
+			if err := errors.Join(os.Remove(source), os.Mkdir(source, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := discard(u, nzb.ID); err == nil {
+				t.Fatal("a source that could not be removed was reported as discarded")
+			}
+			assertStillParsing(t, u, nzb, source)
+
+			if err := errors.Join(os.Remove(blocker), discard(u, nzb.ID)); err != nil {
+				t.Fatal(err)
+			}
+			assertReleased(t, source)
+			if _, err := u.nzbStorage.GetNZBHeader(nzb.ID); !errors.Is(err, customerror.ErrUsenetManifestMissing) {
+				t.Fatalf("discarded record still reads: %v", err)
+			}
+		})
 	}
 }

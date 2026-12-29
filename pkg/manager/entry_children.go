@@ -184,18 +184,24 @@ func (m *Manager) retriesNZB(call entryChildCall, result usenet.ProcessResult, e
 }
 
 func (m *Manager) retryNZB(entry *storage.Entry, reason error) entryMsg {
+	if err := m.usenet.Discard(entry.InfoHash); err != nil {
+		m.logger.Warn().Err(err).Str("name", entry.Name).Msg("Failed to discard an unfinished NZB; failing the grab")
+		return parseFailed(fmt.Errorf("%w (not tried again: %w)", reason, err))
+	}
 	m.logger.Warn().Err(reason).Str("name", entry.Name).Msg("NZB failed for now; the grab waits and tries again")
-	m.discardNZB(entry)
 	return parseThrottled(reason)
 }
 
-func (m *Manager) discardNZB(entry *storage.Entry) {
+func (m *Manager) dropUnfinishedNZB(entry *storage.Entry) error {
 	if m.usenet == nil || !entry.IsNZB() {
-		return
+		return nil
 	}
-	if err := m.usenet.Discard(entry.InfoHash); err != nil {
-		m.logger.Warn().Err(err).Str("name", entry.Name).Msg("Failed to discard an unfinished NZB")
+	err := m.usenet.DiscardUnfinished(entry.InfoHash)
+	if errors.Is(err, customerror.ErrUsenetManifestInvalid) {
+		m.logger.Warn().Err(err).Str("name", entry.Name).Msg("Deleted grab's NZB record is unreadable; keeping it")
+		return nil
 	}
+	return err
 }
 
 func parseThrottled(reason error) entryMsg {
@@ -491,7 +497,10 @@ func (m *Manager) cleanupChild(ctx context.Context, call entryChildCall) entryMs
 		m.logger.Warn().Err(err).Str("name", entry.Name).Msg("Failed to remove a deleted grab's files; retrying")
 		return entryMsg{}
 	}
-	m.discardNZB(entry)
+	if err := m.dropUnfinishedNZB(entry); err != nil {
+		m.logger.Warn().Err(err).Str("name", entry.Name).Msg("Failed to discard a deleted grab's NZB; retrying")
+		return entryMsg{}
+	}
 	return eventMsg(grab.Event{Kind: grab.EvCleanupDone})
 }
 

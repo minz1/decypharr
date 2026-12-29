@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -123,12 +124,12 @@ func (r *nzbRetryRig) recordStatus() string {
 	return header.Status
 }
 
-func (r *nzbRetryRig) assertHeld(record string, staged, copied bool) {
+func (r *nzbRetryRig) assertHeld(record string, staged bool) {
 	r.t.Helper()
 	if got := r.recordStatus(); got != record {
 		r.t.Errorf("NZB record is %q, want %q", got, record)
 	}
-	for path, want := range map[string]bool{r.staged: staged, r.copied: copied, r.copied + ".processing": false} {
+	for path, want := range map[string]bool{r.staged: staged, r.copied: false, r.copied + ".processing": false} {
 		if _, err := os.Stat(path); (err == nil) != want {
 			r.t.Errorf("%s on disk = %v, want %v", path, err == nil, want)
 		}
@@ -141,7 +142,7 @@ func (r *nzbRetryRig) assertWaiting(reason string) {
 	if got := r.lastError(); !strings.HasPrefix(got, reason) || !strings.Contains(got, "connection reset") {
 		r.t.Errorf("waiting grab says %q, want %q with the fault", got, reason)
 	}
-	r.assertHeld("", true, false)
+	r.assertHeld("", true)
 }
 
 func (r *nzbRetryRig) assertAttempts(want ...time.Duration) {
@@ -206,7 +207,7 @@ func (r *nzbRetryRig) assertFailed(reason, record string) {
 	if got := r.failure(); got.Reason != reason+dropped().Error() || got.Cause != "" {
 		r.t.Errorf("failure %+v, want the last fault with no cause", got)
 	}
-	r.assertHeld(record, false, false)
+	r.assertHeld(record, false)
 	if got := r.grabs.throttlesOf("nzb-1"); got != 0 {
 		r.t.Errorf("a failed grab still counts %d waits, so a new add would start short", got)
 	}
@@ -268,7 +269,7 @@ func TestDeletingAnNZBLeavesNoRecord(t *testing.T) {
 				time.Sleep(2 * time.Minute)
 
 				r.mustBe("nzb-1", grab.PhaseAbsent)
-				r.assertHeld("", false, false)
+				r.assertHeld("", false)
 				r.assertAttempts(0)
 			})
 		})
@@ -278,7 +279,7 @@ func TestDeletingAnNZBLeavesNoRecord(t *testing.T) {
 func TestCleanupDropsOnlyAnUnfinishedNZBRecord(t *testing.T) {
 	t.Parallel()
 	for status, kept := range map[string]bool{
-		usenet.NZBStatusParsing: false, usenet.NZBStatusCompleted: true, usenet.NZBStatusFailed: true,
+		usenet.NZBStatusParsing: false, usenet.NZBStatusCompleted: true, usenet.NZBStatusFailed: false,
 	} {
 		t.Run(status, func(t *testing.T) {
 			t.Parallel()
@@ -403,4 +404,114 @@ func TestTheProvidersAnswerDecidesWhetherAnNZBIsRetried(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDeletingAFailedNZBLeavesNoRecord(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := newNZBRetryRig(t, store)
+		r.process = func(context.Context, int) (usenet.ProcessResult, error) {
+			return usenet.ProcessResult{}, errors.New("no valid files found in NZB")
+		}
+		r.start()
+		r.mustBe("nzb-1", grab.PhaseFailed)
+		r.assertHeld(usenet.NZBStatusFailed, false)
+
+		r.mustAsk("nzb-1", grab.Event{Kind: grab.EvDelete, Cleanup: grab.Cleanup{}})
+
+		r.mustBe("nzb-1", grab.PhaseAbsent)
+		r.assertHeld("", false)
+	})
+}
+
+func blockRemoval(t *testing.T, path string) func() {
+	t.Helper()
+	blocker := filepath.Join(path, "file")
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Remove(blocker); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func TestDeletingAnNZBWaitsUntilItsSourceIsGone(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := newNZBRetryRig(t, store)
+		r.process = func(ctx context.Context, _ int) (usenet.ProcessResult, error) {
+			<-ctx.Done()
+			return usenet.ProcessResult{}, ctx.Err()
+		}
+		r.start()
+		unblock := blockRemoval(t, r.copied)
+
+		r.mustAsk("nzb-1", grab.Event{Kind: grab.EvDelete, Cleanup: grab.Cleanup{}})
+		time.Sleep(10 * time.Minute)
+
+		r.mustBe("nzb-1", grab.PhaseDeleting)
+		if got := r.recordStatus(); got != usenet.NZBStatusParsing {
+			t.Fatalf("record is %q while its source is still there, want it kept", got)
+		}
+		unblock()
+		time.Sleep(time.Hour)
+		r.mustBe("nzb-1", grab.PhaseAbsent)
+		r.assertHeld("", false)
+	})
+}
+
+func TestCleanupLeavesAnUnreadableRecordAndFinishes(t *testing.T) {
+	t.Parallel()
+	m, call := parsingNZB(t)
+	staged, err := m.usenet.StageNZB("other", []byte("<nzb/>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(filepath.Dir(filepath.Dir(staged)), "meta", "nzb-1.meta")
+	if writeErr := os.WriteFile(record, []byte{0xff}, 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if _, readErr := m.usenet.NZBStorage().GetNZBHeader("nzb-1"); !errors.Is(
+		readErr, customerror.ErrUsenetManifestInvalid) {
+		t.Fatalf("record reads with %v, want it unreadable", readErr)
+	}
+
+	if msg := m.cleanupChild(t.Context(), call); msg.ev == nil || msg.ev.Kind != grab.EvCleanupDone {
+		t.Fatalf("cleanup result = %+v, want done", msg.ev)
+	}
+}
+
+func TestAnNZBThatCannotBeDiscardedFailsInsteadOfWaiting(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := newNZBRetryRig(t, store)
+		r.process = func(context.Context, int) (usenet.ProcessResult, error) {
+			blockRemoval(t, r.copied)
+			return usenet.ProcessResult{}, dropped()
+		}
+		r.start()
+
+		r.mustBe("nzb-1", grab.PhaseFailed)
+		got := r.failure()
+		if !strings.Contains(got.Reason, "connection reset") || !strings.Contains(got.Reason, "not tried again") {
+			t.Errorf("failure %+v, want the fault and why it is not tried again", got)
+		}
+		if status := r.recordStatus(); status != usenet.NZBStatusFailed {
+			t.Errorf("record is %q, want failed and not left parsing", status)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		r.assertAttempts(0)
+	})
 }

@@ -1556,13 +1556,15 @@ func (u *Usenet) markAsFailed(nzb *storage.NZB, err error) error {
 		return fmt.Errorf("failed to mark NZB as failed in storage: %w", addNZBErr)
 	}
 
-	u.dropSource(nzb.Path)
+	if sourceErr := u.dropSource(nzb.Path); sourceErr != nil {
+		u.logger.Warn().Err(sourceErr).Str("nzb_id", nzb.ID).Msg("Failed to delete a failed NZB's source file")
+	}
 	return nil
 }
 
 // Fail marks an NZB still parsing as failed and drops its source file and marker; any other NZB has nothing to release.
 func (u *Usenet) Fail(id string, cause error) error {
-	nzb, found, err := u.parsing(id)
+	nzb, found, err := u.inStatus(id, NZBStatusParsing)
 	if !found {
 		return err
 	}
@@ -1570,18 +1572,28 @@ func (u *Usenet) Fail(id string, cause error) error {
 }
 
 func (u *Usenet) Discard(id string) error {
-	nzb, found, err := u.parsing(id)
+	return u.release(id, NZBStatusParsing)
+}
+
+func (u *Usenet) DiscardUnfinished(id string) error {
+	return u.release(id, NZBStatusParsing, NZBStatusFailed)
+}
+
+func (u *Usenet) release(id string, statuses ...string) error {
+	nzb, found, err := u.inStatus(id, statuses...)
 	if !found {
 		return err
+	}
+	if sourceErr := u.dropSource(nzb.Path); sourceErr != nil {
+		return fmt.Errorf("discard NZB %s: %w", id, sourceErr)
 	}
 	if deleteErr := u.nzbStorage.DeleteNZB(id); deleteErr != nil {
 		return fmt.Errorf("discard NZB %s: %w", id, deleteErr)
 	}
-	u.dropSource(nzb.Path)
 	return nil
 }
 
-func (u *Usenet) parsing(id string) (*storage.NZB, bool, error) {
+func (u *Usenet) inStatus(id string, statuses ...string) (*storage.NZB, bool, error) {
 	nzb, err := u.nzbStorage.GetNZBHeader(id)
 	if errors.Is(err, customerror.ErrUsenetManifestMissing) {
 		return nil, false, nil
@@ -1589,18 +1601,18 @@ func (u *Usenet) parsing(id string) (*storage.NZB, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("read NZB %s: %w", id, err)
 	}
-	return nzb, nzb.Status == NZBStatusParsing, nil
+	return nzb, slices.Contains(statuses, nzb.Status), nil
 }
 
-func (u *Usenet) dropSource(path string) {
+func (u *Usenet) dropSource(path string) error {
 	if path == "" {
-		return
+		return nil
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		u.logger.Warn().Err(err).Str("path", path).Msg("Failed to delete NZB file from disk")
-		return
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove NZB source: %w", err)
 	}
 	u.removeProcessingMarker(path)
+	return nil
 }
 
 func (u *Usenet) Delete(nzoID string) error {

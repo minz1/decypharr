@@ -223,10 +223,15 @@ func (s *NZBStorage) GetNZBHeader(id string) (*storage.NZB, error) {
 		return nil, err
 	}
 
+	decode := s.codec.decodeNZB
 	if isCodecV2(data) {
-		return s.codec.decodeNZBV2Header(data)
+		decode = s.codec.decodeNZBV2Header
 	}
-	return s.codec.decodeNZB(data)
+	nzb, err := decode(data)
+	if err != nil {
+		return nil, invalidManifest(id, err)
+	}
+	return nzb, nil
 }
 
 // GetNZBFile returns one file of an NZB with its segment map. It decodes only
