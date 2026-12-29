@@ -76,18 +76,20 @@ func requireJSONEOF(decoder *json.Decoder) error {
 	return errors.New("response body contains more than one JSON value")
 }
 
-// DoJSON executes req and decodes a nonempty successful response into out.
-// It drains and closes the body before it returns. Callers inspect the status
-// for provider errors. Use Do when the caller must read an error response body.
+// DoJSON executes req and decodes a successful response into out. An empty body
+// is an error unless the status is 204 No Content. It drains and closes the body
+// before it returns. Callers inspect the status for provider errors. Use Do when
+// the caller must read an error response body.
 func (c *Client) DoJSON(req *http.Request, out any) (*http.Response, error) {
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if out != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && resp.ContentLength != 0 {
-		if decodeJSONErr := DecodeJSON(resp, out); decodeJSONErr != nil && !errors.Is(decodeJSONErr, io.EOF) {
-			return resp, decodeJSONErr
+	success := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
+	if out != nil && success && resp.StatusCode != http.StatusNoContent {
+		if decodeErr := DecodeJSON(resp, out); decodeErr != nil {
+			return resp, fmt.Errorf("decode response: %w", decodeErr)
 		}
 	}
 	return resp, nil

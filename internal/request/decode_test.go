@@ -274,8 +274,10 @@ func TestDoJSONResponsePolicy(t *testing.T) {
 		{name: "success", body: `{"id":17}`, status: 200, wantID: 17},
 		{name: "HTTP failure", body: "not JSON", status: 404},
 		{name: "malformed success", body: `{"id":`, status: 200, wantErr: true},
-		{name: "empty success", status: 200},
-		{name: "empty chunked success", status: 200, chunked: true},
+		{name: "empty success", status: 200, wantErr: true},
+		{name: "empty chunked success", status: 200, chunked: true, wantErr: true},
+		{name: "no content", status: 204},
+		{name: "truncated array", body: `[{"id":1},`, status: 200, wantErr: true},
 		{name: "no result requested", body: "not JSON", status: 200, noResult: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,5 +309,30 @@ func TestDoJSONResponsePolicy(t *testing.T) {
 				t.Fatalf("response=%v result=%v", resp, result)
 			}
 		})
+	}
+}
+
+func TestDecodeRefusesTruncatedBodies(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`[`, `[{"id":1}`, `[{"id":1},`, `[{"id":1},{"id":`, `[] [`} {
+		reply := func() *http.Response { return &http.Response{Body: io.NopCloser(strings.NewReader(body))} }
+		var out []record
+		streamed := request.DecodeJSONArray(reply(), func(record) error { return nil })
+		for _, err := range []error{request.DecodeJSON(reply(), &out), streamed} {
+			if err == nil {
+				t.Errorf("body %q: want an error", body)
+			}
+		}
+	}
+}
+
+func TestDecodeJSONArrayReportsAnEmptyBody(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{"", " \n"} {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(body))}
+		err := request.DecodeJSONArray(resp, func(record) error { return nil })
+		if !errors.Is(err, io.EOF) {
+			t.Errorf("body %q: err = %v, want io.EOF", body, err)
+		}
 	}
 }

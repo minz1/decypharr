@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -294,7 +295,7 @@ func TestLookupImportOutcomes(t *testing.T) {
 	}{
 		{name: "empty array", body: `[]`, wantOutcome: outcomeNoFiles, wantIs: errNoImportFiles},
 		{name: "null", body: `null`, wantOutcome: outcomeNone, wantText: "no candidate list"},
-		{name: "empty body", body: ``, wantOutcome: outcomeNone, wantText: "no candidate list"},
+		{name: "empty body", body: ``, wantOutcome: outcomeNone, wantIs: io.EOF},
 		{name: "malformed json", body: `[{`, wantOutcome: outcomeNone, wantText: "manual import lookup:"},
 		{
 			name: "not an upgrade", body: rejectedBody([]string{notUpgradeReason}),

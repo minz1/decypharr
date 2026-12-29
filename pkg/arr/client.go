@@ -110,7 +110,7 @@ func (s *Service) do(
 	reply := &response{StatusCode: resp.StatusCode, Status: resp.Status}
 
 	if decode != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
-		if decodeErr := decode(resp); decodeErr != nil && !errors.Is(decodeErr, io.EOF) {
+		if decodeErr := decode(resp); decodeErr != nil {
 			return reply, fmt.Errorf("decode response: %w", decodeErr)
 		}
 	}
