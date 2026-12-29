@@ -70,8 +70,13 @@ func soleOutputName(release, ext string) string {
 	return release + ext
 }
 
+const nzbExtension = ".nzb"
+
 func releaseName(filename string, metadata map[string]string) string {
-	name := strings.TrimSuffix(filename, filepath.Ext(filename))
+	name := filename
+	if strings.EqualFold(filepath.Ext(name), nzbExtension) {
+		name = name[:len(name)-len(nzbExtension)]
+	}
 	name = cmp.Or(name, metadata["Name"], metadata["name"], metadata["title"])
 	return utils.PathElement(utils.RemoveInvalidChars(name), "release")
 }

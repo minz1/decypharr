@@ -154,6 +154,23 @@ func TestAReleaseNameThatAlreadyHasTheExtension(t *testing.T) {
 	s.expect(s.run("Film.MKV.nzb"), map[string][]byte{"Film.MKV": data})
 }
 
+func TestDottedReleaseNameWithoutNZBSuffixStaysIntact(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]string{
+		"Show.S01E02":            "Show.S01E02.mkv",
+		"Author.Synthetic.Novel": "Author.Synthetic.Novel.mkv",
+		"Show.S01E02.NZB":        "Show.S01E02.mkv",
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			s := newSite(t)
+			data := video(testPart)
+			s.post("x.mkv", data)
+			s.expect(s.run(input), map[string][]byte{want: data})
+		})
+	}
+}
+
 func TestTheLongestVolumeSizesTheOthers(t *testing.T) {
 	t.Parallel()
 	files := []member{
