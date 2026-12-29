@@ -60,7 +60,8 @@ type RetryRequested struct {
 }
 
 type DeleteRequested struct {
-	At time.Time
+	At        time.Time
+	KeepFiles bool
 }
 
 type DeadlineExpired struct {

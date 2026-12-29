@@ -61,7 +61,7 @@ func step(st State, ev Event, at time.Time) (State, []Intent, string) {
 	case RetryRequested:
 		return retryRequested(st, at)
 	case DeleteRequested:
-		return deleteRequested(st, at)
+		return deleteRequested(st, e.KeepFiles, at)
 	case DeadlineExpired:
 		return deadlineExpired(st, e, at)
 	}
@@ -294,15 +294,18 @@ func retryRequested(st State, at time.Time) (State, []Intent, string) {
 	return st.enter(PhaseQueued, at), nil, ""
 }
 
-func deleteRequested(st State, at time.Time) (State, []Intent, string) {
+func deleteRequested(st State, keepFiles bool, at time.Time) (State, []Intent, string) {
 	if st.Phase == PhaseDeleting {
 		return st, nil, ""
 	}
 	const reason = "the grab was deleted"
-	intents := []Intent{{
-		Kind: IntentDirCleanup, GrabID: st.ID, DownloadID: st.LookupKey, ReleaseName: st.ReleaseName,
-		DownloadDir: st.Admission.DownloadDir, Reason: reason,
-	}}
+	var intents []Intent
+	if !keepFiles {
+		intents = append(intents, Intent{
+			Kind: IntentDirCleanup, GrabID: st.ID, DownloadID: st.LookupKey, ReleaseName: st.ReleaseName,
+			DownloadDir: st.Admission.DownloadDir, Reason: reason,
+		})
+	}
 	if st.Active.Named() {
 		intents = append(intents, deletePlacement(st, st.Active, reason))
 	}

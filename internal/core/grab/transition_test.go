@@ -826,6 +826,24 @@ func TestDeleteCleansUpWhatTheGrabHolds(t *testing.T) {
 	}
 }
 
+func TestDeleteKeepingFilesOwesNoCleanup(t *testing.T) {
+	t.Parallel()
+	for _, phase := range grab.Phases() {
+		st := inPhase(t, phase)
+		var want []string
+		if st.Active.Named() && phase != grab.PhaseDeleting {
+			want = []string{"provider_delete:g:1"}
+		}
+		next, intents, err := grab.Transition(st, grab.DeleteRequested{At: clockAt(9), KeepFiles: true})
+		if err != nil || next.Phase != grab.PhaseDeleting || next.Active.Named() {
+			t.Errorf("%v: %+v, %v", phase, next, err)
+		}
+		if got := keys(intents); !slices.Equal(got, want) {
+			t.Errorf("%v: owes %q, want %q", phase, got, want)
+		}
+	}
+}
+
 func keys(intents []grab.Intent) []string {
 	var out []string
 	for _, intent := range intents {
