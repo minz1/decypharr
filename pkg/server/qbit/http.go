@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,8 +40,20 @@ func (q *QBit) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func overHTTPS(r *http.Request) bool {
-	forwarded, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
-	return r.TLS != nil || strings.EqualFold(strings.TrimSpace(forwarded), "https")
+	if r.TLS != nil {
+		return true
+	}
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	address := peer.Addr().Unmap()
+	values := r.Header.Values("X-Forwarded-Proto")
+	if len(values) == 0 || !address.IsLoopback() && !address.IsPrivate() {
+		return false
+	}
+	hops := strings.Split(values[len(values)-1], ",")
+	return strings.EqualFold(strings.TrimSpace(hops[len(hops)-1]), "https")
 }
 
 func (q *QBit) handleVersion(w http.ResponseWriter, _ *http.Request) {

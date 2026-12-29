@@ -239,10 +239,11 @@ func extractFromSID(secretKey, sid string) (string, string, error) {
 
 	// Split into parts: username:password:hash
 	username, rest, ok := strings.Cut(string(decoded), "|")
-	password, providedHash, ok2 := strings.Cut(rest, "|")
-	if !ok || !ok2 || strings.Contains(providedHash, "|") {
+	separator := strings.LastIndex(rest, "|")
+	if !ok || separator < 0 {
 		return "", "", fmt.Errorf("invalid SID structure")
 	}
+	password, providedHash := rest[:separator], rest[separator+1:]
 
 	// Verify hash
 	combined := fmt.Sprintf("%s|%s", username, password)

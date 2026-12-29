@@ -28,19 +28,31 @@ func TestSIDCookieFlagsFollowTheTransport(t *testing.T) {
 	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
 	q := &QBit{manager: mgr, config: store}
 	for name, tc := range map[string]struct {
-		forwarded string
+		peer      string
+		forwarded []string
 		tls       bool
 		secure    bool
 	}{
-		"plain HTTP":             {},
-		"TLS":                    {tls: true, secure: true},
-		"HTTPS proxy":            {forwarded: "https", secure: true},
-		"HTTPS proxy, any case":  {forwarded: "HTTPS", secure: true},
-		"HTTPS client, two hops": {forwarded: "https, http", secure: true},
-		"HTTP proxy":             {forwarded: "http"},
+		"plain HTTP":               {},
+		"TLS":                      {tls: true, secure: true},
+		"loopback proxy":           {peer: "127.0.0.1:1", forwarded: []string{"https"}, secure: true},
+		"IPv6 loopback proxy":      {peer: "[::1]:1", forwarded: []string{"https"}, secure: true},
+		"private proxy, any case":  {peer: "10.0.0.2:1", forwarded: []string{"HTTPS"}, secure: true},
+		"mapped private proxy":     {peer: "[::ffff:192.168.1.2]:1", forwarded: []string{"https"}, secure: true},
+		"ULA proxy":                {peer: "[fd00::2]:1", forwarded: []string{"https"}, secure: true},
+		"public peer":              {forwarded: []string{"https"}},
+		"HTTP proxy":               {peer: "10.0.0.2:1", forwarded: []string{"http"}},
+		"nearest hop wins":         {peer: "10.0.0.2:1", forwarded: []string{"https, http"}},
+		"nearest hop is HTTPS":     {peer: "10.0.0.2:1", forwarded: []string{"http, https"}, secure: true},
+		"nearest header line wins": {peer: "10.0.0.2:1", forwarded: []string{"https", "http"}},
 	} {
 		r := loginRequest("/auth/login")
-		r.Header.Set("X-Forwarded-Proto", tc.forwarded)
+		if tc.peer != "" {
+			r.RemoteAddr = tc.peer
+		}
+		for _, value := range tc.forwarded {
+			r.Header.Add("X-Forwarded-Proto", value)
+		}
 		if tc.tls {
 			r.TLS = &tls.ConnectionState{}
 		}
@@ -103,6 +115,16 @@ func TestSIDCookieJarKeepsTheSessionOverHTTP(t *testing.T) {
 	}
 	if got := preferences(); got != http.StatusOK {
 		t.Fatalf("with the jar's SID: status = %d, want 200", got)
+	}
+}
+
+func TestSIDCarriesAPasswordWithSeparators(t *testing.T) {
+	t.Parallel()
+	for _, password := range []string{"a|b", "|lead", "trail|", "||", ""} {
+		user, got, err := extractFromSID("key", createSID("key", "admin", password))
+		if err != nil || user != "admin" || got != password {
+			t.Errorf("password %q came back as %q, %q, %v", password, user, got, err)
+		}
 	}
 }
 
