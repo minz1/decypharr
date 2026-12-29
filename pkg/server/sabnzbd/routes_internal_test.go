@@ -305,7 +305,7 @@ func TestAddNZBURLSendsConfiguredUserAgent(t *testing.T) {
 		c.DownloadFolder = t.TempDir()
 	})
 	sab := New(mgr, store, zerolog.Nop())
-	if _, err := sab.addNZBURL(t.Context(), indexer.URL+"/get.nzb", arr.Arr{Name: "sonarr"}, ""); err == nil {
+	if _, err := sab.addNZBURL(t.Context(), indexer.URL+"/get.nzb", arr.Arr{Name: "sonarr"}, "", ""); err == nil {
 		t.Fatal("a 404 NZB was accepted")
 	}
 	if agent := <-gotAgent; agent != "decypharr-test/1.0" {

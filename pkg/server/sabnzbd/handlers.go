@@ -297,6 +297,7 @@ func (s *SABnzbd) handleAddURL(w http.ResponseWriter, r *http.Request) {
 	urls := r.FormValue("name")
 
 	action := addAction(s.settings.Get(), _arr.Name, r.FormValue("action"))
+	password := r.FormValue("password")
 
 	if urls == "" {
 		s.writeError(w, "URL is required", http.StatusBadRequest)
@@ -314,7 +315,7 @@ func (s *SABnzbd) handleAddURL(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		nzoID, err := s.addNZBURL(ctx, url, _arr, action)
+		nzoID, err := s.addNZBURL(ctx, url, _arr, action, password)
 		if err != nil {
 			s.logger.Error().Err(err).Str("url", url).Msg("Failed to add NZB from URL")
 			errors = append(errors, fmt.Sprintf("Failed to add %s: %v", url, err))
@@ -369,6 +370,7 @@ func (s *SABnzbd) handleAddFile(w http.ResponseWriter, r *http.Request) {
 	}
 
 	action := addAction(s.settings.Get(), _arr.Name, r.FormValue("action"))
+	password := r.FormValue("password")
 
 	// A parsed multipart form always has a File map; uploads come in "name".
 	files := r.MultipartForm.File["name"]
@@ -379,7 +381,7 @@ func (s *SABnzbd) handleAddFile(w http.ResponseWriter, r *http.Request) {
 	var nzoIDs []string
 	var errors []string
 	for _, fileHeader := range files {
-		nzbID, err := s.addUploadedNZB(ctx, fileHeader, _arr, action)
+		nzbID, err := s.addUploadedNZB(ctx, fileHeader, _arr, action, password)
 		if err != nil {
 			errors = append(errors, err.Error())
 			continue
@@ -420,6 +422,7 @@ func (s *SABnzbd) addUploadedNZB(
 	fileHeader *multipart.FileHeader,
 	instance arr.Arr,
 	action config.DownloadAction,
+	password string,
 ) (string, error) {
 	file, err := fileHeader.Open()
 	if err != nil {
@@ -430,7 +433,7 @@ func (s *SABnzbd) addUploadedNZB(
 	if err != nil {
 		return "", fmt.Errorf("failed to read %s: %w", fileHeader.Filename, err)
 	}
-	nzbID, err := s.addNZBFile(ctx, content, fileHeader.Filename, instance, action)
+	nzbID, err := s.addNZBFile(ctx, content, fileHeader.Filename, instance, action, password)
 	if err != nil {
 		s.logger.Error().Err(err).Str("filename", fileHeader.Filename).Msg("Failed to add NZB file")
 		return "", fmt.Errorf("failed to add %s: %w", fileHeader.Filename, err)
@@ -555,6 +558,7 @@ func (s *SABnzbd) addNZBURL(
 	url string,
 	arr arr.Arr,
 	action config.DownloadAction,
+	password string,
 ) (string, error) {
 	if url == "" {
 		return "", fmt.Errorf("URL is required")
@@ -575,7 +579,7 @@ func (s *SABnzbd) addNZBURL(
 		s.logger.Warn().Str("url", url).Msg("Downloaded content is empty")
 		return "", fmt.Errorf("downloaded content is empty")
 	}
-	return s.addNZBFile(ctx, content, filename, arr, action)
+	return s.addNZBFile(ctx, content, filename, arr, action, password)
 }
 
 func (s *SABnzbd) addNZBFile(
@@ -584,6 +588,7 @@ func (s *SABnzbd) addNZBFile(
 	filename string,
 	arr arr.Arr,
 	action config.DownloadAction,
+	password string,
 ) (string, error) {
 	if len(content) == 0 {
 		return "", fmt.Errorf("NZB content is empty")
@@ -601,6 +606,7 @@ func (s *SABnzbd) addNZBFile(
 		manager.ImportTypeSABnzbd,
 		false,
 	)
+	importReq.NZBPassword = password
 	id, err := s.manager.AddNewNZB(ctx, importReq)
 	if err != nil {
 		return "", err

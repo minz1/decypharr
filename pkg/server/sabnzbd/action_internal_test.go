@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -14,6 +16,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/pkg/manager"
 	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/usenet/manifest"
 )
 
 func TestAddActionUsesTheCategoryOverrideUnlessTheRequestNamesOne(t *testing.T) {
@@ -136,4 +139,85 @@ func actionCases() []actionCase {
 		{"sonarr", "", config.DownloadActionSymlink},
 		{"bindery", "none", config.DownloadActionNone},
 	}
+}
+
+func assertStagedPassword(t *testing.T, mgr *manager.Manager, w *httptest.ResponseRecorder, wantPassword string) {
+	t.Helper()
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	var added AddNZBResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &added); err != nil || len(added.NzoIDs) != 1 {
+		t.Fatalf("response %q: %v", w.Body.String(), err)
+	}
+	entry, err := mgr.Queue().GetTorrent(added.NzoIDs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(entry.Magnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := manifest.Decode(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{wantPassword}; !slices.Equal(decoded.Passwords, want) {
+		t.Fatalf("staged passwords = %q, want %q", decoded.Passwords, want)
+	}
+}
+
+func TestAddFileForwardsPassword(t *testing.T) {
+	t.Parallel()
+	const minimalNZB = `<?xml version="1.0" encoding="UTF-8"?><nzb><file poster="p" date="1" ` +
+		`subject="&quot;movie.mkv&quot;"><groups><group>alt.binaries.test</group></groups>` +
+		`<segments><segment bytes="10" number="1">seg1@example</segment></segments></file></nzb>`
+	const wantPassword = " s3cr&t "
+
+	routes, mgr := newActionRouter(t)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for k, v := range map[string]string{
+		"mode": ModeAddFile, "cat": "sonarr", "ma_password": "test-token", "password": wantPassword,
+	} {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := mw.CreateFormFile("name", "release.nzb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write([]byte(minimalNZB)); err != nil {
+		t.Fatal(err)
+	}
+	if err = mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, req)
+	assertStagedPassword(t, mgr, w, wantPassword)
+}
+
+func TestAddURLForwardsPassword(t *testing.T) {
+	t.Parallel()
+	const minimalNZB = `<?xml version="1.0" encoding="UTF-8"?><nzb><file poster="p" date="1" ` +
+		`subject="&quot;movie.mkv&quot;"><groups><group>alt.binaries.test</group></groups>` +
+		`<segments><segment bytes="10" number="1">seg1@example</segment></segments></file></nzb>`
+	const wantPassword = " s3cr&t "
+
+	indexer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(minimalNZB))
+	}))
+	t.Cleanup(indexer.Close)
+	routes, mgr := newActionRouter(t)
+	values := url.Values{
+		"mode": {ModeAddURL}, "cat": {"sonarr"}, "ma_password": {"test-token"},
+		"name": {indexer.URL + "/release.nzb"}, "password": {wantPassword},
+	}
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, sabRequest(http.MethodPost, values))
+	assertStagedPassword(t, mgr, w, wantPassword)
 }

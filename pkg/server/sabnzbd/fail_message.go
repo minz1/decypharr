@@ -12,6 +12,12 @@ func sabFailMessage(cause, reason string) string {
 		return "Download failed - Not on your server(s) - " + reason
 	case grab.CauseSegmentsMissing:
 		return "Aborted, cannot be completed - " + reason
+	case grab.CauseArchiveEncrypted:
+		return "Unpacking failed, archive requires a password - " + reason
+	case grab.CauseArchiveUnsupported:
+		return "Unusable RAR file - " + reason
+	case grab.CauseArchiveBroken:
+		return "Corrupt RAR file - " + reason
 	}
 	return reason
 }

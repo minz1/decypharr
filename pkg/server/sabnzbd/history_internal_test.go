@@ -165,6 +165,9 @@ func TestSabFailMessage(t *testing.T) {
 	for _, c := range []struct{ cause, want string }{
 		{grab.CauseArticlesMissing, "Download failed - Not on your server(s) - r"},
 		{grab.CauseSegmentsMissing, "Aborted, cannot be completed - r"},
+		{grab.CauseArchiveEncrypted, "Unpacking failed, archive requires a password - r"},
+		{grab.CauseArchiveUnsupported, "Unusable RAR file - r"},
+		{grab.CauseArchiveBroken, "Corrupt RAR file - r"},
 		{"", "r"},
 		{"magnet_error", "r"},
 	} {
@@ -197,7 +200,13 @@ func TestSabFailMessagePrefixesMatchBindery(t *testing.T) {
 		return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(lowered, p) })
 	}
 	raw := "failed to process nzb: file segment numbers are not contiguous"
-	for _, cause := range []string{grab.CauseArticlesMissing, grab.CauseSegmentsMissing} {
+	for _, cause := range []string{
+		grab.CauseArticlesMissing,
+		grab.CauseSegmentsMissing,
+		grab.CauseArchiveEncrypted,
+		grab.CauseArchiveUnsupported,
+		grab.CauseArchiveBroken,
+	} {
 		got := sabFailMessage(cause, raw)
 		if !matches(got) {
 			t.Errorf("%q: message %q has no Bindery content-failure prefix", cause, got)
