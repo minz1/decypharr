@@ -88,6 +88,7 @@ func TestValidate(t *testing.T) {
 		"arr host, only port": {func(p *profile.Profile) { p.Arr.Host = "http://:8989" }, "arr.host"},
 		"no arr key":          {func(p *profile.Profile) { p.Arr.APIKeyEnv = "" }, "arr.api_key_env"},
 		"padded arr key":      {func(p *profile.Profile) { p.Arr.APIKeyEnv = " SONARR_KEY " }, "arr.api_key_env"},
+		"padded inline key":   {func(p *profile.Profile) { p.Arr.APIKey = " key " }, "arr.api_key"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -223,7 +224,7 @@ func TestDecodeRegistryRefusesWhatItCannotTrust(t *testing.T) {
 		"an object":     {valid, "decode the profiles"},
 		"unknown field": {`[{"name": "a", "retries": 3}]`, `"retries"`},
 		"unknown arr field": {
-			`[{"name": "a", "arr": {"api_key": "secret"}}]`, `"api_key"`,
+			`[{"name": "a", "arr": {"api_token": "secret"}}]`, `"api_token"`,
 		},
 		"trailing data": {"[" + valid + "] []", "more data"},
 		"invalid":       {`[{"name": "a", "category": "../a", "download_action": "download"}]`, "category"},
@@ -242,5 +243,27 @@ func TestDecodeRegistryRefusesWhatItCannotTrust(t *testing.T) {
 				t.Errorf("a refused decode left %q", got)
 			}
 		})
+	}
+}
+
+func TestTheArrKeyComesFromTheProfileOrTheEnvironment(t *testing.T) {
+	t.Parallel()
+	lookup := func(name string) string { return map[string]string{"SONARR_KEY": " from-env\n"}[name] }
+	for name, tc := range map[string]struct {
+		arr  profile.ArrConfig
+		want string
+	}{
+		"inline":        {profile.ArrConfig{APIKey: "inline"}, "inline"},
+		"named":         {profile.ArrConfig{APIKeyEnv: "SONARR_KEY"}, "from-env"},
+		"inline wins":   {profile.ArrConfig{APIKeyEnv: "SONARR_KEY", APIKey: "inline"}, "inline"},
+		"unset":         {profile.ArrConfig{APIKeyEnv: "OTHER"}, ""},
+		"nothing named": {profile.ArrConfig{}, ""},
+	} {
+		if got := tc.arr.Key(lookup); got != tc.want {
+			t.Errorf("%s: Key = %q, want %q", name, got, tc.want)
+		}
+	}
+	if got := (profile.ArrConfig{APIKeyEnv: "SONARR_KEY"}).Key(nil); got != "" {
+		t.Errorf("Key without an environment = %q", got)
 	}
 }

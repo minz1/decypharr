@@ -24,6 +24,19 @@ func TestFileURLRoundTrip(t *testing.T) {
 	}
 }
 
+func TestAStreamURLCarriesEveryKindOfItemID(t *testing.T) {
+	t.Parallel()
+	for _, itemID := range []string{
+		"aabbccddeeff00112233445566778899aabbccdd", "01JF8Z9K3QXW5T7V2B4N6M8PRS",
+		"MZXW6YTBOI2DGNBVGY3TQOJQGE", "0b1f0f52-6a3c-4f0e-9a55-3c1d2e4f5a6b",
+	} {
+		u := strm.FileURL("http://host:8282", "secret", itemID, "0123456789abcdef", "a.mkv")
+		if id, file, ok := strm.ParseURL(u); !ok || id != itemID || file != "0123456789abcdef" {
+			t.Errorf("ParseURL(%q) = %q, %q, %v", u, id, file, ok)
+		}
+	}
+}
+
 func TestParseURLRejectsForeign(t *testing.T) {
 	t.Parallel()
 	bad := []string{
@@ -32,6 +45,8 @@ func TestParseURLRejectsForeign(t *testing.T) {
 		"plex://movie/xyz",
 		"http://host:8282/webdav/stream/__all__/Some.Release/file.mkv", // legacy shape
 		"http://host/stream/short/xyz/name.mkv",
+		"http://host/stream/01JF8Z9K3QXW5T7V2B4N6M8PRS/not-a-file-id-at-all/x.mkv",
+		"http://host/stream/__all__/Some.Release.2023.mkv/0123456789abcdef.mkv",
 		"file:///stream/aabbccddeeff00112233445566778899aabbccdd/0123456789abcdef/x.mkv",
 	}
 	for _, raw := range bad {

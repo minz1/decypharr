@@ -50,7 +50,8 @@ func (t ArrType) Valid() bool {
 type ArrConfig struct {
 	Type                ArrType `json:"type"`
 	Host                string  `json:"host"`
-	APIKeyEnv           string  `json:"api_key_env"`
+	APIKeyEnv           string  `json:"api_key_env,omitempty"`
+	APIKey              string  `json:"api_key,omitempty"`
 	AutoFailBadReleases bool    `json:"auto_fail_bad_releases"`
 	ImportWebhook       bool    `json:"import_webhook"`
 }
@@ -64,10 +65,20 @@ func (a ArrConfig) Validate() error {
 	if err != nil || host.Hostname() == "" || (host.Scheme != "http" && host.Scheme != "https") {
 		problems = append(problems, errors.New("arr.host must be an absolute http or https URL"))
 	}
-	if a.APIKeyEnv == "" || a.APIKeyEnv != strings.TrimSpace(a.APIKeyEnv) {
-		problems = append(problems, errors.New("arr.api_key_env is required and has no surrounding spaces"))
+	if a.APIKeyEnv == "" && a.APIKey == "" {
+		problems = append(problems, errors.New("arr.api_key_env or arr.api_key is required"))
+	}
+	if a.APIKeyEnv != strings.TrimSpace(a.APIKeyEnv) || a.APIKey != strings.TrimSpace(a.APIKey) {
+		problems = append(problems, errors.New("arr.api_key_env and arr.api_key have no surrounding spaces"))
 	}
 	return errors.Join(problems...)
+}
+
+func (a ArrConfig) Key(lookupEnv func(string) string) string {
+	if a.APIKey != "" || a.APIKeyEnv == "" || lookupEnv == nil {
+		return a.APIKey
+	}
+	return strings.TrimSpace(lookupEnv(a.APIKeyEnv))
 }
 
 type Profile struct {

@@ -88,7 +88,7 @@ func (g Gate) arrCategories(host, key string) []string {
 		if p.Arr == nil {
 			continue
 		}
-		matched := sameSecret(strings.TrimSpace(g.lookupEnv(p.Arr.APIKeyEnv)), key)
+		matched := sameSecret(p.Arr.Key(g.lookupEnv), key)
 		if matched && (host == "" || host == p.Arr.Host) {
 			owned = append(owned, p.Category)
 		}
