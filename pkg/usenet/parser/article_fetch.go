@@ -69,6 +69,7 @@ func fetchFileHeaderPrefix(
 		result.proof = result.proof.unless(ruleAmbiguous)
 	}
 	lastErr := errors.New("file has no fetchable segment")
+	var transient error
 	corruptProbes := 0
 	for _, index := range headerProbeOrder(len(file.Segments)) {
 		segment := file.Segments[index]
@@ -84,6 +85,9 @@ func fetchFileHeaderPrefix(
 			return servedHeader(metadata, file.Filename)
 		}
 		lastErr = answerError(answer, err)
+		if transient == nil && nntp.IsTransientError(lastErr) {
+			transient = lastErr
+		}
 		result.notFound = false
 		switch answer.Kind() {
 		case nntp.AnswerMissing:
@@ -95,13 +99,21 @@ func fetchFileHeaderPrefix(
 			result.proof = result.proof.unless("a header article is corrupt")
 			corruptProbes++
 		case nntp.AnswerNone, nntp.AnswerFailed, nntp.AnswerFound:
-			return walkResult{proof: withheld("the header fetch failed", file.Filename)}, lastErr
+			return walkResult{proof: withheld("the header fetch failed", file.Filename)},
+				besideTransient(lastErr, transient)
 		}
 		if corruptProbes >= maxCorruptHeaderProbes {
 			break
 		}
 	}
-	return result, lastErr
+	return result, besideTransient(lastErr, transient)
+}
+
+func besideTransient(err, transient error) error {
+	if transient == nil || nntp.IsTransientError(err) {
+		return err
+	}
+	return fmt.Errorf("%w (another article could not be checked: %w)", err, transient)
 }
 
 func servedHeader(metadata *nntp.YencMetadata, name string) (walkResult, error) {

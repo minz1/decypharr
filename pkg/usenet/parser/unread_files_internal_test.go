@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
+	"github.com/sirrobot01/decypharr/pkg/usenet/manifest"
 )
 
 func TestAnOutageWhileIdentifyingFilesIsNamed(t *testing.T) {
@@ -49,5 +51,57 @@ func TestAVerdictIsNotExplainedByUnreadFiles(t *testing.T) {
 	}
 	if got := p.explain(withheld("r", "u"), failure); !nntp.IsTransientError(got) || !errors.Is(got, failure) {
 		t.Fatalf("explained an unproven failure as %v, want both errors", got)
+	}
+}
+
+type unprovenSource struct{ scriptSource }
+
+func (s unprovenSource) Header(ctx context.Context, id string, limit int) (*nntp.YencMetadata, nntp.Answer, error) {
+	metadata, answer, err := s.scriptSource.Header(ctx, id, limit)
+	return metadata, answer, nntp.UnprovenAsTransient(answer, err)
+}
+
+func TestAnUncheckedArticleIsNotHiddenByALaterAnswer(t *testing.T) {
+	t.Parallel()
+	unchecked := bare430()
+	rejected := &nntp.Error{Type: nntp.ErrorTypePermissionDenied, Code: 502, Message: "denied"}
+	broken := &nntp.Error{Type: nntp.ErrorTypeYencDecode, Message: "bad crc"}
+	for name, tc := range map[string]struct {
+		first, later error
+		verdict      Verdict
+		transient    bool
+	}{
+		"unproven then proven":   {unchecked, proven430(), VerdictNone, true},
+		"unproven then corrupt":  {unchecked, broken, VerdictNone, true},
+		"unproven then rejected": {unchecked, rejected, VerdictNone, true},
+		"proven then unproven":   {proven430(), unchecked, VerdictNone, true},
+		"all proven":             {proven430(), proven430(), VerdictArticlesMissing, false},
+		"corrupt then proven":    {broken, proven430(), VerdictNone, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := unprovenSource{scriptSource{tb: t, header: func(id string) (*nntp.YencMetadata, error) {
+				if id == "a@x" {
+					return nil, tc.first
+				}
+				return nil, tc.later
+			}}}
+			file := manifest.File{Filename: "a.mkv", Segments: segs("a@x", "b@x")}
+
+			walk, err := fetchFileHeaderPrefix(t.Context(), source, file, metadataOnly)
+
+			if walk.proof.verdict != tc.verdict || nntp.IsTransientError(err) != tc.transient {
+				t.Fatalf("walk = %v with %v, want %v, transient %v", walk.proof.verdict, err, tc.verdict, tc.transient)
+			}
+			if !errors.Is(err, tc.later) {
+				t.Fatalf("error %v lost the last answer %v", err, tc.later)
+			}
+			nzb := []byte(nzbOf(fileXML(1, 1, "0a1b2c3d", "1:a@x", "2:b@x")))
+			parsed, parseErr := NewParserWithSource(source, 1, zerolog.Nop()).Parse(t.Context(), "release.nzb", nzb)
+			if parsed.Outcome.Verdict != tc.verdict || nntp.IsTransientError(parseErr) != tc.transient {
+				t.Fatalf("parse = %v with %v, want %v, transient %v",
+					parsed.Outcome.Verdict, parseErr, tc.verdict, tc.transient)
+			}
+		})
 	}
 }
