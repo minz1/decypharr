@@ -1,7 +1,9 @@
 package grab
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
@@ -71,6 +73,38 @@ func NewPlacementRef(provider, accountID, providerTorrentID string, attemptID At
 	}, nil
 }
 
+type placementWire struct {
+	Provider          string    `json:"provider,omitempty"`
+	AccountID         string    `json:"account_id,omitempty"`
+	ProviderTorrentID string    `json:"provider_torrent_id,omitempty"`
+	AttemptID         AttemptID `json:"attempt_id,omitempty"`
+}
+
+func (r PlacementRef) MarshalJSON() ([]byte, error) {
+	return json.Marshal(placementWire{
+		Provider: r.provider, AccountID: r.accountID, ProviderTorrentID: r.providerTorrentID, AttemptID: r.attemptID,
+	})
+}
+
+func (r *PlacementRef) UnmarshalJSON(data []byte) error {
+	var wire placementWire
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&wire); err != nil {
+		return fmt.Errorf("decode a placement: %w", err)
+	}
+	if wire == (placementWire{}) {
+		*r = PlacementRef{}
+		return nil
+	}
+	ref, err := NewPlacementRef(wire.Provider, wire.AccountID, wire.ProviderTorrentID, wire.AttemptID)
+	if err != nil {
+		return err
+	}
+	*r = ref
+	return nil
+}
+
 func (r PlacementRef) Provider() string { return r.provider }
 
 func (r PlacementRef) AccountID() string { return r.accountID }
@@ -98,7 +132,7 @@ type State struct {
 }
 
 type Event interface {
-	event() string
+	event()
 }
 
 type ProviderObserved struct {
@@ -107,7 +141,17 @@ type ProviderObserved struct {
 	At          time.Time
 }
 
-func (ProviderObserved) event() string { return "provider_observed" }
+func (ProviderObserved) event() {}
+
+func eventName(ev Event) string {
+	switch ev.(type) {
+	case nil:
+		return "none"
+	case ProviderObserved:
+		return "provider_observed"
+	}
+	return fmt.Sprintf("%T", ev)
+}
 
 type IntentKind string
 
@@ -119,11 +163,11 @@ const (
 )
 
 type Intent struct {
-	Kind      IntentKind
-	GrabID    string
-	Placement PlacementRef
-	Verdict   outcome.ReleaseVerdict
-	Reason    string
+	Kind      IntentKind             `json:"kind"`
+	GrabID    string                 `json:"grab_id"`
+	Placement PlacementRef           `json:"placement"`
+	Verdict   outcome.ReleaseVerdict `json:"verdict"`
+	Reason    string                 `json:"reason"`
 }
 
 type RefusedEventError struct {
@@ -136,9 +180,5 @@ func (e *RefusedEventError) Error() string {
 }
 
 func Transition(st State, ev Event) (State, []Intent, error) {
-	name := "none"
-	if ev != nil {
-		name = ev.event()
-	}
-	return st, nil, &RefusedEventError{Phase: st.Phase, Event: name}
+	return st, nil, &RefusedEventError{Phase: st.Phase, Event: eventName(ev)}
 }
