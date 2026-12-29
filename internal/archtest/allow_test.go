@@ -132,6 +132,7 @@ func dependencies() map[string]int {
 		"golang.org/x/sys",
 		"google.golang.org/protobuf",
 		"gopkg.in/natefinch/lumberjack.v2",
+		"modernc.org/sqlite",
 		"@tailwindcss/vite",
 		"bootstrap-icons",
 		"daisyui",
