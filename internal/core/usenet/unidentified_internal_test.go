@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sirrobot01/decypharr/internal/core/usenet/verdict"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 )
 
@@ -21,7 +22,7 @@ func (f *flaky) Fetch(ctx context.Context, messageID string) (Article, nntp.Answ
 	return f.fakeSource.Fetch(ctx, messageID)
 }
 
-func TestAnUnidentifiedFileThatAnswersLaterIsRetried(t *testing.T) {
+func TestAnUnidentifiedFileThatDidNotAnswerIsRetryable(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("Zk3j9QmP2xLa7", video(testPart))
@@ -32,16 +33,8 @@ func TestAnUnidentifiedFileThatAnswersLaterIsRetried(t *testing.T) {
 	}
 	request := Request{ID: "x", Filename: "r.nzb", Content: s.document(), Rules: rules()}
 	got := ran{PipelineResult: pipeline.Run(t.Context(), request), writer: writer}
-	refused(t, got, "answered only on retry")
+	refused(t, got, verdict.ReasonIncomplete)
 	if !got.Retryable {
 		t.Fatal("want a retry")
 	}
-}
-
-func TestSampleArchivesCountOnlyWhenNothingElseDoes(t *testing.T) {
-	t.Parallel()
-	s := newSite(t)
-	sample := s.post("movie-sample.part01.rar", blob("Rar!\x1a\x07\x01\x00", testPart))
-	s.source.drop(sample.ids...)
-	articlesMissing(t, s.run("Release.nzb"))
 }

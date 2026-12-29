@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"sync"
 
 	"github.com/sirrobot01/decypharr/pkg/usenet/archive"
 )
@@ -14,6 +15,9 @@ type articleReader struct {
 	evidence *evidence
 	layout   *layout
 	label    string
+
+	mu  sync.Mutex
+	cut int64
 }
 
 func (a *articleReader) ReadAt(p []byte, off int64) (int, error) {
@@ -47,10 +51,17 @@ func (a *articleReader) ReadAt(p []byte, off int64) (int, error) {
 	return read, nil
 }
 
+func (a *articleReader) unreadable(offset int64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.cut = min(a.cut, offset)
+}
+
 func (a *articleReader) body(index int) ([]byte, error) {
 	segment := a.layout.segments[index]
 	article, answer, err := a.session.fetch(a.ctx, segment.MessageID)
 	if !a.evidence.answered(answer, err, a.label) {
+		a.unreadable(a.layout.ends[index] - segment.Bytes)
 		return nil, fmt.Errorf("article %s is unavailable: %w", segment.MessageID, err)
 	}
 	if int64(len(article.Data)) != segment.Bytes || !placedAt(article, segment.StartOffset) {

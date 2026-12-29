@@ -60,13 +60,11 @@ func numberingFault(file manifest.File) string {
 		return "a posted file has no segments"
 	case file.Repeated || file.Rewritten:
 		return "the NZB numbers its segments ambiguously"
-	}
-	first := file.Segments[0].Number
-	if first != 0 && first != 1 {
+	case file.Segments[0].Number != 1:
 		return "the NZB segment numbers do not start at the beginning"
 	}
 	for i, segment := range file.Segments {
-		if segment.Number != first+i {
+		if segment.Number != i+1 {
 			return "the NZB segment numbers are not contiguous"
 		}
 		if segment.MessageID == "" {

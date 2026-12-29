@@ -38,12 +38,11 @@ func TestBrokenNumberingIsNeverMissing(t *testing.T) {
 	}
 }
 
-func TestNumberingFromZeroIsAccepted(t *testing.T) {
+func TestNumberingFromZeroIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
-	data := video(3 * testPart)
-	s.post("Movie.mkv", data).numbers = []int{0, 1, 2}
-	s.expect(s.run("Release.nzb"), map[string][]byte{"Release.mkv": data})
+	s.post("Movie.mkv", video(3*testPart)).numbers = []int{0, 1, 2}
+	refused(t, s.run("Release.nzb"), "do not start at the beginning")
 }
 
 func TestFilteredFilesAreNeverProbed(t *testing.T) {
@@ -111,15 +110,9 @@ func TestASoleNameThatIsRefusedPublishesNothing(t *testing.T) {
 
 func TestASurvivingFileWithNoArticlesIsMissing(t *testing.T) {
 	t.Parallel()
-	for name, file := range map[string]string{"named": "Movie.mkv", "obfuscated": "Zk3j9QmP2xLa7"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := newSite(t)
-			s.source.drop(s.post(file, video(3*testPart)).ids...)
-			got := s.run("Release.nzb")
-			articlesMissing(t, got)
-		})
-	}
+	s := newSite(t)
+	s.source.drop(s.post("Movie.mkv", video(3*testPart)).ids...)
+	articlesMissing(t, s.run("Release.nzb"))
 }
 
 func TestAnUnidentifiedDeadFileDoesNotCondemnARelease(t *testing.T) {

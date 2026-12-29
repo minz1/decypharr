@@ -3,9 +3,11 @@ package usenet
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
@@ -264,19 +266,25 @@ func TestSplitZIPNeedsBothEnds(t *testing.T) {
 
 func TestMissingArchiveArticlesAreReported(t *testing.T) {
 	t.Parallel()
-	for name, row := range map[string]struct{ dir, volume string }{
-		"first volume":        {"rar5-multi", "movie.part01.rar"},
-		"last volume":         {"rar5-multi", "movie.part17.rar"},
-		"a 7z end header":     {"7z-multi", "movie.7z.009"},
-		"a ZIP last volume":   {"zip-split", "movie.zip"},
-		"an inner first part": {"7z-single", "movie.7z"},
+	for name, row := range map[string]struct {
+		dir, volume string
+		check       func(tb testing.TB, got ran)
+	}{
+		"first volume": {"rar5-multi", "movie.part01.rar", articlesMissing},
+		"last volume":  {"rar5-multi", "movie.part17.rar", articlesMissing},
+		"a locked last volume": {"rar5-aes", "movie.part09.rar", func(tb testing.TB, got ran) {
+			refused(tb, got, lockedRelease)
+		}},
+		"a 7z end header":     {"7z-multi", "movie.7z.009", unscreened},
+		"a ZIP last volume":   {"zip-split", "movie.zip", unscreened},
+		"an inner first part": {"7z-single", "movie.7z", articlesMissing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := newSite(t)
 			files := s.postSet(load(t, row.dir))
 			s.source.drop(files[row.volume].ids...)
-			articlesMissing(t, s.run("Release.nzb"))
+			row.check(t, s.run("Release.nzb"))
 		})
 	}
 }
@@ -288,24 +296,6 @@ func TestAMissingLastArticleIsFoundBySTAT(t *testing.T) {
 	file := s.post("Movie.mkv", data)
 	s.source.drop(file.ids[3])
 	articlesMissing(t, s.run("Release.nzb"))
-}
-
-func TestTheLastArticleOfAnArchiveIsChecked(t *testing.T) {
-	t.Parallel()
-	for name, edit := range map[string]func(s *site, e *served){
-		"gone on STAT": func(_ *site, e *served) { e.statGone = true },
-		"gone when the directory is read": func(s *site, e *served) {
-			e.statHere, e.answer, e.err = true, s.source.missing, errArticle
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			s := newSite(t)
-			ids := s.postSet(load(t, "zip-stored"))["movie.zip"].ids
-			s.source.change(ids[len(ids)-1:], func(e *served) { edit(s, e) })
-			articlesMissing(t, s.run("Release.nzb"))
-		})
-	}
 }
 
 func TestAnUnpostedLastVolumeIsNotPublished(t *testing.T) {
@@ -322,6 +312,45 @@ func TestAnUnpostedLastVolumeIsNotPublished(t *testing.T) {
 			refused(t, got, reason)
 			if got.Retryable {
 				t.Fatal("a cut archive is not retryable")
+			}
+		})
+	}
+}
+
+func TestAZIPCommentHoldingAnEndSignatureIsAccepted(t *testing.T) {
+	t.Parallel()
+	for name, comment := range map[string]string{
+		"at its end":    "notes PK\x05\x06",
+		"with a record": "PK\x05\x06" + strings.Repeat("\x00", 18) + "tail",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			files := load(t, "zip-split")
+			for i := range files {
+				if files[i].name == "movie.zip" {
+					data := slices.Clone(files[i].data)
+					binary.LittleEndian.PutUint16(data[len(data)-2:], uint16(len(comment)))
+					files[i].data = append(bytes.Clone(data), comment...)
+				}
+			}
+			s := newSite(t)
+			s.postSet(files)
+			extracted(t, s, s.run("Release.nzb"), releaseVideo, movieSize)
+		})
+	}
+}
+
+func TestASingleWrongPasswordPublishesNothing(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"rar4-aes", "rar5-aes", "7z-aes"} {
+		t.Run(dir, func(t *testing.T) {
+			t.Parallel()
+			s := newSite(t)
+			s.postSet(load(t, dir))
+			got := s.run("Release.nzb", func(r *Request, _ *Config) { r.Password = "wrong" })
+			refused(t, got, lockedRelease)
+			if got.Retryable {
+				t.Fatal("a wrong password is not retryable")
 			}
 		})
 	}

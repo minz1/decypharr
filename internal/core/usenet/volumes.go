@@ -1,14 +1,28 @@
 package usenet
 
 import (
+	"cmp"
 	"context"
 
 	"github.com/sirrobot01/decypharr/pkg/usenet/archive"
 )
 
 type volumeSet struct {
-	layout  *layout
-	volumes []archive.Volume
+	layout    *layout
+	volumes   []archive.Volume
+	truncated bool
+}
+
+func (s volumeSet) before(cut int64) []archive.Volume {
+	var out []archive.Volume
+	for _, volume := range s.volumes {
+		if cut <= 0 {
+			break
+		}
+		out = append(out, archive.Volume{Name: volume.Name, Size: min(volume.Size, cut)})
+		cut -= volume.Size
+	}
+	return out
 }
 
 func referenceVolume(files []member) int {
@@ -21,14 +35,17 @@ func referenceVolume(files []member) int {
 	return best
 }
 
+func needsHead(files []member, reference, i int) bool {
+	return i == reference || i == len(files)-1 || files[i].head != nil ||
+		len(files[i].segments) != len(files[reference].segments)
+}
+
 func (r *run) volumeHeads(ctx context.Context, ev *evidence, c *candidate) ([]*Article, int) {
 	reference := referenceVolume(c.files)
 	heads := make([]*Article, len(c.files))
 	each(len(c.files), func(int) { ev.panicked(c.label()) }, func(i int) {
 		file := c.files[i]
-		needed := i == reference || i == len(c.files)-1 || file.head != nil ||
-			len(file.segments) != len(c.files[reference].segments)
-		if !needed {
+		if !needsHead(c.files, reference, i) {
 			return
 		}
 		if article, ok := r.article(ctx, ev, file.segments[0].MessageID, file.name); ok {
@@ -40,14 +57,18 @@ func (r *run) volumeHeads(ctx context.Context, ev *evidence, c *candidate) ([]*A
 
 func (r *run) volumes(ctx context.Context, ev *evidence, c *candidate) (volumeSet, bool) {
 	heads, reference := r.volumeHeads(ctx, ev, c)
-	if _, _, failed := ev.failure(); failed || heads[reference] == nil {
+	if heads[0] == nil {
 		return volumeSet{}, false
 	}
 	set := volumeSet{layout: &layout{}}
 	for i, file := range c.files {
 		head := heads[i]
+		if head == nil && needsHead(c.files, reference, i) {
+			set.truncated = true
+			break
+		}
 		if head == nil {
-			head = heads[reference]
+			head = cmp.Or(heads[reference], heads[0])
 		}
 		segments, ok := fileSegments(file.postedFile, partSizeOf(head.Meta))
 		if ok && heads[i] != nil {
@@ -60,7 +81,5 @@ func (r *run) volumes(ctx context.Context, ev *evidence, c *candidate) (volumeSe
 		}
 		set.volumes = append(set.volumes, archive.Volume{Name: file.name, Size: set.layout.size() - start})
 	}
-	r.statLast(ctx, ev, c.files[len(c.files)-1].postedFile)
-	_, _, failed := ev.failure()
-	return set, !failed
+	return set, true
 }

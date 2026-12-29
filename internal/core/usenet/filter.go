@@ -10,61 +10,29 @@ import (
 	"github.com/sirrobot01/decypharr/internal/utils"
 )
 
-type screening struct {
-	kept       []*candidate
-	samples    []*candidate
-	unreadable []*candidate
-	dead       []*candidate
-	identified bool
-}
-
-func (s *screening) add(c *candidate, rules Rules) {
+func admits(c *candidate, rules Rules) bool {
 	switch c.kind {
-	case KindPAR2, KindNFO:
 	case KindRAR, KindSevenZip, KindZIP:
-		s.identified = true
-		if rules.skipsSample(c.base) ||
-			slices.ContainsFunc(c.files, func(m member) bool { return rules.skipsSample(m.name) }) {
-			s.samples = append(s.samples, c)
-			return
-		}
-		s.kept = append(s.kept, c)
+		return !rules.skipsSample(c.base) &&
+			!slices.ContainsFunc(c.files, func(m member) bool { return rules.skipsSample(m.name) })
 	case KindPlain:
-		s.identified = true
 		c.name = plainName(c, rules)
-		if rules.refusal(c.name, c.size()) == "" {
-			s.kept = append(s.kept, c)
-		}
+		return rules.refusal(c.name, c.size()) == ""
 	case KindUnknown:
-		s.addUnidentified(c, rules)
+		file := c.files[0]
+		return file.head == nil && !rules.skipsSample(file.name) && file.answer.Kind() != nntp.AnswerMissing
+	case KindPAR2, KindNFO:
 	}
-}
-
-func (s *screening) addUnidentified(c *candidate, rules Rules) {
-	file := c.files[0]
-	switch {
-	case file.head != nil || rules.skipsSample(file.name):
-	case file.answer.Kind() == nntp.AnswerMissing:
-		s.dead = append(s.dead, c)
-	default:
-		s.unreadable = append(s.unreadable, c)
-	}
+	return false
 }
 
 func screen(candidates []*candidate, rules Rules, release string) []*candidate {
-	var s screening
+	var kept []*candidate
 	for _, c := range candidates {
-		s.add(c, rules)
+		if admits(c, rules) {
+			kept = append(kept, c)
+		}
 	}
-	kept := s.kept
-	if len(kept) == 0 {
-		kept = s.samples
-	}
-	if !s.identified {
-		kept = s.dead
-	}
-	kept = append(kept, s.unreadable...)
-	slices.SortStableFunc(kept, func(a, b *candidate) int { return cmp.Compare(a.order(), b.order()) })
 	if len(kept) != 1 {
 		return kept
 	}

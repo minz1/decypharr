@@ -16,6 +16,7 @@ const (
 	ReasonIncomplete    = "the release could not be checked"
 	ReasonRejected      = "the release content was rejected"
 	ReasonMissing       = "articles are missing from every provider"
+	ReasonMalformed     = "articles are missing but the NZB is malformed"
 )
 
 type ProbeOutcome struct {
@@ -24,6 +25,7 @@ type ProbeOutcome struct {
 	Gate               gate.Result
 	BudgetExpired      bool
 	PostFilterSurvived bool
+	Malformed          bool
 }
 
 func Reduce(outcomes []ProbeOutcome) (outcome.ReleaseVerdict, string) {
@@ -44,16 +46,18 @@ func Reduce(outcomes []ProbeOutcome) (outcome.ReleaseVerdict, string) {
 	if o, found := first(survivors, gate.StatusIncomplete); found {
 		return outcome.ReleaseVerdict{}, describe(ReasonIncomplete, o)
 	}
-	for _, o := range survivors {
-		if proven(o) {
-			return outcome.ArticlesMissing(o.Answer), describe(ReasonMissing, o)
+	if o, found := first(survivors, gate.StatusRejected); found {
+		return outcome.ReleaseVerdict{}, describe(ReasonRejected, o)
+	}
+	if at := slices.IndexFunc(survivors, proven); at >= 0 {
+		o := survivors[at]
+		if slices.ContainsFunc(survivors, func(o ProbeOutcome) bool { return o.Malformed }) {
+			return outcome.ReleaseVerdict{}, describe(ReasonMalformed, o)
 		}
+		return outcome.ArticlesMissing(o.Answer), describe(ReasonMissing, o)
 	}
 	if o, found := first(survivors, gate.StatusArticlesMissing); found {
 		return outcome.ReleaseVerdict{}, describe(ReasonIncomplete, o)
-	}
-	if o, found := first(survivors, gate.StatusRejected); found {
-		return outcome.ReleaseVerdict{}, describe(ReasonRejected, o)
 	}
 	return outcome.ReleaseVerdict{}, ""
 }

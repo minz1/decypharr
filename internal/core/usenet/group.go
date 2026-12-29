@@ -2,6 +2,7 @@ package usenet
 
 import (
 	"cmp"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -61,12 +62,16 @@ func identify(file *postedFile) (groupKey, volume) {
 	return key, volume{}
 }
 
+func splitSet(name string) string {
+	return strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
+}
+
 func adoptSplitKinds(files []*postedFile) {
 	heads := map[string]FileKind{}
 	for _, file := range files {
 		vol, volumed := parseVolume(file.name)
 		if volumed && vol.style == styleNumbered && !vol.continuation() && file.kind.archive() {
-			heads[strings.ToLower(vol.stem)] = file.kind
+			heads[splitSet(file.name)] = file.kind
 		}
 	}
 	for _, file := range files {
@@ -74,7 +79,7 @@ func adoptSplitKinds(files []*postedFile) {
 		if !volumed || vol.style != styleNumbered || !vol.continuation() {
 			continue
 		}
-		if kind, found := heads[strings.ToLower(vol.stem)]; found {
+		if kind, found := heads[splitSet(file.name)]; found {
 			file.kind = kind
 		}
 	}

@@ -63,6 +63,14 @@ func TestReduce(t *testing.T) {
 		},
 		"dead beside a rejected container": {
 			[]ProbeOutcome{dead, {Candidate: "locked", Gate: gate.Rejected("password"), PostFilterSurvived: true}},
+			outcome.VerdictNone, ReasonRejected,
+		},
+		"dead in a malformed release": {
+			[]ProbeOutcome{with(dead, func(o *ProbeOutcome) { o.Malformed = true })},
+			outcome.VerdictNone, ReasonMalformed,
+		},
+		"dead beside a filtered file of a malformed release": {
+			[]ProbeOutcome{dead, {Candidate: "nfo", Gate: gate.Pass(), Malformed: true}},
 			outcome.VerdictArticlesMissing, ReasonMissing,
 		},
 		"rejected": {

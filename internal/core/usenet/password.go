@@ -77,7 +77,7 @@ func probeKey(reader io.ReaderAt, entry archive.Entry) (keyTrust, error) {
 		return keySettled, nil
 	}
 	ext := extension(entry.Path)
-	if slices.ContainsFunc(signatures(), func(s signature) bool { return listed(s.family, ext) }) {
+	if slices.ContainsFunc(signatures(), func(s signature) bool { return s.ext != "" && s.ext == ext }) {
 		return keyWrong, nil
 	}
 	return keyUnproven, nil

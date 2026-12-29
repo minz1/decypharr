@@ -133,3 +133,17 @@ func TestMagicComesBeforeTheExtension(t *testing.T) {
 		})
 	}
 }
+
+func TestSameBaseArchivesOfTwoFormatsStayApart(t *testing.T) {
+	t.Parallel()
+	for _, names := range [][]string{
+		{"Book.zip.001", "Book.zip.002", "Book.7z.001", "Book.7z.002"},
+		{"Book.7z.001", "Book.7z.002", "Book.zip.001", "Book.zip.002"},
+	} {
+		got := slices.Sorted(maps.Keys(grouped(names...)))
+		want := []string{"7z Book.7z.001+Book.7z.002", "zip Book.zip.001+Book.zip.002"}
+		if !slices.Equal(got, want) {
+			t.Errorf("groups = %q, want %q", got, want)
+		}
+	}
+}

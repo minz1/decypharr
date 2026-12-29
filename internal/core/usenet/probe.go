@@ -55,7 +55,7 @@ func (r *run) probe(ctx context.Context, c *candidate) finding {
 	case KindRAR, KindSevenZip, KindZIP:
 		return r.probeArchive(ctx, c)
 	case KindUnknown:
-		return r.probeUnidentified(ctx, c)
+		return c.unread()
 	case KindPAR2, KindNFO:
 	}
 	return c.rejected("a service file reached the content gates")
@@ -74,13 +74,11 @@ func (r *run) statLast(ctx context.Context, ev *evidence, file *postedFile) {
 	ev.answered(answer, err, file.name)
 }
 
-func (r *run) probeUnidentified(ctx context.Context, c *candidate) finding {
-	ev := &evidence{}
-	if _, ok := r.article(ctx, ev, c.files[0].segments[0].MessageID, c.label()); ok {
-		return c.blocked(gate.Incomplete("an unidentified file answered only on retry"), nntp.Failed())
+func (c *candidate) unread() finding {
+	if c.files[0].answer.Kind() == nntp.AnswerCorrupt {
+		return c.rejected("corrupt article in " + c.label())
 	}
-	result, answer, _ := ev.failure()
-	return c.blocked(result, answer)
+	return c.blocked(gate.Incomplete("no definite answer for "+c.label()), nntp.Failed())
 }
 
 func (r *run) plainPart(ctx context.Context, ev *evidence, file *postedFile) []meta.Segment {

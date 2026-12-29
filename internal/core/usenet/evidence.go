@@ -57,12 +57,12 @@ func (e *evidence) failure() (gate.Result, nntp.Answer, bool) {
 		return gate.Rejected("the parser panicked on " + e.panickedIn), nntp.Answer{}, true
 	case e.unchecked != "":
 		return gate.Incomplete("no definite answer for " + e.unchecked), nntp.Failed(), true
-	case e.missing != "":
-		return gate.ArticlesMissing(e.wireMiss, e.missing), e.wireMiss, true
 	case e.corrupt != "":
 		return gate.Rejected("corrupt article in " + e.corrupt), nntp.Answer{}, true
 	case e.misplacedIn != "":
 		return gate.Rejected("the articles do not fit the NZB layout of " + e.misplacedIn), nntp.Answer{}, true
+	case e.missing != "":
+		return gate.ArticlesMissing(e.wireMiss, e.missing), e.wireMiss, true
 	}
 	return gate.Result{}, nntp.Answer{}, false
 }

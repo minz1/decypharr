@@ -24,6 +24,7 @@ const (
 	lockedRelease     = "password-protected without a usable password"
 	compressedRelease = "the archive stores the release compressed"
 	unreadableArchive = "unreadable archive"
+	unscreenedRelease = "articles are missing and the archive content could not be checked"
 )
 
 type archiveLevel struct {
@@ -56,6 +57,7 @@ type listing struct {
 	rules     Rules
 	passwords []string
 	contents  contents
+	partial   bool
 }
 
 func (r *run) probeArchive(ctx context.Context, c *candidate) finding {
@@ -65,11 +67,21 @@ func (r *run) probeArchive(ctx context.Context, c *candidate) finding {
 		result, answer, _ := ev.failure()
 		return c.blocked(result, answer)
 	}
-	base := &articleReader{ctx: ctx, session: r.session, evidence: ev, layout: set.layout, label: c.label()}
+	base := &articleReader{
+		ctx: ctx, session: r.session, evidence: ev, layout: set.layout, label: c.label(), cut: set.layout.size(),
+	}
 	list := &listing{base: base, rules: r.rules, passwords: r.passwords}
-	err := list.open(c, set)
+	var err error
+	if !set.truncated {
+		err = list.open(c, set)
+	}
 	if result, answer, failed := ev.failure(); failed {
-		return c.blocked(result, answer)
+		if result.Status() != gate.StatusArticlesMissing {
+			return c.blocked(result, answer)
+		}
+		if set.truncated || err != nil {
+			return r.screenPrefix(c, set, base, err)
+		}
 	}
 	switch {
 	case archive.FaultOf(err) == archive.FaultPassword:
@@ -77,7 +89,43 @@ func (r *run) probeArchive(ctx context.Context, c *candidate) finding {
 	case err != nil:
 		return c.rejected(unreadableArchive + ": " + err.Error())
 	}
-	return r.outputs(c, list.contents)
+	found := r.outputs(c, list.contents)
+	if found.excluded || found.gate.Status() != gate.StatusPass {
+		return found
+	}
+	r.statLast(ctx, ev, c.files[len(c.files)-1].postedFile)
+	if result, answer, failed := ev.failure(); failed {
+		return c.blocked(result, answer)
+	}
+	return found
+}
+
+func (r *run) screenPrefix(c *candidate, set volumeSet, base *articleReader, err error) finding {
+	if c.kind == KindRAR {
+		volumes := set.before(base.cut)
+		list := &listing{base: base, rules: r.rules, passwords: r.passwords, partial: true}
+		var size int64
+		for _, volume := range volumes {
+			size += volume.Size
+		}
+		err = list.list(archiveLevel{kind: c.kind, spans: []archive.Range{{Length: size}}, volumes: volumes})
+		result, answer, _ := base.evidence.failure()
+		if result.Status() != gate.StatusArticlesMissing {
+			return c.blocked(result, answer)
+		}
+		if err == nil {
+			switch found := r.outputs(c, list.contents); {
+			case found.gate.Status() == gate.StatusRejected:
+				return found
+			case !found.excluded:
+				return c.blocked(result, answer)
+			}
+		}
+	}
+	if archive.FaultOf(err) == archive.FaultPassword {
+		return c.rejected(lockedRelease)
+	}
+	return c.rejected(unscreenedRelease)
 }
 
 func (l *listing) open(c *candidate, set volumeSet) error {
@@ -126,9 +174,7 @@ func (l *listing) openWith(level archiveLevel, reader io.ReaderAt, password stri
 		}
 		return out
 	}
-	if len(l.passwords) > 1 {
-		out.trust, out.err = trustOf(reader, out.entries, l.rules)
-	}
+	out.trust, out.err = trustOf(reader, out.entries, l.rules)
 	return out
 }
 
@@ -152,6 +198,9 @@ func (l *listing) unlock(level archiveLevel, reader io.ReaderAt) opened {
 func (l *listing) list(level archiveLevel) error {
 	reader := spanReader{base: l.base, spans: level.spans}
 	found := l.unlock(level, reader)
+	if found.trust == keyWrong {
+		return archive.Fail(archive.FaultPassword, "the password does not open the archive")
+	}
 	if found.err != nil {
 		return found.err
 	}
@@ -209,6 +258,12 @@ func (l *listing) take(level archiveLevel, entry archive.Entry, password string,
 	spans, ok := compose(level.spans, entry.Ranges)
 	if !ok || total(spans) == 0 {
 		return inner, errors.New("an entry cannot be mapped to articles")
+	}
+	if l.partial {
+		if vol, volumed := parseVolume(name); !volumed || !vol.kind.archive() || entry.Encrypted {
+			l.contents.files = append(l.contents.files, meta.File{Name: name, Size: entry.Size})
+		}
+		return inner, nil
 	}
 	if vol, volumed := parseVolume(name); volumed && vol.kind.archive() && !entry.Encrypted {
 		return nest(inner, vol, nestedPart{volume: vol, name: name, spans: spans}), nil

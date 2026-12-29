@@ -106,3 +106,19 @@ func TestPasswordCandidates(t *testing.T) {
 		t.Fatalf("candidates = %q", got)
 	}
 }
+
+func TestPasswordTrustDoesNotExpectAHeaderFromRelatedTypes(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"a.mov", "a.m2ts", "a.m4v"} {
+		data, key := sealed(t, bytes.Repeat([]byte("frames "), 100))
+		entry := archive.Entry{
+			Path: path, Size: 700, Stored: true, Encrypted: true, AES: key,
+			Ranges: []archive.Range{{Length: int64(len(data))}},
+		}
+		wanted := Rules{Allowed: []string{"mov", "m2ts", "m4v"}}
+		got, err := trustOf(bytes.NewReader(data), []archive.Entry{entry}, wanted)
+		if err != nil || got != keyUnproven {
+			t.Errorf("%s: trust = %v, %v, want unproven", path, got, err)
+		}
+	}
+}

@@ -2,10 +2,13 @@ package usenet
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/gate"
 	"github.com/sirrobot01/decypharr/internal/core/usenet/verdict"
 )
 
@@ -97,4 +100,35 @@ func TestCancellingTheCallerClearsTheVerdict(t *testing.T) {
 		defer time.AfterFunc(time.Second, cancel).Stop()
 		expired(t, s.runIn(ctx, "Show.nzb"))
 	})
+}
+
+type expiring struct {
+	context.Context
+
+	checks atomic.Int32
+	alive  int32
+}
+
+func (e *expiring) Err() error {
+	if e.checks.Add(1) > e.alive {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+func TestABudgetThatExpiresDuringReductionClearsTheVerdict(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	lost := []finding{{
+		candidate: "Movie.mkv",
+		gate:      gate.ArticlesMissing(s.source.missing, "Movie.mkv"),
+		answer:    s.source.missing,
+	}}
+	for alive, want := range map[int32]bool{0: false, 1: false, 2: true} {
+		result, done := conclude(&expiring{Context: t.Context(), alive: alive}, release{findings: lost})
+		missing := result.ReleaseVerdict == outcome.ArticlesMissing(s.source.missing)
+		if !done || missing != want || result.Retryable == want {
+			t.Errorf("alive for %d checks: result = %+v, %v", alive, result, done)
+		}
+	}
 }

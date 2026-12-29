@@ -90,10 +90,11 @@ func (p *Pipeline) Run(ctx context.Context, request Request) PipelineResult {
 }
 
 type release struct {
-	name     string
-	title    string
-	posted   time.Time
-	findings []finding
+	name      string
+	title     string
+	posted    time.Time
+	findings  []finding
+	malformed bool
 }
 
 func (p *Pipeline) run(ctx context.Context, request Request) PipelineResult {
@@ -110,11 +111,8 @@ func (p *Pipeline) run(ctx context.Context, request Request) PipelineResult {
 		return failure(reasonUnreadable + ": " + err.Error())
 	}
 	parsed := p.parse(ctx, request, document)
-	expired := ctx.Err() != nil
-	found, reason := verdict.Reduce(outcomes(parsed.findings, expired))
-	if reason != "" {
-		retryable := expired || found == (outcome.ReleaseVerdict{}) && incomplete(parsed.findings)
-		return PipelineResult{ReleaseVerdict: found, FailureReason: reason, Retryable: retryable}
+	if result, done := conclude(ctx, parsed); done {
+		return result
 	}
 	return p.store(request, parsed)
 }
@@ -131,7 +129,9 @@ func (p *Pipeline) parse(ctx context.Context, request Request, document *manifes
 		rules:     request.Rules,
 		passwords: passwords,
 	}
-	candidates := screen(group(stage.sniff(ctx, document.Files)), request.Rules, out.name)
+	posted := stage.sniff(ctx, document.Files)
+	out.malformed = slices.ContainsFunc(posted, func(f *postedFile) bool { return f.fault != "" })
+	candidates := screen(group(posted), request.Rules, out.name)
 	out.findings = make([]finding, len(candidates))
 	panicked := func(i int) { out.findings[i] = candidates[i].rejected(reasonPanic) }
 	each(len(candidates), panicked, func(i int) {
@@ -140,15 +140,28 @@ func (p *Pipeline) parse(ctx context.Context, request Request, document *manifes
 	return out
 }
 
-func outcomes(findings []finding, expired bool) []verdict.ProbeOutcome {
-	out := make([]verdict.ProbeOutcome, 0, len(findings)+1)
-	for _, found := range findings {
+func conclude(ctx context.Context, parsed release) (PipelineResult, bool) {
+	found, reason := verdict.Reduce(outcomes(parsed, ctx.Err() != nil))
+	if ctx.Err() != nil {
+		return PipelineResult{FailureReason: verdict.ReasonBudgetExpired, Retryable: true}, true
+	}
+	if reason == "" {
+		return PipelineResult{}, false
+	}
+	retryable := found == (outcome.ReleaseVerdict{}) && incomplete(parsed.findings)
+	return PipelineResult{ReleaseVerdict: found, FailureReason: reason, Retryable: retryable}, true
+}
+
+func outcomes(parsed release, expired bool) []verdict.ProbeOutcome {
+	out := make([]verdict.ProbeOutcome, 0, len(parsed.findings)+1)
+	for _, found := range parsed.findings {
 		out = append(out, verdict.ProbeOutcome{
 			Candidate:          found.candidate,
 			Answer:             found.answer,
 			Gate:               found.gate,
 			BudgetExpired:      expired,
 			PostFilterSurvived: !found.excluded,
+			Malformed:          parsed.malformed,
 		})
 	}
 	if expired && len(out) == 0 {

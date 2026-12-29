@@ -189,7 +189,11 @@ func (s *site) document() []byte {
 		fmt.Fprintf(&out, `<file poster="p" date="1700000000" subject="%s">`, html.EscapeString(subject))
 		out.WriteString(`<groups><group>alt.binaries.test</group></groups><segments>`)
 		for part, id := range file.ids {
-			fmt.Fprintf(&out, `<segment bytes="%d" number="%d">%s</segment>`, file.sizes[part], file.numbers[part], id)
+			number := ""
+			if file.numbers[part] != 0 {
+				number = fmt.Sprintf(` number="%d"`, file.numbers[part])
+			}
+			fmt.Fprintf(&out, `<segment bytes="%d"%s>%s</segment>`, file.sizes[part], number, id)
 		}
 		out.WriteString(`</segments></file>`)
 	}
