@@ -705,7 +705,7 @@ func (d *Downloader) processUsenetDownload(ctx context.Context, entry *storage.E
 			}
 
 			if downloadErr := writeAndClose(destFile, func(w io.Writer) error {
-				return d.manager.usenet.Download(ctx, entry.InfoHash, file.Name, w, progressCallback)
+				return d.manager.usenet.Download(ctx, nzbID(entry), file.Name, w, progressCallback)
 			}); downloadErr != nil {
 				_ = os.Remove(destPath)
 				return fmt.Errorf("failed to download %s: %w", file.Name, downloadErr)

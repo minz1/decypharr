@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sirrobot01/decypharr/pkg/manager/grab"
+	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/manifest"
 	"github.com/sirrobot01/decypharr/pkg/usenet/parser"
 )
@@ -44,6 +45,13 @@ func (m *Manager) parseFailCause(outcome parser.Outcome, content []byte) string 
 		return ""
 	}
 	return cause
+}
+
+func nzbID(entry *storage.Entry) string {
+	if placement := entry.GetActiveProvider(); placement != nil && placement.ID != "" {
+		return placement.ID
+	}
+	return entry.InfoHash
 }
 
 func postableMessageID(id string) bool {
