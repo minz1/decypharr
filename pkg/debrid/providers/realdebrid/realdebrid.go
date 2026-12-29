@@ -189,6 +189,10 @@ func (r *RealDebrid) doAdd(req *http.Request, result any) (int, error) {
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusUnavailableForLegalReasons {
+		return resp.StatusCode, customerror.ErrTorrentBlocked
+	}
+
 	if common.IsSuccess(resp.StatusCode) {
 		if resp.StatusCode != http.StatusNoContent {
 			if decodeErr := request.DecodeJSON(resp, result); decodeErr != nil {
@@ -200,8 +204,7 @@ func (r *RealDebrid) doAdd(req *http.Request, result any) (int, error) {
 
 	var refusal ErrorResponse
 	decodeErr := request.DecodeJSON(resp, &refusal)
-	if resp.StatusCode == http.StatusUnavailableForLegalReasons ||
-		(decodeErr == nil && refusal.ErrorCode == errInfringingFile) {
+	if decodeErr == nil && refusal.ErrorCode == errInfringingFile {
 		return resp.StatusCode, customerror.ErrTorrentBlocked
 	}
 	return resp.StatusCode, nil
