@@ -54,10 +54,17 @@ func publishStaged(ctx context.Context, staged, path string, items []Item) error
 	if err := vacant(path); err != nil {
 		return err
 	}
-	if err := os.Link(staged, path); err != nil {
-		return fmt.Errorf("publish the database: %w", err)
+	dir, err := openForSync(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("open the target directory for sync: %w", err)
 	}
-	return syncPath(filepath.Dir(path))
+	if err = os.Link(staged, path); err != nil {
+		return errors.Join(fmt.Errorf("publish the database: %w", err), dir.close())
+	}
+	if err = dir.finish(); err != nil {
+		return errors.Join(err, removePublished(path))
+	}
+	return nil
 }
 
 func stage(ctx context.Context, staged string, items []Item) error {
@@ -77,15 +84,48 @@ func stage(ctx context.Context, staged string, items []Item) error {
 	return syncPath(staged)
 }
 
-func syncPath(path string) error {
+type syncHandle struct {
+	file *os.File
+}
+
+func openForSync(path string) (syncHandle, error) {
 	if runtime.GOOS == "windows" {
+		return syncHandle{}, nil
+	}
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return syncHandle{}, err
+	}
+	return syncHandle{file: file}, nil
+}
+
+func (h syncHandle) close() error {
+	if h.file == nil {
 		return nil
 	}
-	handle, err := os.Open(filepath.Clean(path))
+	return h.file.Close()
+}
+
+func (h syncHandle) finish() error {
+	if h.file == nil {
+		return nil
+	}
+	return errors.Join(h.file.Sync(), h.file.Close())
+}
+
+func removePublished(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("clean up unpublished target %s: %w", path, err)
+	}
+	return nil
+}
+
+func syncPath(path string) error {
+	handle, err := openForSync(path)
 	if err != nil {
 		return err
 	}
-	return errors.Join(handle.Sync(), handle.Close())
+	return handle.finish()
 }
 
 func rehearse(ctx context.Context, items []Item) error {

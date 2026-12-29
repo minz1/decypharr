@@ -5,12 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sirrobot01/decypharr/internal/core/store"
 )
 
 const sqliteDriver = "sqlite"
@@ -74,19 +78,40 @@ func openReadOnly(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	queryParams := url.Values{"mode": {"ro"}, "_query_only": {"1"}}
+	if noSidecars(full) {
+		queryParams.Set("immutable", "1")
+	}
 	if filepath.VolumeName(full) != "" {
 		full = "/" + full
 	}
 	location := url.URL{
 		Scheme:   "file",
 		Path:     filepath.ToSlash(full),
-		RawQuery: url.Values{"mode": {"ro"}, "_query_only": {"1"}}.Encode(),
+		RawQuery: queryParams.Encode(),
 	}
 	return sql.Open(sqliteDriver, location.String())
 }
 
+func noSidecars(path string) bool {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Stat(path + suffix); !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+	}
+	return true
+}
+
 func verifyDatabase(ctx context.Context, db *sql.DB, want contents) error {
-	got, err := stored(ctx, db)
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err = verifyIdentity(ctx, tx); err != nil {
+		return err
+	}
+	got, err := stored(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -94,9 +119,26 @@ func verifyDatabase(ctx context.Context, db *sql.DB, want contents) error {
 		differences("item", want.items, got.items),
 		differences("file", want.files, got.files),
 		differences("placement", want.placements, got.placements),
-		emptyTables(ctx, db),
-		foreignKeys(ctx, db),
+		emptyTables(ctx, tx),
+		foreignKeys(ctx, tx),
 	)
+}
+
+func verifyIdentity(ctx context.Context, tx *sql.Tx) error {
+	var version, appID int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read the schema version: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
+		return fmt.Errorf("read the application id: %w", err)
+	}
+	if version != store.SchemaVersion {
+		return fmt.Errorf("schema version %d is not %d", version, store.SchemaVersion)
+	}
+	if appID != store.ApplicationID {
+		return fmt.Errorf("not a decypharr database: application id 0x%x is not 0x%x", appID, store.ApplicationID)
+	}
+	return nil
 }
 
 func differences[K comparable, V comparable](what string, want, got map[K]V) error {
@@ -119,9 +161,9 @@ func differences[K comparable, V comparable](what string, want, got map[K]V) err
 	return errors.Join(failures...)
 }
 
-func emptyTables(ctx context.Context, db *sql.DB) error {
+func emptyTables(ctx context.Context, tx *sql.Tx) error {
 	var grabs, attempts, intents int
-	err := db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM grabs), (SELECT COUNT(*) FROM placements),
+	err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM grabs), (SELECT COUNT(*) FROM placements),
 		(SELECT COUNT(*) FROM outbox_intents)`).Scan(&grabs, &attempts, &intents)
 	if err != nil {
 		return err
@@ -133,9 +175,9 @@ func emptyTables(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-func foreignKeys(ctx context.Context, db *sql.DB) error {
+func foreignKeys(ctx context.Context, tx *sql.Tx) error {
 	broken := 0
-	err := query(ctx, db, `PRAGMA foreign_key_check`, func(*sql.Rows) error {
+	err := query(ctx, tx, `PRAGMA foreign_key_check`, func(*sql.Rows) error {
 		broken++
 		return nil
 	})
@@ -145,8 +187,8 @@ func foreignKeys(ctx context.Context, db *sql.DB) error {
 	return err
 }
 
-func query(ctx context.Context, db *sql.DB, statement string, each func(*sql.Rows) error) error {
-	rows, err := db.QueryContext(ctx, statement)
+func query(ctx context.Context, tx *sql.Tx, statement string, each func(*sql.Rows) error) error {
+	rows, err := tx.QueryContext(ctx, statement)
 	if err != nil {
 		return err
 	}
@@ -159,9 +201,9 @@ func query(ctx context.Context, db *sql.DB, statement string, each func(*sql.Row
 	return errors.Join(rows.Err(), rows.Close())
 }
 
-func stored(ctx context.Context, db *sql.DB) (contents, error) {
+func stored(ctx context.Context, tx *sql.Tx) (contents, error) {
 	out := newContents()
-	err := query(ctx, db, `SELECT id, protocol, name, category, mount_path, nzb_meta_id, bad,
+	err := query(ctx, tx, `SELECT id, protocol, name, category, mount_path, nzb_meta_id, bad,
 		COALESCE(active_provider, ''), COALESCE(active_account_id, ''), COALESCE(active_torrent_id, ''),
 		created_at_ns, updated_at_ns FROM library_items`, func(rows *sql.Rows) error {
 		var id string
@@ -174,7 +216,7 @@ func stored(ctx context.Context, db *sql.DB) (contents, error) {
 	if err != nil {
 		return out, err
 	}
-	err = query(ctx, db, `SELECT file_id, item_id, name, rel_path, size_bytes, deleted FROM library_files`,
+	err = query(ctx, tx, `SELECT file_id, item_id, name, rel_path, size_bytes, deleted FROM library_files`,
 		func(rows *sql.Rows) error {
 			var id string
 			var row fileRow
@@ -185,7 +227,7 @@ func stored(ctx context.Context, db *sql.DB) (contents, error) {
 	if err != nil {
 		return out, err
 	}
-	err = query(ctx, db, `SELECT item_id, provider, account_id, provider_torrent_id, files_json, downloaded_at_ns
+	err = query(ctx, tx, `SELECT item_id, provider, account_id, provider_torrent_id, files_json, downloaded_at_ns
 		FROM library_placements`, func(rows *sql.Rows) error {
 		var key placementKey
 		var row placementRow

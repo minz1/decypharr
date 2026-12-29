@@ -18,8 +18,10 @@ import (
 )
 
 const (
-	schemaVersion  = 2
-	applicationID  = 0x44435033 // "DCP3"
+	SchemaVersion  = 2
+	ApplicationID  = 0x44435033 // "DCP3"
+	schemaVersion  = SchemaVersion
+	applicationID  = ApplicationID
 	lockPatience   = 10 * time.Second
 	lockPause      = 10 * time.Millisecond
 	lockWaitMillis = 5000

@@ -95,7 +95,7 @@ func options(t *testing.T, library ...legacytest.Record) migrate.Options {
 	legacytest.Write(t, from, legacytest.Library, library...)
 	for _, held := range library {
 		if held.Entry["protocol"] == "nzb" {
-			manifest(t, filepath.Join(root, "usenet", "meta"), held.Key)
+			manifest(t, filepath.Join(root, "usenet", "meta"), held.Key, manifestFiles(held.Entry)...)
 		}
 	}
 	return migrate.Options{
@@ -104,13 +104,42 @@ func options(t *testing.T, library ...legacytest.Record) migrate.Options {
 	}
 }
 
-func manifest(t *testing.T, dir, id string) {
+func manifestFiles(entry fields) []meta.File {
+	held, _ := entry["files"].(placements)
+	var files []meta.File
+	for _, key := range slices.Sorted(maps.Keys(held)) {
+		f := held[key]
+		name, _ := f["name"].(string)
+		if name == "" {
+			name = key
+		}
+		size, _ := f["size"].(int64)
+		deleted, _ := f["deleted"].(bool)
+		if deleted {
+			continue
+		}
+		files = append(files, meta.File{
+			Name: name, Size: size, Type: meta.TypeMedia,
+			Segments: []meta.Segment{{Number: 1, MessageID: "seg-1@test", Bytes: max(size, 1)}},
+		})
+	}
+	return files
+}
+
+func manifest(t *testing.T, dir, id string, files ...meta.File) {
 	t.Helper()
 	manifests, err := meta.Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = errors.Join(manifests.Write(meta.Manifest{ID: id, Name: "Book"}), manifests.Close()); err != nil {
+	if len(files) == 0 {
+		files = []meta.File{{
+			Name: "Book.epub", Size: 42, Type: meta.TypeMedia,
+			Segments: []meta.Segment{{Number: 1, MessageID: "seg-1@test", Bytes: 42}},
+		}}
+	}
+	err = errors.Join(manifests.Write(meta.Manifest{ID: id, Name: "Book", Files: files}), manifests.Close())
+	if err != nil {
 		t.Fatal(err)
 	}
 }

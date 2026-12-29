@@ -26,6 +26,8 @@ type Item struct {
 const (
 	rankProven = iota
 	rankUnproven
+	rankBlocked
+	rankUnprovenBlocked
 	rankIneligible
 )
 
@@ -49,13 +51,19 @@ func (d *draft) blockf(format string, args ...any) {
 }
 
 func (d *draft) rank() int {
+	blocked := len(d.blockers) > 0
 	switch {
 	case d.skip != "":
 		return rankIneligible
-	case d.unproven:
+	case !d.unproven && !blocked:
+		return rankProven
+	case d.unproven && !blocked:
 		return rankUnproven
+	case !d.unproven && blocked:
+		return rankBlocked
+	default:
+		return rankUnprovenBlocked
 	}
-	return rankProven
 }
 
 type planner struct {
@@ -221,25 +229,23 @@ func (p *planner) draft(id string, found record) (*draft, error) {
 
 func (p *planner) fill(d *draft) error {
 	params := &d.item.Params
+	if d.skip = d.files(); d.skip != "" {
+		return nil
+	}
 	if params.Protocol == grab.ProtocolNZB {
 		params.NZBMetaID = d.manifestID()
 		if params.NZBMetaID == "" {
 			d.skip = SkipNoManifest
 			return nil
 		}
+		if err := p.manifests.check(params.NZBMetaID, params.Files); err != nil {
+			d.blockf("NZB manifest of %q: %v", d.found.entry.name, err)
+		}
 	} else {
 		reason, err := d.placements()
 		if err != nil || reason != "" {
 			d.skip = reason
 			return err
-		}
-	}
-	if d.skip = d.files(); d.skip != "" {
-		return nil
-	}
-	if params.Protocol == grab.ProtocolNZB {
-		if err := p.manifests.check(params.NZBMetaID); err != nil {
-			d.blockf("NZB manifest of %q: %v", d.found.entry.name, err)
 		}
 	}
 	d.mount(config.WebDavFolderNaming(p.opts.FolderNaming))

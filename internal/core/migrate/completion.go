@@ -50,7 +50,10 @@ func judge(e *legacyEntry, grabs []*legacyEntry) verdict {
 	case proven(e):
 		return verdict{}
 	}
-	same := slices.IndexFunc(grabs, func(grabbed *legacyEntry) bool { return attempt(grabbed) == attempt(e) })
+	same := -1
+	if stamp := attempt(e); stamp != 0 {
+		same = slices.IndexFunc(grabs, func(grabbed *legacyEntry) bool { return attempt(grabbed) == stamp })
+	}
 	switch {
 	case same >= 0 && proven(grabs[same]):
 		return verdict{}

@@ -32,8 +32,20 @@ type candidate struct {
 func liveNames(e *legacyEntry) []string {
 	var names []string
 	for _, key := range slices.Sorted(maps.Keys(e.files)) {
-		if file := e.files[key]; !file.deletion {
-			names = append(names, cmp.Or(file.name, key))
+		file := e.files[key]
+		name := cmp.Or(file.name, key)
+		if name != "" && file.size >= 0 && !file.deletion {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+func (d *draft) liveFiles() []string {
+	var names []string
+	for _, file := range d.item.Params.Files {
+		if !file.Deleted {
+			names = append(names, file.Name)
 		}
 	}
 	return names
@@ -99,7 +111,7 @@ func (d *draft) placements() (string, error) {
 
 func (d *draft) held() map[string]candidate {
 	e := d.found.entry
-	live := liveNames(e)
+	live := d.liveFiles()
 	held := map[string]candidate{}
 	for _, key := range slices.Sorted(maps.Keys(e.providers)) {
 		placement := e.providers[key]

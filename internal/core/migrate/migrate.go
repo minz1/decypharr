@@ -30,21 +30,22 @@ type Options struct {
 }
 
 func Run(ctx context.Context, opts Options) (Report, error) {
-	if err := opts.check(); err != nil {
+	to, err := opts.check()
+	if err != nil {
 		return Report{}, fmt.Errorf("migrate: %w", err)
 	}
 	if opts.Verify {
 		return Verify(ctx, opts)
 	}
 	if !opts.DryRun {
-		if err := vacant(opts.ToDB); err != nil {
+		if err = vacant(to); err != nil {
 			return Report{}, fmt.Errorf("migrate: %w", err)
 		}
 	}
 	items, report, err := prepare(ctx, opts)
 	report.DryRun = opts.DryRun
 	if opts.DryRun {
-		if occupied := vacant(opts.ToDB); occupied != nil {
+		if occupied := vacant(to); occupied != nil {
 			report.warnf(opts.ToDB, "a real run is refused: %v", occupied)
 		}
 	}
@@ -57,7 +58,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		}
 		return report, nil
 	}
-	if err = write(ctx, opts.ToDB, items); err != nil {
+	if err = write(ctx, to, items); err != nil {
 		return report, fmt.Errorf("migrate into %s: %w", opts.ToDB, err)
 	}
 	report.Verified = true
@@ -65,17 +66,18 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 }
 
 func Verify(ctx context.Context, opts Options) (Report, error) {
-	if err := opts.check(); err != nil {
+	to, err := opts.check()
+	if err != nil {
 		return Report{}, fmt.Errorf("verify: %w", err)
 	}
-	if _, err := os.Stat(opts.ToDB); err != nil {
+	if _, err = os.Stat(to); err != nil {
 		return Report{}, fmt.Errorf("verify: %w", err)
 	}
 	items, report, err := prepare(ctx, opts)
 	if err != nil {
 		return report, fmt.Errorf("verify: %w", err)
 	}
-	if err = check(ctx, opts.ToDB, items); err != nil {
+	if err = check(ctx, to, items); err != nil {
 		return report, fmt.Errorf("verify %s: %w", opts.ToDB, err)
 	}
 	report.Verified = true
@@ -90,23 +92,23 @@ func prepare(ctx context.Context, opts Options) ([]Item, Report, error) {
 	return items, report, err
 }
 
-func (o Options) check() error {
+func (o Options) check() (string, error) {
 	if err := o.checkValues(); err != nil {
-		return err
+		return "", err
 	}
 	from, err := resolve(o.FromDir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	to, err := resolve(o.ToDB)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if inside, relErr := filepath.Rel(from, to); relErr == nil && inside != ".." &&
 		!strings.HasPrefix(inside, ".."+string(filepath.Separator)) {
-		return errors.New("the target database is inside the legacy store directory")
+		return "", errors.New("the target database is inside the legacy store directory")
 	}
-	return nil
+	return to, nil
 }
 
 func (o Options) checkValues() error {
@@ -130,25 +132,72 @@ func (o Options) checkValues() error {
 }
 
 func resolve(path string) (string, error) {
-	full, err := filepath.Abs(path)
+	current, rest, err := splitRoot(path)
 	if err != nil {
 		return "", err
 	}
-	existing, rest := full, ""
-	for {
-		resolved, linkErr := filepath.EvalSymlinks(existing)
-		switch {
-		case linkErr == nil:
-			return filepath.Join(resolved, rest), nil
-		case !errors.Is(linkErr, fs.ErrNotExist):
-			return "", linkErr
+	missing := false
+	for _, part := range splitComponents(rest) {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			current = filepath.Dir(current)
+			if missing {
+				if resolved, linkErr := filepath.EvalSymlinks(current); linkErr == nil {
+					current, missing = resolved, false
+				} else if !errors.Is(linkErr, fs.ErrNotExist) {
+					return "", linkErr
+				}
+			}
+		default:
+			current = filepath.Join(current, part)
+			if missing {
+				continue
+			}
+			resolved, linkErr := filepath.EvalSymlinks(current)
+			switch {
+			case linkErr == nil:
+				current = resolved
+			case errors.Is(linkErr, fs.ErrNotExist):
+				missing = true
+			default:
+				return "", linkErr
+			}
 		}
-		parent := filepath.Dir(existing)
-		if parent == existing {
-			return full, nil
-		}
-		existing, rest = parent, filepath.Join(filepath.Base(existing), rest)
 	}
+	return current, nil
+}
+
+func splitRoot(path string) (string, string, error) {
+	if filepath.IsAbs(path) {
+		vol := filepath.VolumeName(path)
+		sep := string(filepath.Separator)
+		root := vol + sep
+		resolved, err := filepath.EvalSymlinks(root)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", "", err
+		}
+		if err == nil {
+			root = resolved
+		}
+		return root, strings.TrimPrefix(path[len(vol):], sep), nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", "", err
+	}
+	resolved, err := filepath.EvalSymlinks(wd)
+	if err != nil {
+		return "", "", err
+	}
+	return resolved, path, nil
+}
+
+func splitComponents(rel string) []string {
+	return strings.FieldsFunc(rel, func(r rune) bool {
+		return r == '/' || r == filepath.Separator
+	})
 }
 
 func (o Options) defaultCategory() string {
