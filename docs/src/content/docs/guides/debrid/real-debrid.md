@@ -64,8 +64,7 @@ Respect Real Debrid's rate limits:
   "debrids": [
     {
       "provider": "realdebrid",
-      "rate_limit": "200/minute",
-      "repair_rate_limit": "60/minute"
+      "rate_limit": "200/minute"
     }
   ]
 }
@@ -86,25 +85,6 @@ Route requests through a proxy:
 }
 ```
 
-### Torrent Slot Management
-
-Set minimum free slots before using this provider:
-
-```json
-{
-  "debrids": [
-    {
-      "provider": "realdebrid",
-      "minimum_free_slot": 5,
-      "limit": 100
-    }
-  ]
-}
-```
-
-- `minimum_free_slot`: Don't use if fewer than N slots free
-- `limit`: Max torrents allowed on this account
-
 ## Multiple Providers
 
 You can add multiple Real Debrid accounts:
@@ -121,13 +101,13 @@ You can add multiple Real Debrid accounts:
       "provider": "realdebrid",
       "name": "RD Secondary",
       "api_key": "KEY_2",
-      "minimum_free_slot": 10
+      "priority": 1
     }
   ]
 }
 ```
 
-Decypharr will use the first provider with available slots.
+Decypharr tries the providers in order of `priority`, lowest first, and moves on when one cannot take the torrent.
 
 ## Troubleshooting
 
@@ -143,6 +123,6 @@ Reduce `rate_limit` or add more `download_api_keys`.
 ### No Free Slots
 
 - Remove old torrents from [https://real-debrid.com/torrents](https://real-debrid.com/torrents)
-- Or configure `minimum_free_slot` to use backup provider
+- Or add a second provider, which Decypharr uses when the first is full
 
 See [Configuration Reference](../configuration/#debrid-providers) for all Debrid options.

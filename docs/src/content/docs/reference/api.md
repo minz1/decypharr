@@ -66,108 +66,102 @@ curl -H "Authorization: Bearer TOKEN" \
 
 **Query Parameters:**
 
+- `search`: Text to look for in the name and the info hash
 - `category`: Filter by category
-- `hash`: Get specific torrent
 - `state`: Filter by grab phase: `queued`, `throttled`, `submitting`, `provider`, `awaiting_links`, `acting`, `complete`, `failed` or `deleting`
+- `page` and `limit`: Page to return and its size
+- `sort_by`: `name`, `size`, `progress`, `category`, `state` or `added_on` (default)
+- `sort_order`: `asc` or `desc` (default)
 
 Each item carries `phase` (one of those names) and `label` (the text the dashboard shows) beside the torrent fields.
 
 ### POST /api/add
 
-Add torrent or NZB.
+Add torrents and NZBs. The request is a multipart form.
 
 ```bash
 curl -X POST \
   -H "Authorization: Bearer TOKEN" \
-  -F "file=@file.torrent" \
+  -F "files=@file.torrent" \
+  -F "category=sonarr" \
   http://localhost:8282/api/add
 ```
 
-Or with URL:
+Or with a link:
 
 ```bash
 curl -X POST \
   -H "Authorization: Bearer TOKEN" \
-  -d '{"url": "magnet:?xt=..."}' \
+  -F "urls=magnet:?xt=..." \
   http://localhost:8282/api/add
 ```
+
+| Form field         | Description                                                                       |
+|--------------------|-----------------------------------------------------------------------------------|
+| `files`            | Torrent files. Can be repeated                                                    |
+| `urls`             | Magnet links and torrent URLs, one per line                                       |
+| `nzbFiles`         | NZB files. Can be repeated                                                        |
+| `nzbURLs`          | NZB URLs, one per line                                                            |
+| `category`         | Category, which picks the client profile                                          |
+| `action`           | `symlink`, `download`, `strm` or `none`. Defaults to the action of the profile    |
+| `debrid`           | Name of the debrid provider to use                                                |
+| `downloadUncached` | `true` or `false`. Defaults to the setting of the profile                         |
+| `rmTrackerUrls`    | `true` removes the trackers from the torrent                                      |
+
+URLs that point to a private or local address are refused.
 
 The response lists one result per item: `[{"name", "id", "phase", "error"}]`. `phase` is the grab phase once the item is queued. `error` is set, and `phase` omitted, when the item was refused. `id` is the info hash for a torrent (before, a per-request id) and the NZB id for an NZB.
 
+### DELETE /api/torrents/{id}
+
+Delete one grab from the queue. The library item stays unless you add `?removeFromLibrary=true`.
+
 ### DELETE /api/torrents
 
-Delete torrent(s).
+Delete several grabs. `ids` is a comma-separated list.
 
 ```bash
 curl -X DELETE \
   -H "Authorization: Bearer TOKEN" \
-  http://localhost:8282/api/torrents?category=sonarr&hash=abc123
+  'http://localhost:8282/api/torrents?ids=id1,id2&removeFromLibrary=true'
 ```
-
-### GET /api/repair/config
-
-Read the current health-checker config.
-
-### PUT /api/repair/config
-
-Update the health-checker config (validates cron, workers, source).
 
 ### GET /api/repair/status
 
-Active run summary, last completed run, and counts of entries by status.
+Active run, last run, and the number of healthy and broken items.
 
 ### POST /api/repair/run
 
-Trigger a sweep now. Optional JSON body fields:
+Start a [repair](../../guides/repair/) run. Returns its `run_id`. Optional JSON body fields:
 
-| Field                 | Type    | Description                                                        |
-|-----------------------|---------|--------------------------------------------------------------------|
-| `ignore_last_checked` | boolean | Probe entries even when their last health check is still fresh.    |
-| `auto_repair`         | boolean | Override the configured auto-repair setting for this run.          |
-| `unrestrict_link`     | boolean | For torrent entries, probe by generating an unrestricted link instead of calling the provider check endpoint. |
-| `verify_content`      | boolean | Override the configured `repair.verify_content` setting for this run. When on, NZB probes also read each media file's head through the streaming stack and check for a valid container signature. Finds files whose articles exist but were assembled wrong. Downloads one article per file probed. |
-| `protocol`            | string  | `all`, `torrent`, or `nzb`. Selects which protocols this run probes. |
+| Field             | Type    | Description                                                                             |
+|-------------------|---------|-----------------------------------------------------------------------------------------|
+| `protocol`        | string  | `all`, `torrent`, or `nzb`. Selects which items are checked                             |
+| `names`           | array   | Check only the library items with these names                                           |
+| `auto_repair`     | boolean | Accepted for older clients. `false` is refused, because a run always repairs            |
+| `unrestrict_link` | boolean | Accepted for older clients and ignored                                                  |
 
 ```bash
 curl -X POST \
   -H "Authorization: Bearer TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"protocol":"all","unrestrict_link":true}' \
+  -d '{"protocol":"torrent"}' \
   http://localhost:8282/api/repair/run
 ```
 
-Returns `409 Conflict` when a sweep is already running.
+Returns `409 Conflict` when a run is already active.
 
 ### POST /api/repair/stop
 
-Cancel the active sweep.
-
-```bash
-curl -X POST \
-  -H "Authorization: Bearer TOKEN" \
-  http://localhost:8282/api/repair/stop
-```
+Stop the active run. Returns `409 Conflict` when there is none.
 
 ### GET /api/repair/runs
 
-Run history.
-
-```bash
-curl -H "Authorization: Bearer TOKEN" \
-  http://localhost:8282/api/repair/runs
-```
-
-### GET /api/repair/runs/{id}
-
-Run detail.
-
-### DELETE /api/repair/runs
-
-Clear run history.
+The last 50 runs since Decypharr started.
 
 ### GET /api/repair/health
 
-List entry health. Optional `?status=broken` filter.
+Health of every library item. Optional `?status=broken` filter.
 
 ```bash
 curl -H "Authorization: Bearer TOKEN" \
@@ -176,40 +170,48 @@ curl -H "Authorization: Bearer TOKEN" \
 
 ### GET /api/repair/health/{name}
 
-Per-entry health, including the broken-file list.
+Health of one item, with its broken files.
 
 ### POST /api/repair/health/{name}/check
 
-Force-recheck a single entry. Query flags: `fix=true` repairs what the check finds broken; `unrestrict_link=true`
-asks the provider for a fresh link for each torrent file, so a torrent the provider dropped reads `torrent_not_found`
-(with `fix=true` it is re-inserted); `force=true` repairs past the repair breaker.
+Check one item now and repair it if it is broken.
 
 ```bash
 curl -X POST \
   -H "Authorization: Bearer TOKEN" \
-  'http://localhost:8282/api/repair/health/My.Show.S01/check?unrestrict_link=true&fix=true'
+  'http://localhost:8282/api/repair/health/My.Show.S01/check'
 ```
 
-### POST /api/repair/recheck/media
+### GET /api/prune/status
 
-Recheck a single Arr media item. Set `fix` to `true` to repair through Arr after checking.
+Result of the last [prune](../../guides/configuration/#prune) scan and the items that nothing links to.
 
-```bash
-curl -X POST \
-  -H "Authorization: Bearer TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"arr":"Sonarr","media_id":"123","fix":true}' \
-  http://localhost:8282/api/repair/recheck/media
-```
+### POST /api/prune/run
 
-### GET /api/arrs
+Scan now. Returns `409 Conflict` when prune is off. A scan that finds far fewer links than the one before it stops
+without removing anything. Add `?accept_baseline=true` once you have checked that the drop is real.
 
-List connected Arrs. Each item carries its name, host and settings, never its API token.
+### GET /api/profiles
+
+List the [client profiles](../../guides/configuration/#client-profiles). The response never holds an Arr API key.
 
 ```bash
 curl -H "Authorization: Bearer TOKEN" \
-  http://localhost:8282/api/arrs
+  http://localhost:8282/api/profiles
 ```
+
+### GET /debug/outbox
+
+List the requests Decypharr owes to Arrs and providers. Filter with `grab_id`, `item_id` and `state`.
+
+### POST /webhooks/arr/{name}
+
+Receive the import events of the Arr in the client profile `name`. See
+[Import webhook](../../guides/arrs/#import-webhook).
+
+### POST /webhooks/tautulli
+
+Start a repair run. See [Tautulli webhook](../../guides/repair/#tautulli-webhook).
 
 ### POST /api/refresh-token
 
@@ -275,6 +277,11 @@ curl -X POST \
   http://localhost:8282/api/v2/torrents/delete
 ```
 
+### POST /api/v2/torrents/pause and /api/v2/torrents/resume
+
+Answer with `200 OK` and do nothing. Decypharr has no paused state. The SABnzbd modes `pause` and `resume` behave the
+same way.
+
 ## Browse API
 
 Hierarchical file browsing (WebDAV-style).
@@ -336,7 +343,8 @@ torrents = r.json()
 r = requests.post(
     f"{BASE_URL}/api/add",
     headers=headers,
-    json={"url": "magnet:?xt=..."}
+    data={"category": "sonarr"},
+    files={"urls": (None, "magnet:?xt=...")}
 )
 ```
 
@@ -346,10 +354,7 @@ r = requests.post(
 const TOKEN = 'your_api_token';
 const BASE_URL = 'http://localhost:8282';
 
-const headers = {
-  'Authorization': `Bearer ${TOKEN}`,
-  'Content-Type': 'application/json'
-};
+const headers = { 'Authorization': `Bearer ${TOKEN}` };
 
 // List torrents
 fetch(`${BASE_URL}/api/torrents`, { headers })
@@ -357,9 +362,8 @@ fetch(`${BASE_URL}/api/torrents`, { headers })
   .then(data => console.log(data));
 
 // Add torrent
-fetch(`${BASE_URL}/api/add`, {
-  method: 'POST',
-  headers,
-  body: JSON.stringify({ url: 'magnet:?xt=...' })
-});
+const form = new FormData();
+form.set('urls', 'magnet:?xt=...');
+form.set('category', 'sonarr');
+fetch(`${BASE_URL}/api/add`, { method: 'POST', headers, body: form });
 ```

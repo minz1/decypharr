@@ -37,12 +37,12 @@ Decypharr adds:
 
 ### Can I use environment variables instead of config.json?
 
-Yes! All config options support environment variables using double underscore notation:
+Yes. Most options can be set with a `DECYPHARR_` variable, with double underscores between the parts of the name:
 
 ```bash
-PORT=8282
-DEBRIDS__0__PROVIDER=realdebrid
-DEBRIDS__0__API_KEY=your_key
+DECYPHARR_PORT=8282
+DECYPHARR_DEBRIDS__0__PROVIDER=realdebrid
+DECYPHARR_DEBRIDS__0__API_KEY=your_key
 ```
 
 See [Configuration Reference](../guides/configuration/) for all options.
@@ -85,8 +85,7 @@ Configure per-provider rate limits:
   "debrids": [
     {
       "provider": "realdebrid",
-      "rate_limit": "200/minute",
-      "repair_rate_limit": "60/minute"
+      "rate_limit": "200/minute"
     }
   ]
 }
@@ -102,24 +101,8 @@ Or add multiple API keys for rotation:
 
 ### What happens when Debrid slots are full?
 
-Configure `minimum_free_slot` to switch to backup provider:
-
-```json
-{
-  "debrids": [
-    {
-      "provider": "realdebrid",
-      "minimum_free_slot": 5
-    },
-    {
-      "provider": "alldebrid",
-      "minimum_free_slot": 0
-    }
-  ]
-}
-```
-
-If RD has <5 free slots, Decypharr uses All Debrid.
+Decypharr tries your providers in order of `priority`, lowest first. When one has no free slot it asks the next. When
+all of them are full, the download waits and Decypharr tries again later.
 
 ## Mounting
 
@@ -263,32 +246,16 @@ Yes! Add both download clients:
 
 Set different priorities in Arr.
 
-## Health Checker
+## Repair
 
-### When should I enable auto-repair?
+### When should I enable scheduled repair?
 
-Set `auto_repair: true` if:
+Enable it when your client profiles have an Arr connection and you want broken files replaced without your help. A run
+deletes each file that is proven broken through the Arr and starts a search for a replacement. A breaker stops the
+replacements when many items of one provider break at once, because that usually means the provider has a problem.
 
-- You have stable providers.
-- You want fully automated operation.
-- You want broken Arr-managed files automatically deleted and searched again through Arr.
-
-Set `auto_repair: false` if:
-
-- You're testing the health checker on a new library.
-- You want to review brokens before letting the system act.
-- You're worried about Arr API rate limits.
-
-In both cases, single-entry **Recheck health** from the Browse UI remains available regardless of the global setting. Fixes should be triggered through the Arr integration.
-
-### What's the difference between repair strategies?
-
-- **`per_entry`**: probe stops at the first broken file in an entry. Faster on broken libraries; tells you which entries are intact.
-- **`per_file`**: probe every file. Use when you want a complete broken-file list per entry.
-
-### What's `recheck_interval`?
-
-It's how long an entry's last successful check stays "fresh." Healthy entries probed within this window are skipped on the next sweep, so a healthy library where nothing has changed does almost no work.
+You can also leave it off and start runs or check single items from the Web UI. A manual check replaces broken files in
+the same way.
 
 ## Performance
 
@@ -345,13 +312,8 @@ rm /path/to/config.json  # Binary
 
 ### High CPU/Memory usage
 
-1. Reduce repair workers:
-   ```json
-   {
-     "repair": {"workers": 1}
-   }
-   ```
-2. Check for repair loops (disable auto-repair temporarily)
+1. Raise the repair `interval` so runs are less frequent
+2. Turn off scheduled repair for a while to see whether it is the cause
 3. Review logs for errors
 
 ### Where are the logs?

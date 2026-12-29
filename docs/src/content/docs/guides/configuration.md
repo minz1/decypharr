@@ -38,9 +38,9 @@ Configuration is stored in `config.json`. Most settings can be managed via the W
 
 Password is bcrypt-hashed. API token is auto-generated.
 
-The qBittorrent API (`/api/v2`) accepts the API token or an arr's API key as
-`Authorization: Bearer <key>`, or an arr's host and API key as the username and
-password. A request that names a category must use that category's arr key.
+The qBittorrent API (`/api/v2`) and the SABnzbd API (`/sabnzbd/api`) accept the
+API token, or the host and API key of the Arr in a [client profile](#client-profiles).
+An Arr's credentials only reach the category of its own profile.
 
 ### Token-only authentication
 
@@ -94,16 +94,10 @@ Array of Debrid services:
       "provider": "realdebrid",
       "name": "RD Primary",
       "api_key": "YOUR_API_KEY",
-      "download_uncached": false,
       "rate_limit": "200/minute",
-      "minimum_free_slot": 0,
       "priority": 0,
-      "limit": 100,
-      "torrents_refresh_interval": "5m",
-      "download_links_refresh_interval": "10m",
       "auto_expire_links_after": "24h",
-      "proxy": "",
-      "unpack_rar": true
+      "proxy": ""
     }
   ]
 }
@@ -114,21 +108,13 @@ Array of Debrid services:
 | Field                             | Type   | Description                                                                    | Default                         |
 |-----------------------------------|--------|--------------------------------------------------------------------------------|---------------------------------|
 | `provider`                        | string | Provider type: `realdebrid`, `alldebrid`, `debridlink`, `torbox`, `premiumize` | **Required**                    |
-| `name`                            | string | Display name                                                                   | Provider type                   |
+| `name`                            | string | Name of the account. Must be unique. The library remembers it, so keep it once you have downloads | Provider type |
 | `api_key`                         | string | API key from provider dashboard                                                | **Required**                    |
 | `download_api_keys`               | array  | Additional keys for download rotation                                          | `[api_key]`                     |
-| `download_uncached`               | bool   | Download torrents not in provider cache                                        | `false`                         |
 | `rate_limit`                      | string | API rate limit (`200/minute`, `10/second`)                                     | `200/minute`                    |
-| `repair_rate_limit`               | string | Separate limit for repair operations                                           | Same as `rate_limit`            |
 | `download_rate_limit`             | string | Separate limit for downloads                                                   | Same as `rate_limit`            |
 | `proxy`                           | string | HTTP(S) proxy URL                                                              | `""`                            |
-| `unpack_rar`                      | bool   | Auto-extract RAR archives                                                      | `true`                          |
-| `minimum_free_slot`               | int    | Minimum free torrent slots to use this provider                                | `0`                             |
 | `priority`                        | int    | Provider priority (lower values are tried first)                               | `0`                             |
-| `limit`                           | int    | Max torrents allowed on this provider                                          | `0` (unlimited)                 |
-| `workers`                         | int    | Concurrent API workers                                                         | Auto (CPU * 50 / num_providers) |
-| `torrents_refresh_interval`       | string | How often to refresh torrent list                                              | `5m`                            |
-| `download_links_refresh_interval` | string | How often to refresh download links                                            | `10m`                           |
 | `auto_expire_links_after`         | string | Auto-remove links after duration                                               | `24h`                           |
 | `user_agent`                      | string | Custom User-Agent header                                                       | Default                         |
 
@@ -155,8 +141,6 @@ Array of Debrid services:
     "body_pipeline_depth": 2,
     "stream_backup_wait": "0",
     "processing_timeout": "10m",
-    "availability_sample_percent": 10,
-    "import_availability_sample_percent": 1,
     "disk_path": ""
   }
 }
@@ -173,8 +157,6 @@ Array of Debrid services:
 | `body_pipeline_depth`         | int    | Ordered read-ahead `BODY` commands per connection (`1` disables pipelining, range 1-4) | `2` |
 | `stream_backup_wait`          | string | Wait before urgent playback may use a busy-tier backup provider; `0` disables spillover | `0` |
 | `processing_timeout`          | string | Max time for NZB processing     | `10m`                        |
-| `availability_sample_percent` | int    | % of segments to check during repairs (1-100) | `10`             |
-| `import_availability_sample_percent` | int | % of segments to check when adding an NZB (1-100) | `1`         |
 | `disk_path`                   | string | Disk-backed rewind location; empty buffers in memory | `""` (memory) |
 
 ### NNTP workload priority
@@ -224,7 +206,9 @@ kind of local operation receives the next available connection.
 
 ## Mounting
 
-Mount configuration determines how files are exposed on the filesystem.
+Mount configuration determines how files are exposed on the filesystem. Every library item is a folder named after
+its release, `<mount_path>/__all__/<release>/<file>`. Without a `mount_path`, Decypharr uses the `mount` folder next to
+`config.json`.
 
 ### Mount Type Selection
 
@@ -425,154 +409,188 @@ cache releases blocks behind the read head. ZFS and some overlay filesystems ref
 advisory and the directory can grow past it. Decypharr logs a warning when that happens. Set a smaller `max_size`, or
 move the cache to another filesystem.
 
-## Health Checker
+## Repair
 
 ```json
 {
   "repair": {
     "enabled": true,
-    "source": "arr",
-    "schedule": "0 4 * * *",
-    "workers": 5,
-    "strategy": "per_entry",
-    "recheck_interval": "168h",
-    "auto_repair": true,
-    "nntp_connection_percent": 20
+    "interval": "24h",
+    "breaker_window": "1h",
+    "breaker_threshold": 10
   }
 }
 ```
 
-| Field                     | Description                                                                | Default     |
-|---------------------------|----------------------------------------------------------------------------|-------------|
-| `enabled`                 | Master switch for the recurring sweep                                      | `false`     |
-| `source`                  | `arr` (walk Arr media) or `managed` (walk managed entries)                 | `arr`       |
-| `schedule`                | Cron expression. Required when enabled                                     | —           |
-| `workers`                 | Concurrent probe workers                                                   | `5`         |
-| `strategy`                | `per_entry` (stop at first broken file) or `per_file` (probe every file)   | `per_entry` |
-| `recheck_interval`        | How long a healthy entry stays fresh before becoming a candidate again     | `168h`      |
-| `arrs`                    | Optional Arr filter when `source=arr`. Empty = all eligible                | `[]`        |
-| `auto_repair`             | When `true`, broken Arr-managed files are deleted and searched again through Arr | `false` |
-| `nntp_connection_percent` | Share of NNTP connections probes may use, to avoid starving downloads      | `20`        |
+| Field               | Description                                                                         | Default |
+|---------------------|-------------------------------------------------------------------------------------|---------|
+| `enabled`           | Check the whole library on a schedule                                               | `false` |
+| `interval`          | Time between two scheduled checks. At least `10m`                                   | `24h`   |
+| `breaker_window`    | Time over which the breaker counts broken items                                     | `1h`    |
+| `breaker_threshold` | Broken items of one provider within the window after which replacements stop        | `10`    |
 
-See the [Health Checker & Repair guide](../repair/) for the full model, API, and Browse-page integration.
+You can start a check by hand whether or not `enabled` is set. See the [Repair guide](../repair/).
 
-## Arr Configuration
+## Prune
+
+Prune finds library items that nothing under your media folders links to any more.
 
 ```json
 {
-  "arrs": [
+  "prune": {
+    "enabled": true,
+    "mode": "report",
+    "interval": "1h",
+    "grace": "168h",
+    "roots": ["/mnt/media/tv", "/mnt/media/movies"]
+  }
+}
+```
+
+| Field      | Description                                                                               | Default  |
+|------------|-------------------------------------------------------------------------------------------|----------|
+| `enabled`  | Scan the roots on a schedule                                                              | `false`  |
+| `mode`     | `report` lists the unused items, `delete` removes them once the grace period is over      | `report` |
+| `interval` | Time between two scans. At most `24h`                                                     | `1h`     |
+| `grace`    | How long an item must stay unused. At least `1h`, and at least twice the interval         | `168h`   |
+| `roots`    | Absolute folders that hold your media library's links. At least one is required           | `[]`     |
+
+Prune cannot be enabled together with STRM, because `.strm` files are not links.
+
+## Client Profiles
+
+A client profile describes one download client user: usually one Sonarr or Radarr instance. It decides what
+happens to the grabs that arrive with its category, and it can hold the connection back to the Arr.
+
+```json
+{
+  "profiles": [
     {
-      "name": "Sonarr",
-      "host": "http://sonarr:8989",
-      "token": "API_TOKEN",
-      "skip_repair": false,
+      "name": "sonarr",
+      "category": "sonarr",
+      "download_action": "symlink",
       "download_uncached": false,
-      "selected_debrid": ""
+      "arr": {
+        "type": "sonarr",
+        "host": "http://sonarr:8989",
+        "api_key_env": "SONARR_API_KEY",
+        "auto_fail_bad_releases": true,
+        "import_webhook": true
+      }
+    },
+    {
+      "name": "books",
+      "category": "books",
+      "download_action": "download"
     }
   ]
 }
 ```
 
-| Field               | Description                      | Default     |
-|---------------------|----------------------------------|-------------|
-| `name`              | Display name                     | Required    |
-| `host`              | Arr URL                          | Required    |
-| `token`             | Arr API key                      | Required    |
-| `skip_repair`       | Skip repair for this Arr         | `false`     |
-| `download_uncached` | Download uncached torrents       | `false`     |
-| `selected_debrid`   | Force specific Debrid provider   | `""` (auto) |
-| `source`            | Config source (`auto`, `config`) | `config`    |
+| Field               | Description                                                                  | Default          |
+|---------------------|------------------------------------------------------------------------------|------------------|
+| `name`              | Name of the profile. Must be unique                                          | Required         |
+| `category`          | Category the Arr sends in its download client settings. Must be unique       | Same as `name`   |
+| `download_action`   | `symlink`, `download`, `strm` or `none`. See [Download actions](../arrs/#download-actions) | `symlink` |
+| `download_uncached` | Let debrid providers download torrents they have not cached                  | `false`          |
+| `arr`               | Connection to the Arr. Leave it out for a client that is not an Arr          | None             |
 
-## Queue Cleanup
+| `arr` field              | Description                                                                | Default  |
+|--------------------------|----------------------------------------------------------------------------|----------|
+| `type`                   | `sonarr`, `radarr`, `lidarr` or `readarr`                                  | Required |
+| `host`                   | Absolute `http` or `https` URL of the Arr                                  | Required |
+| `api_key_env`            | Name of the environment variable that holds the Arr API key                | —        |
+| `api_key`                | The Arr API key itself. It wins over `api_key_env`                         | —        |
+| `auto_fail_bad_releases` | Mark a grab failed in the Arr when its release is proven bad, so the Arr blocklists it | `false` |
+| `import_webhook`         | Accept import webhooks from this Arr. See [Import webhook](../arrs/#import-webhook) | `false` |
 
-Decypharr periodically scans each connected Arr's **Activity → Queue** and acts on stuck or
-failed downloads based on a global, rules-driven policy. This is configured once (not per-Arr)
-under **Settings → Arrs → Queue Cleanup Actions** in the Web UI, and stored in the
-`queue_cleanup` block of `config.json`. See the [Arrs guide](../arrs/#queue-cleanup) for a
-walkthrough.
+One of `api_key_env` and `api_key` is required for an Arr. To keep the key out of `config.json` you can also set
+`DECYPHARR_PROFILES__<NAME>__API_KEY`, where `<NAME>` is the profile name in upper case with every character other
+than a letter or a digit replaced by `_`. The profile `sonarr-4k` reads `DECYPHARR_PROFILES__SONARR_4K__API_KEY`.
+The profile must already have an `arr` block with a key or an `api_key_env`.
 
-```json
-{
-  "queue_cleanup": {
-    "rules": [
-      { "id": "failed_download", "action": "blacklist_research" },
-      { "id": "title_mismatch", "action": "import" },
-      { "id": "no_eligible_files", "action": "blacklist_research" },
-      { "match": "stalled with no connections", "action": "blacklist" }
-    ]
-  }
-}
+When `profiles` is missing, Decypharr starts with two profiles, `sonarr` and `radarr`, that use symlinks and have no
+Arr connection.
+
+### Settings that profiles replaced
+
+These keys of older versions are ignored, and Decypharr logs a notice when it finds one: `arrs`, `categories`,
+`category_download_actions`, `default_download_action`, `qbittorrent`, `queue_cleanup` and `hearsay`. Describe each
+Arr as a profile instead.
+
+## Storage
+
+Decypharr keeps its state next to `config.json`:
+
+| Path             | Content                                                  |
+|------------------|----------------------------------------------------------|
+| `decypharr.db`   | SQLite database with the grabs and the library           |
+| `usenet/meta/`   | One manifest per NZB, which says how to stream its files |
+| `staging/`       | Uploaded torrents and NZBs that are still being added    |
+
+Back up `decypharr.db` together with its `-wal` and `-shm` files, or stop Decypharr first.
+
+### Migrating from an older version
+
+Older versions kept the library in a `db` folder. Decypharr refuses to start while that folder holds a library that
+was not migrated. Stop Decypharr, make a backup and run:
+
+```bash
+decypharr migrate --config /path/to/data --dry-run
+decypharr migrate --config /path/to/data
+decypharr migrate --config /path/to/data --verify
 ```
 
-Each rule resolves a queue issue to one **action**:
+The first command only reports, the second writes `decypharr.db`, and the third compares the result with the old
+library. The old library is never changed.
 
-| Action               | Effect                                                                    |
-|----------------------|---------------------------------------------------------------------------|
-| `""` (ignore)        | Leave the item in the queue, do nothing                                    |
-| `import`             | Force a manual import of the downloaded files                             |
-| `blacklist`          | Blocklist the release and remove it, **without** searching for a new one  |
-| `blacklist_research` | Blocklist the release, remove it, and trigger a re-search                  |
+| Flag         | Description                                                                     | Default                    |
+|--------------|---------------------------------------------------------------------------------|----------------------------|
+| `--config`   | Folder that holds `config.json`                                                 | The server's data folder   |
+| `--from`     | Folder of the old library                                                       | `<config>/db`              |
+| `--to`       | Database to write. It must not exist                                            | `<config>/decypharr.db`    |
+| `--nzb-meta` | Folder of the NZB manifests                                                     | `<config>/usenet/meta`     |
+| `--unproven` | `migrate` or `skip` the items whose completion the old library does not prove   | Refuse to migrate          |
+| `--dry-run`  | Report without writing anything                                                 | `false`                    |
+| `--verify`   | Compare a migrated database with the old library                                | `false`                    |
 
-Rules are evaluated top-to-bottom, **first match wins**. Built-in catalog rules (those with an
-`id`) always run before custom rules (those with a `match`), and unmatched warnings/errors are
-left untouched. Changes apply on the next cleanup cycle — **no restart required**.
-
-### Built-in catalog rules
-
-| `id`                 | Triggered by                                            | Default action       |
-|----------------------|---------------------------------------------------------|----------------------|
-| `failed_download`    | Download reported as failed                             | `blacklist_research` |
-| `title_mismatch`     | Title mismatch; automatic import not possible           | `import`             |
-| `matched_by_id`      | Release matched to series/movie by ID                   | `import`             |
-| `unable_to_parse`    | Unable to parse the download                            | `blacklist_research` |
-| `no_eligible_files`  | No files eligible for import                            | `blacklist_research` |
-| `episodes_missing`   | Episodes not imported / missing from the release        | `blacklist_research` |
-| `file_empty`         | Downloaded file is empty                                | `blacklist_research` |
-| `invalid_local_path` | Invalid local path (needs a Remote Path Mapping)        | `""` (ignore)        |
-| `not_grabbed`        | Not grabbed by the Arr / no category                    | `""` (ignore)        |
-
-Catalog rules skip downloads the Arr's own failed download handling has picked up
-(`trackedDownloadState` `failedPending` or `failed`): the Arr already blocklists those and, when
-redownload of failed downloads is enabled, searches again. `failed_download` still acts on failed
-downloads the Arr never grabbed. Custom rules still apply to every download.
-
-`episodes_missing` leaves a finished season pack alone. Sonarr shows the same warning when the only
-files left over are no upgrade over episodes you already have, so when every episode of the download
-already has a file, decypharr just removes the row from the queue. Nothing is blocklisted and the
-download stays in decypharr, so the episodes it imported keep working.
-
-For catalog rules you only set `action`; the match text is fixed. **Custom rules** use a
-`match` field instead of an `id` — a case-insensitive substring tested against the queue
-item's status message text (e.g. `"stalled with no connections"`).
+The command always prints its report. When it exits with an error because items are blocked, it wrote nothing: read
+the report, then choose a value for `--unproven` or fix the items it names. The migration reads the mount path, the
+debrid names and `folder_naming` from `config.json`, so keep those as they were until it is done. Replace the retired
+settings with [client profiles](#client-profiles).
 
 ## Environment Variables
 
-All config options support environment variable overrides using double underscore notation:
+Most options can be set with an environment variable. Its name is `DECYPHARR_`, then the path of the option in upper
+case with double underscores between the parts:
 
 ```bash
 # Server
-PORT=8282
-LOG_LEVEL=debug
+DECYPHARR_PORT=8282
+DECYPHARR_LOG_LEVEL=debug
 
 # Debrid
-DEBRIDS__0__PROVIDER=realdebrid
-DEBRIDS__0__API_KEY=your_key
+DECYPHARR_DEBRIDS__0__PROVIDER=realdebrid
+DECYPHARR_DEBRIDS__0__API_KEY=your_key
 
 # Usenet
-USENET__MAX_CONNECTIONS=20
-USENET__BODY_PIPELINE_DEPTH=2
-USENET__STREAM_BACKUP_WAIT=250ms
-USENET__PROVIDERS__0__HOST=news.provider.com
-USENET__PROVIDERS__0__PORT=563
-USENET__PROVIDERS__0__BACKBONE=Omicron
+DECYPHARR_USENET__MAX_CONNECTIONS=20
+DECYPHARR_USENET__BODY_PIPELINE_DEPTH=2
+DECYPHARR_USENET__STREAM_BACKUP_WAIT=250ms
+DECYPHARR_USENET__PROVIDERS__0__HOST=news.provider.com
+DECYPHARR_USENET__PROVIDERS__0__PORT=563
+DECYPHARR_USENET__PROVIDERS__0__BACKBONE=Omicron
 
 # Mount - DFS
-MOUNT__DFS__CACHE_DIR=/cache
-MOUNT__DFS__CHUNK_SIZE=10MB
+DECYPHARR_MOUNT__DFS__CACHE_DIR=/cache
+DECYPHARR_MOUNT__DFS__CHUNK_SIZE=10MB
 
 # Repair
-REPAIR__ENABLED=true
-REPAIR__INTERVAL=30m
+DECYPHARR_REPAIR__ENABLED=true
+DECYPHARR_REPAIR__INTERVAL=12h
+
+# Client profiles: the API key of the profile named "sonarr"
+DECYPHARR_PROFILES__SONARR__API_KEY=your_arr_key
 ```
 
 See [defaults.go](https://github.com/sirrobot01/decypharr/blob/main/internal/config/defaults.go) for all defaults.

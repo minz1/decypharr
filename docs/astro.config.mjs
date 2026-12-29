@@ -79,8 +79,7 @@ export default defineConfig({
                     label: 'Integration',
                     items: [
                         {label: 'Sonarr & Radarr', link: '/guides/arrs'},
-                        {label: 'Repair Worker', link: '/guides/repair'},
-                        {label: 'Hearsay', link: '/guides/hearsay'},
+                        {label: 'Repair', link: '/guides/repair'},
                     ],
                 },
                 {
