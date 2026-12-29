@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"testing"
 
@@ -18,7 +19,7 @@ const (
 	ready          = "200 ready"
 )
 
-func scriptedPort(t *testing.T, ranOut func(), greeting string, replies ...string) int {
+func scriptedPort(t *testing.T, greeting string, replies ...string) int {
 	t.Helper()
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -32,7 +33,7 @@ func scriptedPort(t *testing.T, ranOut func(), greeting string, replies ...strin
 			if acceptErr != nil {
 				return
 			}
-			go answerInOrder(conn, ranOut, append([]string{greeting}, replies...))
+			go answerInOrder(conn, append([]string{greeting}, replies...))
 		}
 	}()
 	addr, ok := ln.Addr().(*net.TCPAddr)
@@ -42,7 +43,7 @@ func scriptedPort(t *testing.T, ranOut func(), greeting string, replies ...strin
 	return addr.Port
 }
 
-func answerInOrder(conn net.Conn, ranOut func(), lines []string) {
+func answerInOrder(conn net.Conn, lines []string) {
 	defer func() { _ = conn.Close() }()
 	reader := bufio.NewReader(conn)
 	for _, line := range lines {
@@ -53,13 +54,8 @@ func answerInOrder(conn net.Conn, ranOut func(), lines []string) {
 			return
 		}
 	}
-	ranOut()
-	_, _ = reader.WriteTo(discard{})
+	_, _ = io.Copy(io.Discard, reader)
 }
-
-type discard struct{}
-
-func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 func clientOf(t *testing.T, providers ...config.UsenetProvider) *Client {
 	t.Helper()
@@ -108,7 +104,7 @@ func TestAConnectionLimitIsTransientAndADenialIsNot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			err := statOnce(t, clientOf(t, config.UsenetProvider{
-				Host: "127.0.0.1", Port: scriptedPort(t, func() {}, tc.greeting, tc.replies...),
+				Host: "127.0.0.1", Port: scriptedPort(t, tc.greeting, tc.replies...),
 				Username: "u", Password: "p", MaxConnections: 1,
 			}))
 			if !errors.Is(err, &Error{Type: tc.want}) {
@@ -130,9 +126,9 @@ func TestADenialHidesNoFailedDialOfAnotherProvider(t *testing.T) {
 		want  bool
 	}{
 		"dial refused": {deadPort, true},
-		"greeted busy": {func(t *testing.T) int { return scriptedPort(t, func() {}, "400 try later") }, true},
+		"greeted busy": {func(t *testing.T) int { return scriptedPort(t, "400 try later") }, true},
 		"greeted with a denial": {
-			func(t *testing.T) int { return scriptedPort(t, func() {}, denied) }, false,
+			func(t *testing.T) int { return scriptedPort(t, denied) }, false,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -140,7 +136,7 @@ func TestADenialHidesNoFailedDialOfAnotherProvider(t *testing.T) {
 			client := clientOf(t,
 				config.UsenetProvider{Host: "127.0.0.1", Port: tc.first(t), MaxConnections: 1, Priority: 1},
 				config.UsenetProvider{
-					Host: "localhost", Port: scriptedPort(t, func() {}, ready, denied, denied),
+					Host: "localhost", Port: scriptedPort(t, ready, denied, denied),
 					MaxConnections: 1, Priority: 2,
 				},
 			)
@@ -157,17 +153,48 @@ func TestADenialHidesNoFailedDialOfAnotherProvider(t *testing.T) {
 	}
 }
 
+type pipeConn struct{ net.Conn }
+
+func (c pipeConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if errors.Is(err, io.ErrClosedPipe) {
+		err = net.ErrClosed
+	}
+	return n, err
+}
+
 func TestACancelledPipelineKeepsTheAnswersItGot(t *testing.T) {
 	t.Parallel()
+	clientSide, serverSide := net.Pipe()
+	t.Cleanup(func() { _ = serverSide.Close() })
+	conn := &Connection{
+		conn:   pipeConn{clientSide},
+		reader: bufio.NewReader(pipeConn{clientSide}),
+		writer: bufio.NewWriter(clientSide),
+	}
+	pp := newTestPool(1)
+	poolEntry(pp, conn, 0)
+	client := newAcquireTestClient(t, pp)
+	ids := []string{"a@example", "b@example", "c@example", "d@example"}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	provider := config.UsenetProvider{
-		Host: "127.0.0.1", Port: scriptedPort(t, cancel, ready, "223 0 <a@example>", "503 busy"), MaxConnections: 1,
+	served := make(chan error, 1)
+	go func() {
+		err := readStatCommands(bufio.NewReader(serverSide), len(ids))
+		if err == nil {
+			_, err = io.WriteString(serverSide, "223 0 <a@example>\r\n503 busy\r\n")
+		}
+		cancel()
+		served <- err
+	}()
+
+	results, err := client.batchStatOnProvider(ctx, pp.config, ids)
+
+	if serveErr := <-served; serveErr != nil {
+		t.Fatal(serveErr)
 	}
-	results, err := clientOf(t, provider).batchStatOnProvider(
-		ctx, provider, []string{"a@example", "b@example", "c@example", "d@example"})
-	if !errors.Is(err, context.Canceled) || len(results) != 4 {
-		t.Fatalf("got %d results with %v, want 4 with a cancellation", len(results), err)
+	if !errors.Is(err, context.Canceled) || len(results) != len(ids) {
+		t.Fatalf("got %d results with %v, want %d with a cancellation", len(results), err, len(ids))
 	}
 	if !results[0].Available || !errors.Is(results[1].Error, &Error{Type: ErrorTypeServerBusy}) {
 		t.Fatalf("the answers received before the cancel were lost: %+v", results[:2])
