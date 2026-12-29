@@ -33,6 +33,8 @@ const (
 // NNTP response codes (RFC 3977, RFC 4643).
 const (
 	codeDate               = 111
+	codeReady              = 200
+	codeReadyNoPosting     = 201
 	codeBodyFollows        = 222
 	codeArticleExists      = 223
 	codeAuthAccepted       = 281
@@ -196,6 +198,9 @@ func classifyNNTPError(code int, message string) *Error {
 		typ = ErrorTypeGroupNotFound
 	case codePermissionDenied:
 		typ = ErrorTypePermissionDenied
+		if reportsConnectionLimit(message) {
+			typ = ErrorTypeServerBusy
+		}
 	case codeServiceUnavailable, codeServiceDown:
 		// 503 = "Service temporarily unavailable" — transient, not a permission failure
 		typ = ErrorTypeServerBusy
@@ -209,6 +214,15 @@ func classifyNNTPError(code int, message string) *Error {
 		}
 	}
 	return &Error{Type: typ, Code: code, Message: message}
+}
+
+func reportsConnectionLimit(message string) bool {
+	message = strings.ToLower(message)
+	mentions := func(words ...string) bool {
+		return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(message, word) })
+	}
+	return mentions("rate limit", "rate-limit", "too many requests") ||
+		mentions("connection", "session") && mentions("too many", "limit", "max", "exceed")
 }
 
 // IsArticleNotFoundError reports whether err is a missing-article failure.

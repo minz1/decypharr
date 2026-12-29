@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/textproto"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1231,8 +1232,8 @@ func greetAndAuthenticate(conn *Connection, provider config.UsenetProvider) erro
 	if err != nil {
 		return NewConnectionError(fmt.Errorf("read greeting: %w", err))
 	}
-	if !strings.HasPrefix(line, "200") && !strings.HasPrefix(line, "201") {
-		return NewConnectionError(fmt.Errorf("unexpected greeting: %s", line))
+	if greetingErr := greetingError(line); greetingErr != nil {
+		return greetingErr
 	}
 	if provider.Username != "" {
 		if authenticateErr := conn.authenticate(); authenticateErr != nil {
@@ -1240,6 +1241,23 @@ func greetAndAuthenticate(conn *Connection, provider config.UsenetProvider) erro
 		}
 	}
 	return nil
+}
+
+func greetingError(line string) error {
+	line = strings.TrimSpace(line)
+	status, message, _ := strings.Cut(line, " ")
+	code, err := strconv.Atoi(status)
+	if err != nil {
+		return NewConnectionError(fmt.Errorf("unexpected greeting: %s", line))
+	}
+	switch code {
+	case codeReady, codeReadyNoPosting:
+		return nil
+	case codeServiceUnavailable, codeAuthRejected, codeAuthOutOfSequence, codePermissionDenied, codeServiceDown:
+		return classifyNNTPError(code, "greeting: "+message)
+	default:
+		return NewConnectionError(fmt.Errorf("unexpected greeting: %s", line))
+	}
 }
 
 // reaper is the task that periodically closes idle connections. A sweep runs
