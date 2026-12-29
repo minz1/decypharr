@@ -190,7 +190,9 @@ func (c *Config) load(lookup LookupEnv) error {
 	case errors.Is(err, os.ErrNotExist):
 		// First run: start from the built-in defaults, then fall through so
 		// the environment overrides apply before the file is first written.
-		fmt.Fprintf(os.Stdout, "Config file not found, creating a new one at %s\n", configFile)
+		if !c.meta.readOnly {
+			fmt.Fprintf(os.Stdout, "Config file not found, creating a new one at %s\n", configFile)
+		}
 		if createConfigErr := c.createConfig(); createConfigErr != nil {
 			return fmt.Errorf("failed to create config file: %w", createConfigErr)
 		}

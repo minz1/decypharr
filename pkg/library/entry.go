@@ -1,13 +1,11 @@
 package library
 
 import (
-	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/store"
-	"github.com/sirrobot01/decypharr/internal/fsutil"
 	"github.com/sirrobot01/decypharr/pkg/library/virtualfolders"
 )
 
@@ -20,10 +18,7 @@ type Entry struct {
 
 func NewEntry(item store.LibraryItemSnapshot) *Entry {
 	item.Files, item.Placements = slices.Clone(item.Files), slices.Clone(item.Placements)
-	entry := &Entry{LibraryItemSnapshot: item, Folder: filepath.Base(item.MountPath)}
-	if _, err := fsutil.JoinName("/", entry.Folder); err != nil {
-		entry.Folder = item.ID
-	}
+	entry := &Entry{LibraryItemSnapshot: item, Folder: store.MountFolder(item.MountPath, item.ID)}
 	for _, file := range item.Files {
 		if !file.Deleted {
 			entry.Size += file.SizeBytes

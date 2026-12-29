@@ -3,8 +3,10 @@ package decypharr
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +110,7 @@ func TestMigrateMovesTheLegacyLibrary(t *testing.T) {
 func TestMigrateDryRunWritesNothing(t *testing.T) {
 	t.Parallel()
 	dir := legacyData(t, nil)
+	before := dataFiles(t, dir)
 
 	out, err := runMigrate(t, dir, "--dry-run")
 	if err != nil {
@@ -117,9 +120,42 @@ func TestMigrateDryRunWritesNothing(t *testing.T) {
 	if !strings.Contains(out, "Would migrate 1 items") {
 		t.Fatalf("report = %s", out)
 	}
-	if _, err = os.Stat(filepath.Join(dir, service.DatabaseName)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("stat the database = %v, want it absent", err)
+	if got := dataFiles(t, dir); !slices.Equal(got, before) {
+		t.Fatalf("the data folder holds %v after the dry run, want %v", got, before)
 	}
+}
+
+func TestMigrateNeverWritesConfiguration(t *testing.T) {
+	t.Parallel()
+	dir := legacyData(t, nil)
+	want := sorted(append(dataFiles(t, dir), service.DatabaseName))
+	if out, err := runMigrate(t, dir); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := runMigrate(t, dir, "--verify"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := dataFiles(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("the data folder holds %v, want %v", got, want)
+	}
+}
+
+func sorted(names []string) []string {
+	slices.Sort(names)
+	return names
+}
+
+func dataFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	var found []string
+	err := fs.WalkDir(os.DirFS(dir), ".", func(path string, _ fs.DirEntry, err error) error {
+		found = append(found, path)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sorted(found)
 }
 
 func TestMigrateBlocksOnUnprovenItemsUntilToldWhatToDo(t *testing.T) {

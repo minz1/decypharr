@@ -34,7 +34,8 @@ func parseMigrateFlags(dataDir string, args []string, out io.Writer) (migrateFla
 	flags.StringVar(&held.from, "from", "", "legacy store folder (default <data folder>/db)")
 	flags.StringVar(&held.to, "to", "", "database to write; it must not exist (default <data folder>/"+
 		service.DatabaseName+")")
-	flags.StringVar(&held.nzbMeta, "nzb-meta", "", "NZB metadata folder (default <data folder>/usenet/meta)")
+	flags.StringVar(&held.nzbMeta, "nzb-meta", "", "folder to read NZB manifests from "+
+		"(default <data folder>/usenet/meta, the only folder the server reads)")
 	flags.StringVar(&held.unproven, "unproven", "",
 		"what to do with items whose completion is not proven: migrate or skip (default: refuse to migrate)")
 	flags.BoolVar(&held.dryRun, "dry-run", false, "report what would be migrated without writing anything")
@@ -54,15 +55,16 @@ func (f migrateFlags) options(cfg *config.Config) (migrate.Options, error) {
 		return migrate.Options{}, err
 	}
 	return migrate.Options{
-		FromDir:      cmp.Or(f.from, service.LegacyStoreDir(cfg)),
-		ToDB:         cmp.Or(f.to, service.DatabasePath(cfg)),
-		NZBMetaDir:   cmp.Or(f.nzbMeta, service.ManifestDir(cfg)),
-		MountRoot:    mountRoot,
-		FolderNaming: string(cfg.FolderNaming),
-		AccountID:    config.DebridAccountID,
-		Unproven:     migrate.UnprovenPolicy(f.unproven),
-		DryRun:       f.dryRun,
-		Verify:       f.verify,
+		FromDir:          cmp.Or(f.from, service.LegacyStoreDir(cfg)),
+		ToDB:             cmp.Or(f.to, service.DatabasePath(cfg)),
+		NZBMetaDir:       cmp.Or(f.nzbMeta, service.ManifestDir(cfg)),
+		ServedNZBMetaDir: service.ManifestDir(cfg),
+		MountRoot:        mountRoot,
+		FolderNaming:     string(cfg.FolderNaming),
+		AccountID:        config.DebridAccountID,
+		Unproven:         migrate.UnprovenPolicy(f.unproven),
+		DryRun:           f.dryRun,
+		Verify:           f.verify,
 	}, nil
 }
 
@@ -77,7 +79,7 @@ func Migrate(ctx context.Context, dataDir string, args []string, lookup config.L
 	if held.dataDir, err = filepath.Abs(held.dataDir); err != nil {
 		return err
 	}
-	cfg, err := config.Load(held.dataDir, lookup)
+	cfg, err := config.LoadReadOnly(held.dataDir, lookup)
 	if err != nil {
 		return fmt.Errorf("configuration error: %w", err)
 	}

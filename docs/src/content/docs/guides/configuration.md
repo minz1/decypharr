@@ -549,20 +549,28 @@ decypharr migrate --config /path/to/data --verify
 ```
 
 The first command only reports, the second writes `decypharr.db`, and the third compares the result with the old
-library. The old library is never changed.
+library. The old library is never changed, and neither are `config.json` and the files with secrets.
 
 | Flag         | Description                                                                     | Default                    |
 |--------------|---------------------------------------------------------------------------------|----------------------------|
 | `--config`   | Folder that holds `config.json`                                                 | The server's data folder   |
 | `--from`     | Folder of the old library                                                       | `<config>/db`              |
 | `--to`       | Database to write. It must not exist                                            | `<config>/decypharr.db`    |
-| `--nzb-meta` | Folder of the NZB manifests                                                     | `<config>/usenet/meta`     |
+| `--nzb-meta` | Folder to read the NZB manifests from                                           | `<config>/usenet/meta`     |
 | `--unproven` | `migrate` or `skip` the items whose completion the old library does not prove   | Refuse to migrate          |
 | `--dry-run`  | Report without writing anything                                                 | `false`                    |
 | `--verify`   | Compare a migrated database with the old library                                | `false`                    |
 
 The command always prints its report. When it exits with an error because items are blocked, it wrote nothing: read
-the report, then choose a value for `--unproven` or fix the items it names. The migration reads the mount path, the
+the report, then choose a value for `--unproven` or fix the items it names.
+
+The server only reads NZB manifests from `<config>/usenet/meta`. With `--nzb-meta` you can migrate from a copy, but
+`--verify` fails until the manifests are in that folder too.
+
+Two items that would show up under the same folder name on the mount also block the migration, because only one of
+them could be opened. Delete or rename one of them with the old version, then migrate again.
+
+The migration reads the mount path, the
 debrid names and `folder_naming` from `config.json`, so keep those as they were until it is done. Replace the retired
 settings with [client profiles](#client-profiles).
 

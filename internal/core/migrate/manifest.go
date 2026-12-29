@@ -30,7 +30,7 @@ func (m *manifests) open() error {
 	info, err := os.Stat(m.dir)
 	switch {
 	case err != nil:
-		m.fault = fmt.Errorf("the NZB manifest directory is unavailable (set NZBMetaDir): %w", err)
+		m.fault = fmt.Errorf("the NZB manifest directory is unavailable: %w", err)
 	case !info.IsDir():
 		m.fault = fmt.Errorf("the NZB manifest directory %s is not a directory", m.dir)
 	default:

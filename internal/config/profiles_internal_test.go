@@ -67,7 +67,9 @@ func TestInvalidProfilesDoNotLoad(t *testing.T) {
 func TestProfileKeySources(t *testing.T) {
 	t.Parallel()
 	arr := func(keyEnv string) *profile.ArrConfig {
-		return &profile.ArrConfig{Type: profile.ArrSonarr, Host: "http://sonarr:8989", APIKeyEnv: keyEnv, APIKey: "inline"}
+		return &profile.ArrConfig{
+			Type: profile.ArrSonarr, Host: "http://sonarr:8989", APIKeyEnv: keyEnv, APIKey: "inline",
+		}
 	}
 	c := &Config{Profiles: []profile.Profile{
 		{Name: "sonarr-hd", Arr: arr("")}, {Name: "sonarr_hd", Arr: arr("SECOND_KEY")}, {Name: "sonarr hd"},

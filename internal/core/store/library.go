@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/fsutil"
 )
 
 type LibraryFile struct {
@@ -64,6 +66,14 @@ type LibraryItemSnapshot struct {
 	Placements []LibraryPlacementSnapshot
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
+}
+
+func MountFolder(mountPath, itemID string) string {
+	folder := filepath.Base(mountPath)
+	if _, err := fsutil.JoinName("/", folder); err != nil {
+		return itemID
+	}
+	return folder
 }
 
 const (

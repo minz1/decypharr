@@ -23,6 +23,7 @@ type Options struct {
 	MountRoot        string
 	FolderNaming     string
 	NZBMetaDir       string
+	ServedNZBMetaDir string
 	DefaultCategory  string
 	DefaultAccountID string
 	AccountID        func(provider string) string
