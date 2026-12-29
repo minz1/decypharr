@@ -82,6 +82,14 @@ describe("the API token", () => {
     expect({ disabled: element("#refresh-token-btn", HTMLButtonElement).disabled }).toStrictEqual({ disabled: false });
   });
 
+  it("does not copy the hidden saved token", async () => {
+    const writes = fakeClipboard();
+    await loaded(withConfig({ api_token: "********" }));
+    click("#copy-token-btn");
+    await waitForToast("alert-warning The saved token is hidden. Refresh it to get a new one to copy.");
+    expect(writes).toStrictEqual([]);
+  });
+
   it("refuses to copy a missing token and copies a present one", async () => {
     const writes = fakeClipboard();
     await loaded(withConfig({ api_token: "" }));

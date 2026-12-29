@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bootSettings, click, fill, respond } from "#ui/lib/testing/config";
+import {
+  bootSettings,
+  click,
+  fill,
+  member,
+  respond,
+  savedBody,
+  settingsLoaded,
+  submitSettings,
+} from "#ui/lib/testing/config";
 import { element } from "#ui/lib/testing/dom";
 
 const provider = (host: string, priority: number): Record<string, unknown> => ({
@@ -34,5 +43,21 @@ describe("new usenet providers", () => {
     fill(priority(0), "1");
     fill(priority(3), "");
     expect([first, addedPriority(4)]).toStrictEqual(["6", "5"]);
+  });
+});
+
+describe("a saved usenet password", () => {
+  it("is sent back as the placeholder when its field is blanked", async () => {
+    const config = {
+      debrids: [{ provider: "realdebrid", name: "rd", api_key: "********" }],
+      usenet: { providers: [{ host: "a", username: "u", password: "********" }] },
+      mount: { type: "none" },
+    };
+    const { requests } = await bootSettings({ routes: { "GET api/config": () => respond(200, config) } });
+    await settingsLoaded();
+    fill('[name="usenet.providers[0].password"]', "");
+    submitSettings();
+    const body = await savedBody(requests);
+    expect(member(body["usenet"], "providers")).toMatchObject([{ host: "a", password: "********" }]);
   });
 });

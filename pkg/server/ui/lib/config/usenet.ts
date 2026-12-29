@@ -1,7 +1,7 @@
 import { byId } from "#ui/lib/common/dom";
 import { asArray, asRecord } from "#ui/lib/common/json";
 import { appendCard, cardIndex, nextIndex, sortedCards } from "#ui/lib/config/cards";
-import { assign, checkedOf, intOr, named, orDefault, requireNamed } from "#ui/lib/config/form";
+import { REDACTED_SECRET, assign, checkedOf, intOr, named, orDefault, requireNamed } from "#ui/lib/config/form";
 
 const REQUIRED_FIELDS = [
   "host",
@@ -60,6 +60,9 @@ const addUsenetProvider = (doc: Document, data: Record<string, unknown> = {}, pr
     },
     prepend,
   });
+  if (typeof data["password"] === "string" && data["password"] !== "") {
+    card.dataset["storedPassword"] = "true";
+  }
   for (const [key, value] of Object.entries(initial)) {
     assign(named(card, `usenet.providers[${index}].${key}`), value);
   }
@@ -94,7 +97,10 @@ const providerFrom = (card: Element): Record<string, unknown> | undefined => {
     host: field("host")?.value,
     port: intOr(field("port")?.value, DEFAULT_PORT),
     username: field("username")?.value,
-    password: field("password")?.value,
+    password: orDefault(
+      field("password")?.value,
+      card instanceof HTMLElement && card.dataset["storedPassword"] === "true" ? REDACTED_SECRET : "",
+    ),
     backbone: field("backbone")?.value.trim(),
     ssl: checkedOf(field("ssl")),
     max_connections: intOr(field("max_connections")?.value, DEFAULT_PROVIDER_CONNECTIONS),

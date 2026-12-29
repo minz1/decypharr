@@ -2,6 +2,8 @@ import { asArray } from "#ui/lib/common/json";
 
 type Control = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
+const REDACTED_SECRET = "********";
+
 const isControl = (element: Element | null): element is Control =>
   element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement;
 
@@ -107,6 +109,7 @@ const prefixed = (prefix: string, fields: readonly string[]): string[] => fields
 
 export type { Control };
 export {
+  REDACTED_SECRET,
   assign,
   assignFields,
   checkedOf,

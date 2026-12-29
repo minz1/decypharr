@@ -5,7 +5,7 @@ import { describeError } from "#ui/lib/common/errors";
 import { fetcher } from "#ui/lib/common/http";
 import { asRecord, optBool, optStr, readJSON, str } from "#ui/lib/common/json";
 import { createToast } from "#ui/lib/common/toast";
-import { orDefault, withId } from "#ui/lib/config/form";
+import { REDACTED_SECRET, orDefault, withId } from "#ui/lib/config/form";
 
 const CREDENTIAL_FIELDS = ["auth-username", "auth-password", "auth-password-confirm"] as const;
 
@@ -86,6 +86,10 @@ const refreshAPIToken = async (doc: Document): Promise<void> => {
 
 const copyAPIToken = async (doc: Document): Promise<void> => {
   const token = input(doc, "api-token-display").value;
+  if (token === REDACTED_SECRET) {
+    createToast("The saved token is hidden. Refresh it to get a new one to copy.", "warning");
+    return;
+  }
   if (token === "" || token === "No token generated") {
     createToast("No token to copy. Please refresh the token first.", "warning");
     return;

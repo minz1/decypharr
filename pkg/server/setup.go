@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/fsutil"
@@ -212,6 +213,9 @@ func applySetupDebrid(cfg *config.Config, req *SetupCompleteRequest, hasDebrid b
 		DownloadUncached: false,
 		RateLimit:        config.ProviderRateLimit(req.Debrid.Provider),
 	}
+	if err := restoreSetupDebrid(cfg.Debrids, &debrid); err != nil {
+		return err
+	}
 	if len(cfg.Debrids) == 0 {
 		cfg.Debrids = []config.Debrid{debrid}
 	} else {
@@ -232,7 +236,7 @@ func applySetupUsenet(cfg *config.Config, req *SetupCompleteRequest, hasUsenet b
 	if providerMax <= 0 {
 		providerMax = defaultProviderConnections
 	}
-	cfg.Usenet.Providers = []config.UsenetProvider{{
+	provider := config.UsenetProvider{
 		Host:           req.Usenet.Host,
 		Port:           req.Usenet.Port,
 		Username:       req.Usenet.Username,
@@ -240,7 +244,39 @@ func applySetupUsenet(cfg *config.Config, req *SetupCompleteRequest, hasUsenet b
 		MaxConnections: providerMax,
 		SSL:            req.Usenet.SSL,
 		Priority:       1,
-	}}
+	}
+	if err := restoreSetupPassword(cfg.Usenet.Providers, &provider); err != nil {
+		return err
+	}
+	cfg.Usenet.Providers = []config.UsenetProvider{provider}
+	return nil
+}
+
+func restoreSetupDebrid(stored []config.Debrid, next *config.Debrid) error {
+	if next.APIKey != redactedSecret {
+		return nil
+	}
+	i := slices.IndexFunc(stored, func(d config.Debrid) bool { return d.Provider == next.Provider })
+	if i < 0 || stored[i].APIKey == "" {
+		return fmt.Errorf("debrid api_key: %w", missingSecret())
+	}
+	next.APIKey = stored[i].APIKey
+	next.DownloadAPIKeys = []string{next.APIKey}
+	if len(stored[i].DownloadAPIKeys) > 0 {
+		next.DownloadAPIKeys = slices.Clone(stored[i].DownloadAPIKeys)
+	}
+	return nil
+}
+
+func restoreSetupPassword(stored []config.UsenetProvider, next *config.UsenetProvider) error {
+	if next.Password != redactedSecret {
+		return nil
+	}
+	i := slices.IndexFunc(stored, func(p config.UsenetProvider) bool { return p.Host == next.Host })
+	if i < 0 || stored[i].Password == "" {
+		return fmt.Errorf("usenet password: %w", missingSecret())
+	}
+	next.Password = stored[i].Password
 	return nil
 }
 

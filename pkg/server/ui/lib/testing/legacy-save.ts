@@ -99,7 +99,7 @@ const legacyNoEditSave = {
     {
       name: "realdebrid",
       provider: "realdebrid",
-      api_key: "key",
+      api_key: "********",
       rate_limit: "250/minute",
       repair_rate_limit: "",
       download_rate_limit: "",
@@ -111,7 +111,7 @@ const legacyNoEditSave = {
       add_samples: false,
       user_agent: "",
       limit: 0,
-      download_api_keys: ["key"],
+      download_api_keys: ["********#1"],
       torrents_refresh_interval: "10m",
       download_links_refresh_interval: "5m",
       auto_expire_links_after: "3d",
@@ -121,7 +121,7 @@ const legacyNoEditSave = {
     {
       name: "sonarr",
       host: "http://sonarr:8989",
-      token: "token",
+      token: "********",
       skip_repair: false,
       selected_debrid: "",
       source: "",

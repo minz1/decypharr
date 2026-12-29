@@ -299,13 +299,19 @@ type configResponseBody struct {
 	APIToken      string `json:"api_token,omitempty"`
 	AuthUsername  string `json:"auth_username,omitempty"`
 	AuthTokenOnly bool   `json:"auth_token_only"`
+
+	OmitDiscordWebhook *struct{} `json:"discord_webhook_url,omitempty"`
+	OmitCallbackURL    *struct{} `json:"callback_url,omitempty"`
 }
 
 func configResponse(cfg config.Config, arrs []config.Arr) configResponseBody {
 	cfg.Arrs = arrs
+	redactConfig(&cfg)
 	response := configResponseBody{Config: &cfg}
 	if auth := cfg.GetAuth(); auth != nil {
-		response.APIToken = auth.APIToken
+		if auth.APIToken != "" {
+			response.APIToken = redactedSecret
+		}
 		response.AuthUsername = auth.Username
 		response.AuthTokenOnly = auth.TokenOnly
 	}
@@ -349,8 +355,9 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	var before config.Config
 	invalid := false
+	liveArrs := s.manager.Arr().SyncToConfig()
 	updated, err := s.config.Update(func(current *config.Config) error {
-		next, prepareErr := prepareConfigUpdate(current, body)
+		next, prepareErr := prepareConfigUpdate(current, body, liveArrs...)
 		if prepareErr != nil {
 			invalid = true
 			return prepareErr
@@ -429,8 +436,8 @@ func webdavAuthWarnings(cfg *config.Config) []string {
 
 // prepareConfigUpdate merges body onto current and validates it.
 // Credentials, use_auth and secrets are never taken from the request.
-func prepareConfigUpdate(current *config.Config, body []byte) (config.Config, error) {
-	next, err := mergeConfigUpdate(current, bytes.NewReader(body))
+func prepareConfigUpdate(current *config.Config, body []byte, liveArrs ...config.Arr) (config.Config, error) {
+	next, err := mergeConfigUpdate(current, bytes.NewReader(body), liveArrs...)
 	if err != nil {
 		return config.Config{}, fmt.Errorf("invalid request body: %w", err)
 	}
@@ -447,7 +454,6 @@ func prepareConfigUpdate(current *config.Config, body []byte) (config.Config, er
 	next.Auth = current.Auth
 	next.SessionSecret = current.SessionSecret
 	next.UseAuth = current.UseAuth
-	next.Strm.Secret = cmp.Or(next.Strm.Secret, current.Strm.Secret)
 	validArrs := make([]config.Arr, 0, len(next.Arrs))
 	for _, a := range next.Arrs {
 		if a.Name != "" && a.Host != "" && a.Token != "" {
@@ -479,7 +485,7 @@ func (s *Server) applyLiveConfig(before, updated *config.Config) error {
 	return nil
 }
 
-func mergeConfigUpdate(current *config.Config, update io.Reader) (config.Config, error) {
+func mergeConfigUpdate(current *config.Config, update io.Reader, liveArrs ...config.Arr) (config.Config, error) {
 	if current == nil {
 		return config.Config{}, fmt.Errorf("current config is unavailable")
 	}
@@ -495,6 +501,9 @@ func mergeConfigUpdate(current *config.Config, update io.Reader) (config.Config,
 	if decodeErr := json.Unmarshal(body, merged); decodeErr != nil {
 		return config.Config{}, decodeErr
 	}
+	if restoreErr := restoreRefs(globalSecrets(merged), globalSecrets(current)); restoreErr != nil {
+		return config.Config{}, restoreErr
+	}
 	// encoding/json decodes an array into a slice's existing elements by
 	// index, so an item that moved would keep fields it omits from the item
 	// that used to be there. Merge the keyed lists by key instead.
@@ -508,32 +517,50 @@ func mergeConfigUpdate(current *config.Config, update io.Reader) (config.Config,
 	if decodeErr := json.Unmarshal(body, &lists); decodeErr != nil {
 		return config.Config{}, decodeErr
 	}
-	// Items are decoded over copies of the old ones; take them from a deep
-	// copy so their nested lists never alias the published snapshot.
-	base, err := current.Clone()
+	stored, err := current.Clone()
 	if err != nil {
 		return config.Config{}, fmt.Errorf("copy current config: %w", err)
 	}
-	if merged.Debrids, err = mergeKeyed(base.Debrids, lists.Debrids, merged.Debrids,
-		func(d config.Debrid) string { return d.Name }); err != nil {
+	stored.Arrs = withLiveArrs(stored.Arrs, liveArrs)
+	// Items are decoded over copies of the old ones; take them from a deep
+	// copy so their nested lists never alias the published snapshot.
+	base, err := stored.Clone()
+	if err != nil {
+		return config.Config{}, fmt.Errorf("copy current config: %w", err)
+	}
+	if merged.Debrids, err = mergeKeyed(stored.Debrids, base.Debrids, lists.Debrids, merged.Debrids,
+		debridRules()); err != nil {
 		return config.Config{}, err
 	}
-	if merged.Arrs, err = mergeKeyed(base.Arrs, lists.Arrs, merged.Arrs,
-		func(a config.Arr) string { return a.Name }); err != nil {
+	if merged.Arrs, err = mergeKeyed(stored.Arrs, base.Arrs, lists.Arrs, merged.Arrs, arrRules()); err != nil {
 		return config.Config{}, err
 	}
-	if merged.Usenet.Providers, err = mergeKeyed(base.Usenet.Providers, lists.Usenet.Providers,
-		merged.Usenet.Providers, func(p config.UsenetProvider) string { return p.Host }); err != nil {
+	if merged.Usenet.Providers, err = mergeKeyed(stored.Usenet.Providers, base.Usenet.Providers,
+		lists.Usenet.Providers, merged.Usenet.Providers, providerRules()); err != nil {
 		return config.Config{}, err
 	}
 	return *merged, nil
 }
 
-// mergeKeyed merges the JSON array raw onto old by key: each item starts
-// from a copy of the old element with the same key (a new key starts empty)
-// and the item's fields are decoded over it, so fields it omits keep that
-// element's values. When raw is absent the list is unchanged (decoded).
-func mergeKeyed[T any](old []T, raw json.RawMessage, decoded []T, key func(T) string) ([]T, error) {
+func withLiveArrs(configured, live []config.Arr) []config.Arr {
+	for _, instance := range live {
+		i := slices.IndexFunc(configured, func(a config.Arr) bool { return a.Name == instance.Name })
+		if i < 0 {
+			configured = append(configured, instance)
+			continue
+		}
+		configured[i].Host = cmp.Or(configured[i].Host, instance.Host)
+		configured[i].Token = cmp.Or(configured[i].Token, instance.Token)
+	}
+	return configured
+}
+
+// mergeKeyed merges the JSON array raw onto base: each item starts from a
+// copy of the old element it matches (an unmatched item starts empty) and
+// the item's fields are decoded over it, so fields it omits keep that
+// element's values. Redacted secrets are then taken back from stored, which
+// is index-aligned with base. When raw is absent the list is unchanged (decoded).
+func mergeKeyed[T any](stored, base []T, raw json.RawMessage, decoded []T, rules itemRules[T]) ([]T, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return decoded, nil
 	}
@@ -541,22 +568,23 @@ func mergeKeyed[T any](old []T, raw json.RawMessage, decoded []T, key func(T) st
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, err
 	}
-	used := make([]bool, len(old))
-	merged := make([]T, len(items))
+	submitted := make([]T, len(items))
 	for i, item := range items {
-		var probe T
-		if err := json.Unmarshal(item, &probe); err != nil {
+		if err := json.Unmarshal(item, &submitted[i]); err != nil {
 			return nil, err
 		}
-		if k := key(probe); k != "" {
-			for j := range old {
-				if !used[j] && key(old[j]) == k {
-					merged[i], used[j] = old[j], true
-					break
-				}
-			}
+	}
+	matched := matchItems(stored, submitted, rules)
+	merged := make([]T, len(items))
+	for i, item := range items {
+		var previous T
+		if j := matched[i]; j >= 0 {
+			merged[i], previous = base[j], stored[j]
 		}
 		if err := json.Unmarshal(item, &merged[i]); err != nil {
+			return nil, err
+		}
+		if err := rules.restore(&merged[i], &previous); err != nil {
 			return nil, err
 		}
 	}

@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -506,7 +508,7 @@ func TestConfigResponseCarriesArrsAndAuth(t *testing.T) {
 		t.Fatal(unmarshalErr)
 	}
 	if got.LogLevel != "debug" || len(got.Arrs) != 1 || got.Arrs[0].Name != "sonarr" ||
-		got.APIToken != "token" || got.AuthUsername != "admin" || !got.AuthTokenOnly {
+		got.APIToken != redactedSecret || got.AuthUsername != "admin" || !got.AuthTokenOnly {
 		t.Fatalf("configResponse = %s", body)
 	}
 	if cfg.Arrs[0].Name != "stale" {
@@ -796,4 +798,434 @@ func savedTwice(t *testing.T, file, body string, env map[string]string) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+type secretCase struct {
+	name       string
+	path       []any
+	stored     func(*config.Config) string
+	original   string
+	rotated    string
+	emptyKeeps bool
+}
+
+func secretCases() []secretCase {
+	type c = config.Config
+	return []secretCase{
+		{"debrid api_key", []any{"debrids", 0, "api_key"},
+			func(v *c) string { return v.Debrids[0].APIKey }, "leak-debrid-key", "new-key", true},
+		{"debrid download_api_keys 1", []any{"debrids", 0, "download_api_keys", 0},
+			func(v *c) string { return v.Debrids[0].DownloadAPIKeys[0] }, "leak-dl-one", "new-dl-one", false},
+		{"debrid download_api_keys 2", []any{"debrids", 0, "download_api_keys", 1},
+			func(v *c) string { return v.Debrids[0].DownloadAPIKeys[1] }, "leak-dl-two", "new-dl-two", false},
+		{"debrid proxy", []any{"debrids", 0, "proxy"},
+			func(v *c) string { return v.Debrids[0].Proxy },
+			"http://user:leak-proxy@proxy.test:8080", "http://user:new@proxy.test:8080", false},
+		{"debrid rc_url", []any{"debrids", 0, "rc_url"},
+			func(v *c) string { return v.Debrids[0].RcURL },
+			"http://rc:leak-debrid-rc-url@rc.test:5572", "http://rc:new@rc.test:5572", false},
+		{"debrid rc_pass", []any{"debrids", 0, "rc_pass"},
+			func(v *c) string { return v.Debrids[0].RcPass }, "leak-rc-pass", "new-rc-pass", false},
+		{"arr token", []any{"arrs", 0, "token"},
+			func(v *c) string { return v.Arrs[0].Token }, "leak-arr-token", "new-arr-token", true},
+		{"arr host credentials", []any{"arrs", 0, "host"},
+			func(v *c) string { return v.Arrs[0].Host },
+			"http://basic:leak-arr-basic@sonarr.test:8989", "http://basic:new@sonarr.test:8989", false},
+		{"usenet password", []any{"usenet", "providers", 0, "password"},
+			func(v *c) string { return v.Usenet.Providers[0].Password }, "leak-nntp", "new-nntp", true},
+		{"smb password", []any{"smb", "password"},
+			func(v *c) string { return v.SMB.Password }, "leak-smb", "new-smb", false},
+		{"external rclone password", []any{"mount", "external_rclone", "rc_password"},
+			func(v *c) string { return v.Mount.ExternalRclone.RCPassword }, "leak-ext-pass", "new-ext-pass", false},
+		{"external rclone url", []any{"mount", "external_rclone", "rc_url"},
+			func(v *c) string { return v.Mount.ExternalRclone.RCUrl },
+			"http://rc:leak-ext-url@ext.test:5572", "http://rc:new@ext.test:5572", false},
+		{"webhook url", []any{"notifications", "webhook_url"},
+			func(v *c) string { return v.Notifications.WebhookURL },
+			"https://discord.test/api/webhooks/1/leak-webhook", "https://discord.test/new", false},
+		{"callback url", []any{"notifications", "callback_url"},
+			func(v *c) string { return v.Notifications.CallbackURL },
+			"http://callback.test/leak-callback", "http://callback.test/new", false},
+		{"strm secret", []any{"strm", "secret"},
+			func(v *c) string { return v.Strm.Secret }, "leak-strm", "new-strm", true},
+	}
+}
+
+func seedSecrets(cfg *config.Config) {
+	values := map[string]string{}
+	for _, c := range secretCases() {
+		values[c.name] = c.original
+	}
+	cfg.UseAuth = true
+	cfg.Auth = &config.Auth{Username: "admin", Password: "leak-hash", APIToken: "leak-api-token"}
+	cfg.Debrids = []config.Debrid{{
+		Name: "rd", Provider: "realdebrid",
+		APIKey:          values["debrid api_key"],
+		DownloadAPIKeys: []string{values["debrid download_api_keys 1"], values["debrid download_api_keys 2"]},
+		Proxy:           values["debrid proxy"],
+		RcURL:           values["debrid rc_url"],
+		RcPass:          values["debrid rc_pass"],
+	}}
+	cfg.Arrs = []config.Arr{{Name: "sonarr", Host: values["arr host credentials"], Token: values["arr token"]}}
+	cfg.Usenet.Providers = []config.UsenetProvider{
+		{Host: "news.test", Port: 563, Username: "u", Password: values["usenet password"]},
+	}
+	cfg.SMB.Password = values["smb password"]
+	cfg.Mount.ExternalRclone.RCPassword = values["external rclone password"]
+	cfg.Mount.ExternalRclone.RCUrl = values["external rclone url"]
+	cfg.Notifications.WebhookURL = values["webhook url"]
+	cfg.Notifications.CallbackURL = values["callback url"]
+	cfg.Strm.Secret = values["strm secret"]
+	deprecated := `{"discord_webhook_url":"https://d.test/leak-old","callback_url":"http://c.test/leak-old"}`
+	if err := json.Unmarshal([]byte(deprecated), cfg); err != nil {
+		panic(err)
+	}
+}
+
+func seededServer(t *testing.T, seed func(*config.Config)) (*Server, *config.Store) {
+	t.Helper()
+	mgr, store := managertest.New(t, seed)
+	if err := store.Get().Save(); err != nil {
+		t.Fatal(err)
+	}
+	return &Server{manager: mgr, config: store, logger: zerolog.Nop()}, store
+}
+
+func getConfigBody(t *testing.T, server *Server) []byte {
+	t.Helper()
+	response := httptest.NewRecorder()
+	server.handleGetConfig(response, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET status = %d", response.Code)
+	}
+	return response.Body.Bytes()
+}
+
+func editConfigBody(t *testing.T, body []byte, edit func(map[string]any)) []byte {
+	t.Helper()
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatal(err)
+	}
+	edit(parsed)
+	edited, err := json.Marshal(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return edited
+}
+
+func setJSONPath(t *testing.T, node any, path []any, value string) {
+	t.Helper()
+	for i, step := range path {
+		last := i == len(path)-1
+		switch key := step.(type) {
+		case string:
+			object, ok := node.(map[string]any)
+			if !ok {
+				t.Fatalf("%v: %v is not an object", path, step)
+			}
+			if last {
+				object[key] = value
+			}
+			node = object[key]
+		case int:
+			list, ok := node.([]any)
+			if !ok || key >= len(list) {
+				t.Fatalf("%v: no element %d", path, key)
+			}
+			if last {
+				list[key] = value
+			}
+			node = list[key]
+		}
+	}
+}
+
+func TestGetConfigNeverLeaksSecrets(t *testing.T) {
+	t.Parallel()
+	server, store := seededServer(t, seedSecrets)
+	body := string(getConfigBody(t, server))
+	if strings.Contains(body, "leak-") {
+		t.Fatalf("GET /api/config leaks a secret: %s", body)
+	}
+	if !strings.Contains(body, `"api_token": "********"`) || !strings.Contains(body, `"********#2"`) ||
+		!strings.Contains(body, "http://user:********@proxy.test:8080") {
+		t.Fatalf("GET /api/config lacks the placeholders: %s", body)
+	}
+	for _, c := range secretCases() {
+		if got := c.stored(store.Get()); got != c.original {
+			t.Errorf("%s: GET changed the stored value to %q", c.name, got)
+		}
+	}
+}
+
+func TestSaveKeepsAndRotatesEverySecret(t *testing.T) {
+	t.Parallel()
+	for _, c := range secretCases() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			server, store := seededServer(t, seedSecrets)
+			loaded := getConfigBody(t, server)
+			check := func(step, want string) {
+				t.Helper()
+				got := store.Get()
+				if len(got.Arrs) != 1 || len(got.Debrids) != 1 || len(got.Usenet.Providers) != 1 {
+					t.Fatalf("%s: an item was dropped: %d arrs, %d debrids, %d providers",
+						step, len(got.Arrs), len(got.Debrids), len(got.Usenet.Providers))
+				}
+				if value := c.stored(got); value != want {
+					t.Fatalf("%s: stored %q, want %q", step, value, want)
+				}
+			}
+			postConfig(t, server, loaded)
+			check("placeholder", c.original)
+			if c.emptyKeeps {
+				postConfig(t, server, editConfigBody(t, loaded, func(v map[string]any) {
+					setJSONPath(t, v, c.path, "")
+				}))
+				check("empty", c.original)
+			}
+			postConfig(t, server, editConfigBody(t, loaded, func(v map[string]any) {
+				setJSONPath(t, v, c.path, c.rotated)
+			}))
+			check("rotated", c.rotated)
+		})
+	}
+}
+
+func TestSecretLookingConfigFieldsAreRedacted(t *testing.T) {
+	t.Parallel()
+	looksSecret := regexp.MustCompile(`(?i)(api_keys?|token|pass|secret|webhook|callback|proxy|rc_url|host)`)
+	public := map[string]bool{
+		"usenet.providers[].host": true, "repair.breaker_percent": true, "auth_token_only": true,
+	}
+	var leaves []configLeaf
+	if err := configPaths(reflect.TypeFor[config.Config](), "", &leaves); err != nil {
+		t.Fatal(err)
+	}
+	var cfg config.Config
+	root := reflect.ValueOf(&cfg).Elem()
+	var secrets []string
+	for _, leaf := range leaves {
+		if !looksSecret.MatchString(leaf.path) || public[leaf.path] {
+			continue
+		}
+		v, err := samplePath(root, leaf.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		marker := "https://u:marker-" + leaf.path + "@example.test"
+		kind := v.Kind()
+		if kind != reflect.String && kind != reflect.Slice {
+			continue
+		}
+		if kind == reflect.String {
+			v.SetString(marker)
+		} else {
+			v.Set(reflect.ValueOf([]string{marker}))
+		}
+		secrets = append(secrets, leaf.path)
+	}
+	body, err := json.Marshal(configResponse(cfg, cfg.Arrs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range secrets {
+		if strings.Contains(string(body), "marker-"+path+"@") {
+			t.Errorf("%s is returned in clear; redact it or list it as public", path)
+		}
+	}
+}
+
+func twoOfEach(cfg *config.Config) {
+	cfg.Debrids = []config.Debrid{
+		{Name: "rd", Provider: "realdebrid", APIKey: "rd-key", DownloadAPIKeys: []string{"a", "b", "c"}},
+		{Name: "tb", Provider: "torbox", APIKey: "tb-key"},
+	}
+	cfg.Arrs = []config.Arr{
+		{Name: "sonarr", Host: "http://sonarr.test", Token: "s-token"},
+		{Name: "radarr", Host: "http://radarr.test", Token: "r-token"},
+	}
+	cfg.Usenet.Providers = []config.UsenetProvider{
+		{Host: "news.test", Port: 563, Username: "one", Password: "p-one"},
+		{Host: "news.test", Port: 563, Username: "two", Password: "p-two"},
+	}
+}
+
+func listOf(v map[string]any, keys ...string) []any {
+	for _, key := range keys[:len(keys)-1] {
+		v, _ = v[key].(map[string]any)
+	}
+	list, _ := v[keys[len(keys)-1]].([]any)
+	return list
+}
+
+func objectAt(list []any, i int) map[string]any {
+	object, _ := list[i].(map[string]any)
+	return object
+}
+
+func secretsByItem(cfg *config.Config) map[string]string {
+	got := map[string]string{}
+	for _, d := range cfg.Debrids {
+		got[d.Name] = d.APIKey
+	}
+	for _, a := range cfg.Arrs {
+		got[a.Name] = a.Token
+	}
+	for _, p := range cfg.Usenet.Providers {
+		got[p.Username] = p.Password
+	}
+	return got
+}
+
+func TestSaveMatchesRedactedItems(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		edit func(map[string]any)
+		want map[string]string
+	}{
+		"reordered": {
+			edit: func(v map[string]any) {
+				slices.Reverse(listOf(v, "debrids"))
+				slices.Reverse(listOf(v, "arrs"))
+				slices.Reverse(listOf(v, "usenet", "providers"))
+			},
+			want: map[string]string{
+				"rd": "rd-key", "tb": "tb-key", "sonarr": "s-token", "radarr": "r-token",
+				"one": "p-one", "two": "p-two",
+			},
+		},
+		"removed": {
+			edit: func(v map[string]any) {
+				v["debrids"] = listOf(v, "debrids")[1:]
+				v["arrs"] = listOf(v, "arrs")[1:]
+				usenet, _ := v["usenet"].(map[string]any)
+				usenet["providers"] = listOf(v, "usenet", "providers")[1:]
+			},
+			want: map[string]string{"tb": "tb-key", "radarr": "r-token", "two": "p-two"},
+		},
+		"renamed": {
+			edit: func(v map[string]any) {
+				objectAt(listOf(v, "debrids"), 0)["name"] = "rd2"
+				for _, item := range listOf(v, "arrs") {
+					object, _ := item.(map[string]any)
+					if object["name"] == "sonarr" {
+						object["name"] = "tv"
+					}
+				}
+			},
+			want: map[string]string{
+				"rd2": "rd-key", "tb": "tb-key", "tv": "s-token", "radarr": "r-token",
+				"one": "p-one", "two": "p-two",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, store := seededServer(t, twoOfEach)
+			postConfig(t, server, editConfigBody(t, getConfigBody(t, server), tc.edit))
+			if got := secretsByItem(store.Get()); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("secrets = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSaveKeepsDownloadKeysByPlaceholderNumber(t *testing.T) {
+	t.Parallel()
+	server, store := seededServer(t, twoOfEach)
+	body := editConfigBody(t, getConfigBody(t, server), func(v map[string]any) {
+		objectAt(listOf(v, "debrids"), 0)["download_api_keys"] = []any{"********#3", "d", "********#1"}
+	})
+	postConfig(t, server, body)
+	if got := store.Get().Debrids[0].DownloadAPIKeys; !slices.Equal(got, []string{"c", "d", "a"}) {
+		t.Fatalf("download_api_keys = %v", got)
+	}
+}
+
+func TestSaveRefusesUnresolvedPlaceholders(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"new debrid":       `{"debrids":[{"name":"new","provider":"premiumize","api_key":"********"}]}`,
+		"new arr":          `{"arrs":[{"name":"new","host":"http://new.test","token":"********"}]}`,
+		"moved provider":   `{"usenet":{"providers":[{"host":"evil.test","username":"one","password":"********"}]}}`,
+		"ambiguous":        `{"usenet":{"providers":[{"host":"news.test","username":"x","password":"********"}]}}`,
+		"download key gap": `{"debrids":[{"name":"rd","download_api_keys":["********#9"]}]}`,
+		"unset global":     `{"smb":{"password":"********"}}`,
+		"proxy":            `{"debrids":[{"name":"rd","proxy":"http://u:********@proxy.test"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server, store := seededServer(t, twoOfEach)
+			before := readConfigJSON(t, store.Get().JSONFile())
+			response := httptest.NewRecorder()
+			server.handleUpdateConfig(response,
+				httptest.NewRequest(http.MethodPost, "/api/config", strings.NewReader(body)))
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "placeholder") {
+				t.Fatalf("status = %d (%s), want 400", response.Code, response.Body.String())
+			}
+			if !reflect.DeepEqual(before, readConfigJSON(t, store.Get().JSONFile())) {
+				t.Fatal("the refused save was written")
+			}
+		})
+	}
+}
+
+func TestSaveKeepsTokenOfArrKnownOnlyToTheService(t *testing.T) {
+	t.Parallel()
+	server, store := seededServer(t, nil)
+	server.manager.Arr().AddOrUpdate(arr.Arr{
+		Name: "auto", Host: "http://auto.test", Token: "live-token", Source: arr.SourceAuto,
+	})
+	loaded := getConfigBody(t, server)
+	if strings.Contains(string(loaded), "live-token") {
+		t.Fatalf("GET /api/config leaks a live Arr token: %s", loaded)
+	}
+	postConfig(t, server, loaded)
+	if got := store.Get().Arrs; len(got) != 1 || got[0].Token != "live-token" {
+		t.Fatalf("arrs = %+v", got)
+	}
+}
+
+func TestSetupKeepsRedactedSecrets(t *testing.T) {
+	t.Parallel()
+	cfg := config.New(t.TempDir())
+	cfg.Debrids = []config.Debrid{
+		{Name: "realdebrid", Provider: "realdebrid", APIKey: "rd-key", DownloadAPIKeys: []string{"dl"}},
+	}
+	cfg.Usenet.Providers = []config.UsenetProvider{{Host: "news.test", Password: "nntp"}}
+	req := &SetupCompleteRequest{}
+	req.Debrid.Provider, req.Debrid.APIKey = "realdebrid", redactedSecret
+	req.Usenet.Host, req.Usenet.Port, req.Usenet.Password = "news.test", 563, redactedSecret
+	if err := applySetupDebrid(cfg, req, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := applySetupUsenet(cfg, req, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Debrids[0]; got.APIKey != "rd-key" || !slices.Equal(got.DownloadAPIKeys, []string{"dl"}) {
+		t.Fatalf("debrid = %+v", got)
+	}
+	if got := cfg.Usenet.Providers[0].Password; got != "nntp" {
+		t.Fatalf("usenet password = %q", got)
+	}
+	req.Debrid.Provider, req.Usenet.Host = "torbox", "other.test"
+	if applySetupDebrid(cfg, req, true) == nil || applySetupUsenet(cfg, req, true) == nil {
+		t.Fatal("setup accepted a placeholder with no stored secret")
+	}
+}
+
+func TestSaveKeepsDeprecatedWebhooksTheResponseOmits(t *testing.T) {
+	t.Parallel()
+	server, store := seededServer(t, seedSecrets)
+	before := readConfigJSON(t, store.Get().JSONFile())
+	postConfig(t, server, getConfigBody(t, server))
+	after := readConfigJSON(t, store.Get().JSONFile())
+	for _, key := range []string{"discord_webhook_url", "callback_url"} {
+		if after[key] == nil || after[key] != before[key] {
+			t.Fatalf("%s = %v, want %v", key, after[key], before[key])
+		}
+	}
 }
