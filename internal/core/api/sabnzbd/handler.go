@@ -16,7 +16,7 @@ import (
 const (
 	defaultBodyLimit    = 256 << 20
 	defaultFileLimit    = 128 << 20
-	unverifiedBodyLimit = 32 << 20
+	credentialBodyLimit = 64 << 10
 	apiPath             = "/api"
 	modeVersion         = "version"
 	unauthorizedReply   = "unauthorized: invalid credentials"
@@ -104,8 +104,11 @@ func (h *handler) modes() map[string]mode {
 func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
 	limits := h.config.Limits
 	if !h.authorize(r, call{form: api.Form{Values: r.URL.Query()}}).Allowed {
-		limits.Body = min(limits.Body, unverifiedBodyLimit)
-		limits.File = min(limits.File, unverifiedBodyLimit)
+		if api.IsMultipart(r) {
+			http.Error(w, unauthorizedReply, http.StatusUnauthorized)
+			return
+		}
+		limits = api.Limits{Body: credentialBodyLimit, File: credentialBodyLimit}
 	}
 	form, failure := api.ReadForm(w, r, limits)
 	if failure != nil {

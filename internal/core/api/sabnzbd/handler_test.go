@@ -219,15 +219,53 @@ func TestAuthentication(t *testing.T) {
 	}
 }
 
-func TestCredentialsInTheBody(t *testing.T) {
+func TestCredentialsInAnEncodedBody(t *testing.T) {
 	t.Parallel()
 	c := newClient(t, nil)
-	got := reply(t, apitest.Do(t, c.handler, apitest.Request{
-		Target: "/api", Files: []api.Upload{nzb("a.nzb")},
-		Form: url.Values{"mode": {"addfile"}, "cat": {"tv"}, "apikey": {apitest.Token}},
-	}))
-	if !got.Status {
-		t.Errorf("%+v", got)
+	got := apitest.Do(t, c.handler, apitest.Request{
+		Target: "/api", Form: url.Values{"mode": {"get_cats"}, "apikey": {apitest.Token}},
+	})
+	if got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"categories"`) {
+		t.Errorf("%d %s", got.Code, got.Body)
+	}
+}
+
+type counted struct {
+	source io.Reader
+	read   int
+}
+
+func (c *counted) Read(p []byte) (int, error) {
+	n, err := c.source.Read(p)
+	c.read += n
+	return n, err
+}
+
+func TestNothingLargeIsReadBeforeTheCredentialsAreChecked(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, nil)
+	upload := "--b\r\nContent-Disposition: form-data; name=\"apikey\"\r\n\r\n" + apitest.Token +
+		"\r\n--b\r\nContent-Disposition: form-data; name=\"name\"; filename=\"a.nzb\"\r\n\r\n" +
+		strings.Repeat("x", 2<<20) + "\r\n--b--\r\n"
+	encoded := "mode=get_cats&padding=" + strings.Repeat("x", 2<<20)
+	for name, test := range map[string]struct {
+		target, contentType, body string
+		status, atMost            int
+	}{
+		"upload": {"/api?mode=addfile&cat=tv", "multipart/form-data; boundary=b", upload, 401, 0},
+		"wrong key upload": {
+			"/api?mode=addfile&cat=tv&apikey=nope", "multipart/form-data; boundary=b", upload, 401, 0,
+		},
+		"encoded": {"/api", "application/x-www-form-urlencoded", encoded, 413, 128 << 10},
+	} {
+		body := &counted{source: strings.NewReader(test.body)}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, test.target, body)
+		req.Header.Set("Content-Type", test.contentType)
+		got := httptest.NewRecorder()
+		c.handler.ServeHTTP(got, req)
+		if got.Code != test.status || body.read > test.atMost {
+			t.Errorf("%s: %d after reading %d bytes", name, got.Code, body.read)
+		}
 	}
 }
 
@@ -239,21 +277,6 @@ func TestOversizedUploadsAreRefused(t *testing.T) {
 	})
 	if got.Code != http.StatusRequestEntityTooLarge || len(c.queue(t, "")) != 0 {
 		t.Errorf("%d %s", got.Code, got.Body)
-	}
-}
-
-func TestABodyWithoutVerifiedCredentialsIsBoundedSooner(t *testing.T) {
-	t.Parallel()
-	c := newClient(t, nil)
-	large := api.Upload{Field: "name", Filename: "big.nzb", Content: make([]byte, 33<<20)}
-	for target, want := range map[string]int{
-		"/api?mode=addfile&cat=tv&apikey=nope":             http.StatusRequestEntityTooLarge,
-		"/api?mode=addfile&cat=tv&apikey=" + apitest.Token: http.StatusOK,
-	} {
-		got := apitest.Do(t, c.handler, apitest.Request{Target: target, Files: []api.Upload{large}})
-		if got.Code != want {
-			t.Errorf("%s: %d %s", target, got.Code, got.Body)
-		}
 	}
 }
 

@@ -49,14 +49,18 @@ func (f Form) Files(field string) []Upload {
 
 func ReadForm(w http.ResponseWriter, r *http.Request, limits Limits) (Form, *FormError) {
 	r.Body = http.MaxBytesReader(w, r.Body, limits.Body)
-	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err == nil && contentType == "multipart/form-data" {
+	if IsMultipart(r) {
 		return readMultipart(r, limits)
 	}
-	if err = r.ParseForm(); err != nil {
+	if err := r.ParseForm(); err != nil {
 		return Form{}, formError(err, limits)
 	}
 	return Form{Values: r.Form}, nil
+}
+
+func IsMultipart(r *http.Request) bool {
+	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && contentType == "multipart/form-data"
 }
 
 func readMultipart(r *http.Request, limits Limits) (Form, *FormError) {
