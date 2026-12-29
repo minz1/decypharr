@@ -2,7 +2,7 @@ package manager
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/pkg/arr/reacquire"
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
@@ -334,7 +335,7 @@ func (c *duplicateAddProvider) SubmitMagnet(_ context.Context, torrent *types.To
 }
 
 func (c *duplicateAddProvider) CheckStatus(_ context.Context, torrent *types.Torrent) (*types.Torrent, error) {
-	return torrent, errors.New("status check failed")
+	return torrent, fmt.Errorf("status check failed: %w", customerror.ErrTorrentNotCached)
 }
 
 // A torrent a failed add or status check discards may be one another entry holds: the provider answers a duplicate

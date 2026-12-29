@@ -12,6 +12,11 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
+func (t *repairTable) failed(key, provider string, now time.Time) bool {
+	_, ok := t.cooling(key, provider, now)
+	return ok
+}
+
 func TestRepairTableCooldownEndsAfterReinsertCooldown(t *testing.T) {
 	t.Parallel()
 	var table repairTable

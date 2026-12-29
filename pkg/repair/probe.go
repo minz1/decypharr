@@ -86,7 +86,9 @@ func (r *Service) probeCandidates(
 				run.Stats.Broken++
 			case storage.HealthUnknown, storage.HealthUnsupported:
 				run.Stats.Unknown++
-			case storage.HealthRepairing, storage.HealthStale, storage.HealthHeld:
+			case storage.HealthHeld:
+				run.Stats.Held++ // still held: its re-insert waits for a cooldown
+			case storage.HealthRepairing, storage.HealthStale:
 				// A finished probe never leaves these; nothing to count.
 			}
 			r.saveRun(run)

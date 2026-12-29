@@ -130,6 +130,8 @@ const (
 // reasonProviderClientNotFound is a provider missing from the manager: decypharr's side, never the release's.
 const reasonProviderClientNotFound = "provider_client_not_found"
 
+const reasonReinsertDeferred = "reinsert_deferred"
+
 func strategyForReason(reason string) reacquire.Strategy {
 	switch reason {
 	case reasonHosterUnavailable, reasonEmptyDownloadLink, reasonUsenetSegmentMissing, reasonUsenetCorruptContent:

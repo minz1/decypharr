@@ -638,6 +638,7 @@ func (b *breaker) settle(held map[string]bool, keys ...Bucket) {
 // (wasReleasing). A bucket released while the sweep held its entries keeps them (SM12-32).
 func (b *breaker) settleDrained(
 	probed map[string]int, plan map[Bucket]bucketOutcome, wasReleasing, undrained map[Bucket]bool,
+	waiting map[string]bool,
 ) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -645,7 +646,8 @@ func (b *breaker) settleDrained(
 	for key, bk := range b.buckets {
 		out, judged := plan[key]
 		drained := out.draining || (!judged && wasReleasing[key])
-		if bk.state == breakerReleasing && drained && probed[key.Provider] > 0 && !undrained[key] {
+		if bk.state == breakerReleasing && drained && probed[key.Provider] > 0 && !undrained[key] &&
+			!waiting[key.String()] {
 			_ = bk.transition(breakerClosed, now, "", holdNone)
 		}
 	}

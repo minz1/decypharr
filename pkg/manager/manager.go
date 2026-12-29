@@ -383,7 +383,7 @@ func (m *Manager) init(opts []Option) error {
 	m.initVirtualFolders()
 
 	// Initialize fixer
-	m.fixer = NewFixer(m)
+	m.initFixer()
 
 	// Initialize strm reconciler
 	m.strm = strm.NewReconciler(
@@ -437,10 +437,21 @@ func (m *Manager) init(opts []Option) error {
 
 	// Storage closes last: this task ends when the group's own context does,
 	// which is after every child group has stopped.
+	if err = m.group.Go("repair-cooldowns", m.closeRepairCooldowns); err != nil {
+		return fmt.Errorf("own the re-insert cooldown store: %w", err)
+	}
 	if err = m.group.Go("storage", m.closeStorage); err != nil {
 		return fmt.Errorf("own the manager's storage: %w", err)
 	}
 	return nil
+}
+
+func (m *Manager) initFixer() {
+	m.fixer = NewFixer(m)
+	cooldownPath := filepath.Join(m.config.Dir(), "db", cooldownFileName)
+	if openErr := m.fixer.repairs.open(cooldownPath, time.Now(), m.logger); openErr != nil {
+		m.logger.Warn().Err(openErr).Msg("Failed to open the re-insert cooldown store; cooldowns end with the process")
+	}
 }
 
 func (m *Manager) initQueue() {

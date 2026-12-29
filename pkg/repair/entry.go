@@ -63,6 +63,9 @@ func (r *Service) probeEntry(
 
 	now := r.clock()
 	broken := stampObservations(r.brokenFiles(c, results), previous, stored, runID, now)
+	outcome := withholdDeferred(rollup{status: final, broken: broken, providers: distinctProviders(results)},
+		results, previous, stored, h.HeldBucket)
+	final, broken = outcome.status, outcome.broken
 
 	h.Status = final
 	h.FileCount = len(names)
@@ -76,7 +79,6 @@ func (r *Service) probeEntry(
 	r.keepMarkedBadRecheck(h, markedBefore)
 	h.ActiveRunID = ""
 	h.PreviousStatus = ""
-	h.HeldBucket, h.HeldAt = "", time.Time{}
 	if proto := firstProtocol(results); proto != "" {
 		h.Protocol = proto
 	}
@@ -85,13 +87,17 @@ func (r *Service) probeEntry(
 	return &probeResult{
 		health:    h,
 		confirmed: confirmedBroken(previous, stored, broken, runID, now, r.breakerSettings().ConfirmGap),
-		providers: distinctProviders(results),
+		providers: outcome.providers,
 		wasHeld:   previous == storage.HealthHeld,
+		waiting:   outcome.waiting,
 	}
 }
 
 // recordRollup stamps the times and reason that go with the rolled-up status of a finished probe.
 func recordRollup(h *storage.EntryHealth, broken []storage.BrokenFile, results []fileResult) {
+	if h.Status != storage.HealthHeld {
+		h.HeldBucket, h.HeldAt = "", time.Time{}
+	}
 	switch h.Status {
 	case storage.HealthHealthy:
 		h.LastOKAt = h.LastCheckedAt
@@ -106,6 +112,30 @@ func recordRollup(h *storage.EntryHealth, broken []storage.BrokenFile, results [
 	}
 }
 
+type rollup struct {
+	status    storage.HealthStatus
+	broken    []storage.BrokenFile
+	providers []string
+	waiting   string
+}
+
+func withholdDeferred(
+	found rollup,
+	results []fileResult,
+	previous storage.HealthStatus,
+	stored []storage.BrokenFile,
+	heldBucket string,
+) rollup {
+	if found.status == storage.HealthBroken || !slices.ContainsFunc(results, isDeferred) {
+		return found
+	}
+	if previous == storage.HealthHeld {
+		return rollup{status: storage.HealthHeld, broken: stored, waiting: heldBucket}
+	}
+	found.providers = nil
+	return found
+}
+
 // probeResult is what one probe of an entry found.
 type probeResult struct {
 	health *storage.EntryHealth
@@ -115,6 +145,7 @@ type probeResult struct {
 	providers []string
 	// wasHeld says the entry was held by the breaker before this probe, so it is no sample of a healthy provider.
 	wasHeld bool
+	waiting string
 }
 
 func distinctProviders(results []fileResult) []string {

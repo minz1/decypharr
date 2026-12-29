@@ -1,25 +1,76 @@
 package manager
 
 import (
+	"context"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rs/zerolog"
 )
 
 // reinsertCooldown is how long a provider that refused a re-insert is skipped for the same entry.
 const reinsertCooldown = 6 * time.Hour
 
 type keyRepair struct {
-	run         *FixerRequest
-	failedUntil map[string]time.Time
+	run           *FixerRequest
+	failedUntil   map[string]time.Time
+	gaveUp        bool
+	deferredUntil time.Time
 }
 
 // repairTable holds, per entry key, the repair that is running and the providers that refused a re-insert until
-// their cooldown ends. A key with neither is not kept. Its methods take only mu: they never lock a stripe or call
-// storage, so a caller may hold a stripe, but begin is called outside any stripe.
+// their cooldown ends. A key with neither is not kept. mu is never held across storage or disk, so a caller may hold
+// a stripe, but begin is called outside any stripe.
 type repairTable struct {
 	mu   sync.Mutex
 	keys map[string]*keyRepair
+
+	disk  sync.Mutex
+	rows  *cooldownStore
+	saved map[string]map[string]bool
+}
+
+func (t *repairTable) open(path string, now time.Time, logger zerolog.Logger) error {
+	rows, err := openCooldownStore(path, logger)
+	if err != nil {
+		return err
+	}
+	live, err := rows.load(now)
+	if err != nil {
+		_ = rows.close()
+		return err
+	}
+	t.disk.Lock()
+	defer t.disk.Unlock()
+	t.rows = rows
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, row := range live {
+		t.setLocked(row.Key, row.Provider, row.Until)
+		t.noteSaved(row.Key, row.Provider)
+	}
+	return nil
+}
+
+func (t *repairTable) close() error {
+	t.disk.Lock()
+	defer t.disk.Unlock()
+	rows := t.rows
+	t.rows = nil
+	return rows.close()
+}
+
+func (t *repairTable) noteSaved(key, provider string) {
+	if t.saved == nil {
+		t.saved = make(map[string]map[string]bool)
+	}
+	if t.saved[key] == nil {
+		t.saved[key] = make(map[string]bool)
+	}
+	t.saved[key][provider] = true
 }
 
 func (t *repairTable) entry(key string) *keyRepair {
@@ -72,48 +123,136 @@ func (t *repairTable) running(key string) bool {
 	return k != nil && k.run != nil
 }
 
-// failed reports whether provider refused a re-insert of key and its cooldown has not ended at now.
-func (t *repairTable) failed(key, provider string, now time.Time) bool {
+// cooling reports whether provider is skipped for key at now, and until when.
+func (t *repairTable) cooling(key, provider string, now time.Time) (time.Time, bool) {
 	key = strings.ToLower(key)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	k := t.keys[key]
 	if k == nil {
-		return false
+		return time.Time{}, false
 	}
 	until, ok := k.failedUntil[provider]
 	if ok && now.Before(until) {
-		return true
+		return until, true
 	}
 	delete(k.failedUntil, provider)
 	t.prune(key, k)
-	return false
+	return time.Time{}, false
+}
+
+func (t *repairTable) setLocked(key, provider string, until time.Time) {
+	k := t.entry(key)
+	if k.failedUntil == nil {
+		k.failedUntil = make(map[string]time.Time)
+	}
+	k.failedUntil[provider] = until
 }
 
 // fail records that provider refused a re-insert of key; it is skipped until the cooldown ends.
 func (t *repairTable) fail(key, provider string, now time.Time) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	k := t.entry(strings.ToLower(key))
-	if k.failedUntil == nil {
-		k.failedUntil = make(map[string]time.Time)
+	t.setLocked(strings.ToLower(key), provider, now.Add(reinsertCooldown))
+}
+
+func (t *repairTable) refuse(key, provider string, now time.Time) {
+	key = strings.ToLower(key)
+	until := now.Add(reinsertCooldown)
+	t.disk.Lock()
+	defer t.disk.Unlock()
+	t.mu.Lock()
+	t.setLocked(key, provider, until)
+	t.mu.Unlock()
+	if t.rows == nil {
+		return
 	}
-	k.failedUntil[provider] = now.Add(reinsertCooldown)
+	t.noteSaved(key, provider)
+	t.rows.put(cooldownRow{Kind: rowReinsertRefused, Key: key, Provider: provider, Until: until})
+}
+
+func (t *repairTable) shorten(key string, providers []string, until time.Time) {
+	key = strings.ToLower(key)
+	t.disk.Lock()
+	defer t.disk.Unlock()
+	var rewrite []cooldownRow
+	t.mu.Lock()
+	if k := t.keys[key]; k != nil {
+		for _, provider := range providers {
+			if current, ok := k.failedUntil[provider]; !ok || !current.After(until) {
+				continue
+			}
+			k.failedUntil[provider] = until
+			if t.saved[key][provider] {
+				rewrite = append(rewrite,
+					cooldownRow{Kind: rowReinsertRefused, Key: key, Provider: provider, Until: until})
+			}
+		}
+	}
+	t.mu.Unlock()
+	t.rows.put(rewrite...)
+}
+
+func (t *repairTable) postpone(key string, until time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if k := t.keys[strings.ToLower(key)]; k != nil {
+		k.deferredUntil = until
+	}
+}
+
+func (t *repairTable) concluded(key string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if k := t.keys[strings.ToLower(key)]; k != nil {
+		k.gaveUp = true
+	}
+}
+
+func (t *repairTable) untried(key string, now time.Time) (time.Time, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	k := t.keys[strings.ToLower(key)]
+	if k == nil || k.gaveUp || !now.Before(k.deferredUntil) {
+		return time.Time{}, false
+	}
+	return k.deferredUntil, true
 }
 
 // reset forgets every failure recorded for key; a running repair stays.
 func (t *repairTable) reset(key string) {
 	key = strings.ToLower(key)
+	t.disk.Lock()
+	defer t.disk.Unlock()
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if k := t.keys[key]; k != nil {
 		k.failedUntil = nil
+		k.gaveUp, k.deferredUntil = false, time.Time{}
 		t.prune(key, k)
 	}
+	t.mu.Unlock()
+	providers := slices.Collect(maps.Keys(t.saved[key]))
+	delete(t.saved, key)
+	rows := make([]cooldownRow, 0, len(providers))
+	for _, provider := range providers {
+		rows = append(rows, cooldownRow{Kind: rowReinsertRefused, Key: key, Provider: provider})
+	}
+	t.rows.remove(rows...)
 }
 
 func (t *repairTable) size() int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return len(t.keys)
+}
+
+func (m *Manager) closeRepairCooldowns(ctx context.Context) error {
+	<-ctx.Done()
+	for _, child := range m.children {
+		<-child.Done()
+	}
+	if err := m.fixer.repairs.close(); err != nil {
+		m.logger.Warn().Err(err).Msg("Failed to close the re-insert cooldown store")
+	}
+	return nil
 }

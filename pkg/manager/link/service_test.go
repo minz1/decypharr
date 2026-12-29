@@ -2,6 +2,7 @@ package link_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/manager/link"
+	"github.com/sirrobot01/decypharr/pkg/repair"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
@@ -232,6 +234,34 @@ func TestGetLinkOfBadEntryReadsOnceProviderRecovers(t *testing.T) {
 
 	if _, err := newHeadService(server).GetLink(t.Context(), entry, "a.mkv"); err != nil {
 		t.Fatalf("GetLink on a recovered bad entry = %v, want a link", err)
+	}
+}
+
+func TestADeferredReinsertIsRetryableAndGivesNothingUp(t *testing.T) {
+	t.Parallel()
+	for name, clientErr := range map[string]error{
+		"hoster unavailable": customerror.ErrHosterUnavailable,
+		"empty link":         nil,
+	} {
+		clients := xsync.NewMap[string, debrid.Client]()
+		clients.Store("fake", &failingClient{err: clientErr})
+		reinserts := 0
+		deferred := func(context.Context, *storage.Entry) error {
+			reinserts++
+			return &repair.DeferredError{Until: time.Now().Add(time.Hour), Refusal: customerror.ErrHosterUnavailable}
+		}
+		giveUp := func(*storage.Entry) { t.Errorf("%s: a deferred repair gave up", name) }
+		service := link.New(clients, nil, deferred, giveUp, http.DefaultClient, 0, nil, zerolog.Nop())
+
+		_, err := service.GetLink(t.Context(), testEntry(true), "a.mkv")
+
+		linkErr := link.GetLinkError(err)
+		if linkErr == nil || !linkErr.ShouldRetry() || !errors.Is(err, repair.ErrRepairDeferred) {
+			t.Errorf("%s: GetLink = %v, want a retryable deferred repair", name, err)
+		}
+		if reinserts != 1 {
+			t.Errorf("%s: re-insertions = %d, want 1", name, reinserts)
+		}
 	}
 }
 

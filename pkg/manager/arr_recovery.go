@@ -321,6 +321,7 @@ func (m *Manager) giveUpOnEntry(entry *storage.Entry) {
 	if w.gone {
 		return
 	}
+	m.fixer.repairs.concluded(entry.InfoHash)
 	if w.flipped {
 		m.refreshLater()
 	}
@@ -364,6 +365,11 @@ func (m *Manager) recheckBad(ctx context.Context, infohash string) {
 	case repair.VerdictBroken:
 		if m.fixer.repairs.running(infohash) {
 			m.logger.Info().Str("infohash", infohash).Msg("A repair is running; leaving the bad mark and the grab")
+			return
+		}
+		if until, waiting := m.fixer.repairs.untried(infohash, time.Now()); waiting {
+			m.logger.Info().Str("infohash", infohash).Time("until", until).
+				Msg("A provider is still untried; leaving the bad mark and the grab")
 			return
 		}
 		m.wantRecheck(entry)

@@ -137,16 +137,23 @@ func (r *Service) autoHealResults(ctx context.Context, results []fileResult, hea
 		if err != nil || entry == nil {
 			continue
 		}
-		if doErr := heal.do(infoHash, func() error { return r.backend.ReinsertEntry(ctx, entry) }); doErr != nil {
+		doErr := heal.do(infoHash, func() error { return r.backend.ReinsertEntry(ctx, entry) })
+		deferred := errors.Is(doErr, ErrRepairDeferred)
+		if doErr != nil && !deferred {
 			continue
 		}
 		for _, i := range indices {
 			results[i].broken = false
-			results[i].healthy = true
+			results[i].healthy = !deferred
 			results[i].reason = "repaired"
+			if deferred {
+				results[i].reason = reasonReinsertDeferred
+			}
 		}
 	}
 }
+
+func isDeferred(result fileResult) bool { return result.reason == reasonReinsertDeferred }
 
 func (r *Service) brokenFiles(candidate *candidate, results []fileResult) []storage.BrokenFile {
 	broken := make([]storage.BrokenFile, 0)

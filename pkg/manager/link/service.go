@@ -17,6 +17,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/utils"
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
+	"github.com/sirrobot01/decypharr/pkg/repair"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
@@ -260,7 +261,7 @@ func (s *Service) handleBadLink(
 			)
 		}
 		if repairerErr := s.repairer(ctx, entry); repairerErr != nil {
-			return types.DownloadLink{}, repairerErr
+			return types.DownloadLink{}, repairFailure(repairerErr)
 		}
 
 		if entry.Bad {
@@ -276,6 +277,13 @@ func (s *Service) handleBadLink(
 	}
 	// Just return the error
 	return dl, err
+}
+
+func repairFailure(err error) error {
+	if errors.Is(err, repair.ErrRepairDeferred) {
+		return NewRetryableError(err, "repair_deferred")
+	}
+	return err
 }
 
 // markEntryBad hands the entry to giveUp, which marks it bad so later reads skip re-insertion.
@@ -369,7 +377,7 @@ func (s *Service) fetchLink(
 			)
 		}
 		if repairerErr := s.repairer(ctx, entry); repairerErr != nil {
-			return types.DownloadLink{}, repairerErr
+			return types.DownloadLink{}, repairFailure(repairerErr)
 		}
 
 		if entry.Bad {

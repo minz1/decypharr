@@ -61,7 +61,8 @@ type probeBatch struct {
 	partial bool
 	usage   *runUsage
 	// open are the entry IDs with a reacquisition still open (see openReacquisitions).
-	open map[string]bool
+	open    map[string]bool
+	waiting map[string]bool
 }
 
 func newProbeBatch(scaled bool, open map[string]bool) *probeBatch {
@@ -73,6 +74,7 @@ func newProbeBatch(scaled bool, open map[string]bool) *probeBatch {
 		scaled:   scaled,
 		usage:    newRunUsage(),
 		open:     open,
+		waiting:  make(map[string]bool),
 	}
 }
 
@@ -84,6 +86,9 @@ func (b *probeBatch) isInFlight(files []storage.BrokenFile) bool {
 func (b *probeBatch) noteProbed(result *probeResult) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if result.waiting != "" {
+		b.waiting[result.waiting] = true
+	}
 	for _, provider := range result.providers {
 		b.probed[provider]++
 		if result.wasHeld {
@@ -195,7 +200,7 @@ func (r *Service) healBatch(ctx context.Context, run *storage.RepairRun, batch *
 		wasReleasing := r.breaker.releasing()
 		defer func() {
 			if !stopped {
-				r.breaker.settleDrained(batch.probed, d.plan, wasReleasing, d.undrained)
+				r.breaker.settleDrained(batch.probed, d.plan, wasReleasing, d.undrained, batch.waiting)
 			}
 		}()
 	case !policy.sweep:

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
+	"github.com/sirrobot01/decypharr/pkg/repair"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
@@ -93,6 +96,9 @@ func (m *Manager) ReinsertEntry(ctx context.Context, entry *storage.Entry) error
 		return err
 	}
 	if !result.Success {
+		if errors.Is(result.Error, repair.ErrRepairDeferred) {
+			return result.Error
+		}
 		return errors.New("failed to re-insert torrent")
 	}
 	return nil
@@ -151,11 +157,15 @@ func (f *Fixer) runRepair(
 	req *FixerRequest,
 ) (*FixResult, error) {
 	var lastErr error
+	var skippedUntil time.Time
+	var refused []string
 	totalAttempts := 0
 
 	for _, debridName := range f.buildAttemptOrder(entry, skipCurrent) {
-		// Check if entry has been marked as failed to re-insert
-		if f.repairs.failed(entry.InfoHash, debridName, time.Now()) {
+		if until, cooling := f.repairs.cooling(entry.InfoHash, debridName, time.Now()); cooling {
+			if skippedUntil.IsZero() || until.Before(skippedUntil) {
+				skippedUntil = until
+			}
 			continue
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -172,13 +182,7 @@ func (f *Fixer) runRepair(
 			Int("attempt", totalAttempts+1).
 			Msg("Attempting re-insertion")
 
-		// Force a fresh submit only for the broken active provider; for any other
-		// debrid, let MoveTorrent reuse an existing valid placement if present.
-		reinsert := debridName == entry.ActiveProvider
-		result, err := f.MoveTorrent(entry, debridName, reinsert)
-		if err == nil {
-			err = f.manager.applyRepairResult(f.manager.work.Context(), entry.InfoHash, result)
-		}
+		err := f.tryDebrid(entry, debridName)
 		totalAttempts++
 
 		if errors.Is(err, errRepairSuperseded) || errors.Is(err, errPlacementChanged) {
@@ -205,21 +209,64 @@ func (f *Fixer) runRepair(
 			Str("infohash", entry.InfoHash).
 			Str("name", entry.Name).
 			Msg("re-insert attempt failed")
-		f.repairs.fail(entry.InfoHash, debridName, time.Now())
+		f.cool(entry.InfoHash, debridName, err)
+		refused = append(refused, debridName)
 	}
 	// Giving up fails the grab in the Arr, so a stopping manager must never reach it.
 	if stopErr := f.workStopped(); stopErr != nil {
 		return &FixResult{Success: false, Error: stopErr, AttemptsCount: totalAttempts}, stopErr
 	}
+	if !skippedUntil.IsZero() {
+		return f.deferRepair(entry, refused, skippedUntil, lastErr, totalAttempts)
+	}
+	return f.giveUp(entry, lastErr, totalAttempts)
+}
+
+func (f *Fixer) tryDebrid(entry *storage.Entry, debridName string) error {
+	// Force a fresh submit only for the broken active provider; for any other
+	// debrid, let MoveTorrent reuse an existing valid placement if present.
+	result, err := f.MoveTorrent(entry, debridName, debridName == entry.ActiveProvider)
+	if err != nil {
+		return err
+	}
+	return f.manager.applyRepairResult(f.manager.work.Context(), entry.InfoHash, result)
+}
+
+func (f *Fixer) cool(key, debridName string, err error) {
+	if _, answer := errors.AsType[*answerError](err); answer {
+		f.repairs.refuse(key, debridName, time.Now())
+		return
+	}
+	f.repairs.fail(key, debridName, time.Now())
+}
+
+func (f *Fixer) deferRepair(
+	entry *storage.Entry,
+	refused []string,
+	until time.Time,
+	lastErr error,
+	attempts int,
+) (*FixResult, error) {
+	f.repairs.shorten(entry.InfoHash, refused, until)
+	f.repairs.postpone(entry.InfoHash, until)
+	err := &repair.DeferredError{Until: until, Refusal: lastErr}
+	f.manager.logger.Debug().
+		Err(err).
+		Str("infohash", entry.InfoHash).
+		Str("name", entry.Name).
+		Int("attempts", attempts).
+		Msg("Re-insertion deferred")
+	return &FixResult{Success: false, Error: err, AttemptsCount: attempts}, err
+}
+
+func (f *Fixer) giveUp(entry *storage.Entry, lastErr error, attempts int) (*FixResult, error) {
 	if lastErr == nil {
 		lastErr = errors.New("no debrid left to try")
 	}
-
-	// All debrids failed - mark as completely failed
 	f.manager.logger.Error().
 		Err(lastErr).
 		Str("infohash", entry.InfoHash).
-		Int("attempts", totalAttempts).
+		Int("attempts", attempts).
 		Msg("All re-insertion attempts failed")
 
 	f.manager.giveUpOnEntry(entry)
@@ -227,7 +274,7 @@ func (f *Fixer) runRepair(
 	result := &FixResult{
 		Success:       false,
 		Error:         fmt.Errorf("all re-insertion attempts failed: %w", lastErr),
-		AttemptsCount: totalAttempts,
+		AttemptsCount: attempts,
 	}
 	return result, result.Error
 }
@@ -323,10 +370,10 @@ func (f *Fixer) submitReplacement(
 		DownloadUncached: false,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to submit magnet: %w", err)
+		return nil, answered(fmt.Errorf("failed to submit magnet: %w", err))
 	}
 	if newDebridTorrent == nil || newDebridTorrent.ID == "" {
-		return nil, fmt.Errorf("failed to submit magnet: empty entry")
+		return nil, answered(errors.New("failed to submit magnet: empty entry"))
 	}
 
 	newDebridTorrent.DownloadUncached = false
@@ -337,10 +384,11 @@ func (f *Fixer) submitReplacement(
 	if err != nil {
 		// A stop leaves the submitted torrent at the provider, next to the old one: the check never finished, so
 		// nothing says it is unwanted.
-		if newDebridTorrent != nil && newDebridTorrent.ID != "" && !stopped(work) {
+		if newDebridTorrent != nil && newDebridTorrent.ID != "" && !stopped(work) &&
+			refusedAfterSubmit(newDebridTorrent, err) {
 			_ = f.manager.discardSubmitted(work, debridName, newDebridTorrent.ID, entry.InfoHash)
 		}
-		return nil, fmt.Errorf("failed to check status: %w", err)
+		return nil, answered(fmt.Errorf("failed to check status: %w", err))
 	}
 	f.manager.hearsay.ReportAdd(
 		client.Config().Provider,
@@ -350,15 +398,36 @@ func (f *Fixer) submitReplacement(
 
 	if len(newDebridTorrent.Files) == 0 {
 		_ = f.manager.discardSubmitted(work, debridName, newDebridTorrent.ID, entry.InfoHash)
-		return nil, fmt.Errorf("no files in entry after re-insertion")
+		return nil, answered(errors.New("no files in entry after re-insertion"))
 	}
 	for _, file := range newDebridTorrent.GetFiles() {
 		if file.Link == "" && file.ID == "" {
 			_ = f.manager.discardSubmitted(work, debridName, newDebridTorrent.ID, entry.InfoHash)
-			return nil, fmt.Errorf("empty link/id for file %s", file.Name)
+			return nil, answered(fmt.Errorf("empty link/id for file %s", file.Name))
 		}
 	}
 	return newDebridTorrent, nil
+}
+
+func refusedAfterSubmit(torrent *types.Torrent, err error) bool {
+	return submitVerdict(err) || isTooManyActiveDownloads(err) ||
+		(!transientStatusError(err) && torrentVerdict(torrent, err))
+}
+
+type answerError struct{ err error }
+
+func (e *answerError) Error() string { return e.err.Error() }
+func (e *answerError) Unwrap() error { return e.err }
+
+func answered(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, io.ErrUnexpectedEOF) {
+		return err
+	}
+	if _, transport := errors.AsType[net.Error](err); transport {
+		return err
+	}
+	return &answerError{err: err}
 }
 
 // buildAttemptOrder creates the order of debrids to attempt re-insertion
