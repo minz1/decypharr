@@ -466,7 +466,7 @@ func TestEscapedPasswordReachesTheArchive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"x", "a&b!"}; !slices.Equal(parsed.passwords, want) || parsed.NZB.Password != "x" {
+	if want := []string{"a&b!", "x"}; !slices.Equal(parsed.passwords, want) || parsed.NZB.Password != "a&b!" {
 		t.Fatalf("passwords = %q (%q), want %q", parsed.passwords, parsed.NZB.Password, want)
 	}
 }

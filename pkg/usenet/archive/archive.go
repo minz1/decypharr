@@ -30,6 +30,9 @@ type Entry struct {
 	Stored    bool
 	Encrypted bool
 	AES       *AES
+	Refused   bool
+	Verified  bool
+	CRC       *uint32
 }
 
 func (e Entry) Streamable() bool {

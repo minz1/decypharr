@@ -18,7 +18,7 @@ func SplitPassword(name string) (string, string) {
 	if start < 0 || end < start+len("{{") {
 		return name, ""
 	}
-	password := strings.TrimSpace(name[start+len("{{") : end])
+	password := name[start+len("{{") : end]
 	if password == "" {
 		return name, ""
 	}
@@ -28,7 +28,6 @@ func SplitPassword(name string) (string, string) {
 func Passwords(sources ...string) []string {
 	var passwords []string
 	for _, source := range sources {
-		source = strings.TrimSpace(source)
 		if source != "" && !slices.Contains(passwords, source) {
 			passwords = append(passwords, source)
 		}
@@ -36,12 +35,16 @@ func Passwords(sources ...string) []string {
 	return passwords
 }
 
-func WithPasswords(content []byte, passwords ...string) ([]byte, bool) {
-	passwords = Passwords(passwords...)
+func WithPasswords(content []byte, given, inName string) ([]byte, bool) {
 	at := rootEnd(content)
 	if at <= 0 || at > len(content) {
 		return content, false
 	}
+	before, err := Decode(bytes.NewReader(content))
+	if err != nil {
+		return content, false
+	}
+	passwords := Passwords(slices.Concat([]string{given}, before.Passwords, []string{inName})...)
 	var head bytes.Buffer
 	head.WriteString("<head>")
 	for _, password := range passwords {
@@ -49,13 +52,9 @@ func WithPasswords(content []byte, passwords ...string) ([]byte, bool) {
 	}
 	head.WriteString("</head>")
 	marked := slices.Concat(content[:at], head.Bytes(), content[at:])
-	before, err := Decode(bytes.NewReader(content))
-	if err != nil {
-		return content, false
-	}
 	after, err := Decode(bytes.NewReader(marked))
 	if err != nil || len(after.Files) != len(before.Files) ||
-		!slices.Equal(after.Passwords, Passwords(slices.Concat(passwords, before.Passwords)...)) {
+		!slices.Equal(after.Passwords, passwords) {
 		return content, false
 	}
 	return marked, true

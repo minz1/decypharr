@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sirrobot01/decypharr/internal/crypto"
 	"github.com/sirrobot01/decypharr/pkg/usenet/archive"
 	"github.com/sirrobot01/decypharr/pkg/usenet/archive/archivetest"
 )
@@ -163,7 +164,6 @@ func TestListFaults(t *testing.T) {
 		{"not a rar", "", load(t, "7z-single"), archive.FaultFormat},
 		{"truncated header", "", archivetest.Single("a.rar", rar5.Data[:len(sig5)+8]), archive.FaultFormat},
 		{"no volumes", "", archivetest.Set{}, archive.FaultFormat},
-		{"rar5 file, wrong password", "wrong", load(t, "rar5-aes"), archive.FaultPassword},
 		{"rar5 headers, no password", "", load(t, "rar5-hp"), archive.FaultPassword},
 		{"rar5 headers, wrong password", "wrong", load(t, "rar5-hp"), archive.FaultPassword},
 		{"rar4 headers, no password", "", load(t, "rar4-hp"), archive.FaultPassword},
@@ -361,6 +361,44 @@ func FuzzList(f *testing.F) {
 		}
 		_, _ = List(bytes.NewReader(data), vols, "")
 	})
+}
+
+func cryptRecord5(password string, salt []byte) []byte {
+	const kdf = 4
+	keys := crypto.DeriveKeys([]byte(password), salt, kdf)
+	record := slices.Concat(
+		[]byte{extra5Crypt, 0, crypt5PswCheck, kdf},
+		salt,
+		make([]byte, crypto.BlockSize),
+		keys.PwCheck,
+	)
+	return append([]byte{byte(len(record))}, record...)
+}
+
+func TestRAR5WrongMemberPasswordKeepsTheOtherMembers(t *testing.T) {
+	t.Parallel()
+	record := cryptRecord5("right", bytes.Repeat([]byte{3}, salt5Size))
+	set := archivetest.Single("a.rar", slices.Concat([]byte(sig5),
+		file5Bytes(0, 4, "movie.mkv", nil), []byte("data"),
+		file5Bytes(0, 16, "notes.txt", record), make([]byte, 16)))
+	for password, want := range map[string]archive.Entry{
+		"":      {Encrypted: true},
+		"wrong": {Encrypted: true, Refused: true},
+		"right": {Encrypted: true, Verified: true},
+	} {
+		entries, err := List(set.Reader(), set.Vols, password)
+		if err != nil || len(entries) != 2 {
+			t.Fatalf("password %q: entries = %+v, err = %v, want both members", password, entries, err)
+		}
+		movie, notes := entries[0], entries[1]
+		if movie.Encrypted || !movie.Streamable() {
+			t.Errorf("password %q: movie = %+v, want it streamable", password, movie)
+		}
+		if notes.Encrypted != want.Encrypted || notes.Refused != want.Refused || notes.Verified != want.Verified ||
+			notes.Streamable() != want.Verified {
+			t.Errorf("password %q: notes = %+v, want %+v", password, notes, want)
+		}
+	}
 }
 
 func TestVolumeFileCountIsBounded(t *testing.T) {

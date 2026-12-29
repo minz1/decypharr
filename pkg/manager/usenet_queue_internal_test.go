@@ -82,7 +82,7 @@ func TestAddNewNZBKeepsThePasswordInTheStagedNZB(t *testing.T) {
 		"release{{from name}}.nzb", t.TempDir(), oneFile(0), arr.Arr{Name: "sonarr"},
 		config.DownloadActionSymlink, "", ImportTypeSABnzbd, false,
 	)
-	req.NZBPassword = "a&b"
+	req.NZBPassword = " a&b "
 	m.keepPasswords(req)
 	if req.Name != "release.nzb" || req.NZBPassword != "" {
 		t.Fatalf("request = %q with password %q, want both moved into the NZB", req.Name, req.NZBPassword)
@@ -91,7 +91,7 @@ func TestAddNewNZBKeepsThePasswordInTheStagedNZB(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"a&b", "from name"}; !slices.Equal(decoded.Passwords, want) {
+	if want := []string{" a&b ", "from name"}; !slices.Equal(decoded.Passwords, want) {
 		t.Fatalf("staged passwords = %q, want %q", decoded.Passwords, want)
 	}
 

@@ -93,7 +93,7 @@ func (p *NZBParser) processArchive(
 		return nil, unusable, err
 	}
 	set.audit.expect(volumes)
-	listing, err := p.unlockArchive(ctx, set, passwords)
+	listing, err := p.listArchive(ctx, set, passwords)
 	verdict := p.archiveProof(ctx, group, set, listing, err)
 	if err != nil {
 		return nil, verdict, err
@@ -105,43 +105,41 @@ func (p *NZBParser) processArchive(
 	return listing.files, verdict, nil
 }
 
-func firstPassword(passwords []string) string {
-	if len(passwords) == 0 {
-		return ""
-	}
-	return passwords[0]
-}
-
-func (p *NZBParser) unlockArchive(
-	ctx context.Context,
-	set *archiveSet,
-	passwords []string,
-) (archiveListing, error) {
-	listing, err := p.listArchive(ctx, set, firstPassword(passwords))
-	for _, password := range passwords[min(1, len(passwords)):] {
-		if archive.FaultOf(err) != archive.FaultPassword {
-			break
-		}
-		listing, err = p.listArchive(ctx, set, password)
-	}
-	return listing, err
-}
-
-func (p *NZBParser) listArchive(ctx context.Context, set *archiveSet, password string) (archiveListing, error) {
-	reader := &articleReaderAt{
-		ctx: ctx, source: p.source, layout: set.layout, workers: p.maxConcurrent, audit: set.audit,
-	}
+func (p *NZBParser) openWith(reader io.ReaderAt, set *archiveSet, password string, several bool) openedArchive {
 	entries, err := listEntries(reader, set, password)
 	if err != nil {
-		return archiveListing{proof: set.faultProof(err)}, fmt.Errorf("list %s archive: %w", set.kind, err)
+		opened := openedArchive{
+			key: keySettled, proof: set.faultProof(err), err: fmt.Errorf("list %s archive: %w", set.kind, err),
+		}
+		if archive.FaultOf(err) == archive.FaultPassword {
+			opened.key = keyRejected
+		}
+		return opened
+	}
+	unmapped := withheld("an entry cannot be mapped to articles", set.base)
+	trust, err := p.trustOf(reader, entries, several)
+	if err != nil {
+		return openedArchive{key: keySettled, proof: unmapped, err: fmt.Errorf("check the archive password: %w", err)}
 	}
 	contents, err := p.sortEntries(set, entries, password)
 	if err != nil {
-		return archiveListing{proof: withheld("an entry cannot be mapped to articles", set.base)}, err
+		return openedArchive{key: keySettled, proof: unmapped, err: err}
 	}
+	return openedArchive{contents: contents, key: trust}
+}
+
+func (p *NZBParser) listArchive(ctx context.Context, set *archiveSet, passwords []string) (archiveListing, error) {
+	reader := &articleReaderAt{
+		ctx: ctx, source: p.source, layout: set.layout, workers: p.maxConcurrent, audit: set.audit,
+	}
+	opened := p.openArchive(reader, set, passwords)
+	if opened.err != nil {
+		return archiveListing{proof: opened.proof}, opened.err
+	}
+	contents := opened.contents
 	listing := archiveListing{files: contents.files, lost: contents.lost}
 	for _, nested := range contents.nested {
-		inner, nestedErr := p.listNested(ctx, nested, password, set)
+		inner, nestedErr := p.listNested(ctx, nested, passwords, set)
 		if nestedErr != nil {
 			if len(contents.files) > 0 || len(contents.nested) > 1 {
 				inner.proof = inner.proof.unless("the archive holds more than the nested one that failed")
@@ -185,8 +183,8 @@ func (p *NZBParser) sortEntries(set *archiveSet, entries []archive.Entry, passwo
 			continue
 		case !entry.Streamable():
 			contents.locked++
-			contents.lost.locked = contents.lost.locked || wanted && password == ""
-			contents.lost.undecryptable = contents.lost.undecryptable || wanted && password != ""
+			contents.lost.locked = contents.lost.locked || wanted && (password == "" || entry.Refused)
+			contents.lost.undecryptable = contents.lost.undecryptable || wanted && password != "" && !entry.Refused
 			continue
 		}
 		volume, err := set.locate(internal, entry)
@@ -275,7 +273,7 @@ func (c *archiveContents) nothingStreamable(kind storage.NZBFileType) error {
 func (p *NZBParser) listNested(
 	ctx context.Context,
 	nested *nestedArchive,
-	password string,
+	passwords []string,
 	outer *archiveSet,
 ) (archiveListing, error) {
 	if outer.depth >= maxArchiveDepth {
@@ -290,7 +288,7 @@ func (p *NZBParser) listNested(
 		return archiveListing{proof: withheld("unusable archive volumes", nested.base)}, err
 	}
 	set.depth, set.audit = outer.depth+1, outer.audit
-	return p.listArchive(ctx, set, password)
+	return p.listArchive(ctx, set, passwords)
 }
 
 func NormalizeArchivePath(name string) string {

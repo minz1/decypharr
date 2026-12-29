@@ -141,7 +141,7 @@ func (p *NZBParser) parse(
 	}
 
 	name, namePassword := manifest.SplitPassword(filename)
-	parsed.passwords = manifest.Passwords(append([]string{namePassword}, raw.Passwords...)...)
+	parsed.passwords = manifest.Passwords(append(raw.Passwords, namePassword)...)
 
 	// Create base NZB structure
 	nzb := &storage.NZB{

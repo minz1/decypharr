@@ -3,6 +3,7 @@ package sevenzip
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"slices"
 	"testing"
 
@@ -58,5 +59,22 @@ func TestItemBudgetSpansAWholeHeader(t *testing.T) {
 	}
 	if want := maxItems/maxFolderStreams + 1; read != want {
 		t.Fatalf("refused after %d folders, want %d", read, want)
+	}
+}
+
+func TestEntriesCarryTheirChecksum(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []string{"7z-single", "7z-solid"} {
+		set := load(t, dir)
+		entries, err := List(set.Reader(), set.Vols, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			data := set.Data[e.Ranges[0].Offset:][:e.Size]
+			if e.CRC == nil || *e.CRC != crc32.ChecksumIEEE(data) {
+				t.Errorf("%s %s: checksum = %v, want the one of its data", dir, e.Path, e.CRC)
+			}
+		}
 	}
 }

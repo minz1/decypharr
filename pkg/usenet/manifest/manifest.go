@@ -3,6 +3,7 @@
 package manifest
 
 import (
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -198,10 +199,9 @@ func (d *manifestDecoder) decodeHead(start *xml.StartElement) error {
 		return fmt.Errorf("decode NZB manifest: unable to parse NZB metadata: %w", err)
 	}
 	for _, metadata := range head.Metadata {
-		value := elementText(metadata.Text, metadata.Markup)
-		d.manifest.Metadata[metadata.Type] = value
+		d.manifest.Metadata[metadata.Type] = elementText(metadata.Text, metadata.Markup)
 		if strings.EqualFold(metadata.Type, passwordType) {
-			d.manifest.Passwords = Passwords(append(d.manifest.Passwords, value)...)
+			d.manifest.Passwords = Passwords(append(d.manifest.Passwords, metadata.password())...)
 		}
 	}
 	return nil
@@ -212,6 +212,13 @@ func elementText(text, markup string) string {
 		return markup
 	}
 	return text
+}
+
+func (m rawMetadata) password() string {
+	if strings.ContainsAny(m.Markup, "\r\n") {
+		return strings.TrimSpace(m.Text)
+	}
+	return cmp.Or(m.Text, m.Markup)
 }
 
 type distinctSegments struct {

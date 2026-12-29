@@ -17,7 +17,8 @@ func TestSplitPassword(t *testing.T) {
 		"Release {{secret}}.nzb":  {"Release.nzb", "secret"},
 		"Release{{secret}}":       {"Release", "secret"},
 		"Release{{a{b}c}}.nzb":    {"Release.nzb", "a{b}c"},
-		"Release{{ two words }}":  {"Release", "two words"},
+		"Release{{ two words }}":  {"Release", " two words "},
+		"Release{{ }}":            {"Release", " "},
 		"Release{{}}.nzb":         {"Release{{}}.nzb", ""},
 		"Release{{open.nzb":       {"Release{{open.nzb", ""},
 		"Release}}x{{.nzb":        {"Release}}x{{.nzb", ""},
@@ -33,10 +34,12 @@ func TestDecodeCollectsEveryPassword(t *testing.T) {
 	t.Parallel()
 	got := mustDecode(t, nzbOf(
 		`<head><meta type="password">a&amp;b</meta><meta type="title">t</meta>`+
-			`<meta type="Password"> c </meta><meta type="password">a&#38;b</meta><meta type="password"></meta></head>`,
+			`<meta type="Password"> c </meta><meta type="password">a&#38;b</meta><meta type="password"></meta>`+
+			`<meta type="password">&#32;c&#32;</meta><meta type="password">c</meta>`+
+			`<meta type="password">&#32;</meta><meta type="password">`+"\n    laid out\n  "+`</meta></head>`,
 		fileOf(1, "f", segOf(1, "a@x")),
 	))
-	if want := []string{"a&b", "c"}; !reflect.DeepEqual(got.Passwords, want) {
+	if want := []string{"a&b", " c ", "c", " ", "laid out"}; !reflect.DeepEqual(got.Passwords, want) {
 		t.Fatalf("passwords = %q, want %q", got.Passwords, want)
 	}
 }
@@ -51,12 +54,12 @@ func TestWithPasswords(t *testing.T) {
 		"namespaced": `<?xml version="1.0"?><!DOCTYPE nzb><!-- <nzb> --><nzb xmlns="http://x/nzb">` + own + file,
 		"latin-1":    `<?xml version="1.0" encoding="iso-8859-1"?>` + "\n<nzb>" + own + file,
 	} {
-		marked, ok := manifest.WithPasswords([]byte(content), "p&<\"'é>\u4e16", "own", "second")
+		marked, ok := manifest.WithPasswords([]byte(content), " p&<\"'é>\u4e16\n", "in name ")
 		if !ok {
 			t.Fatalf("%s: the password was not stored", name)
 		}
 		got := mustDecode(t, string(marked))
-		if want := []string{"p&<\"'é>\u4e16", "own", "second"}; !reflect.DeepEqual(got.Passwords, want) {
+		if want := []string{" p&<\"'é>\u4e16\n", "own", "in name "}; !reflect.DeepEqual(got.Passwords, want) {
 			t.Errorf("%s: passwords = %q, want %q", name, got.Passwords, want)
 		}
 		if got.Metadata["title"] != "t" || len(got.Files) != 1 {
@@ -67,12 +70,12 @@ func TestWithPasswords(t *testing.T) {
 		"not XML": "garbage", "empty": "", "closed root": "<nzb/>", "a second root": "<nzb></nzb><nzb>",
 		"other root": `<html></html>`,
 	} {
-		if marked, ok := manifest.WithPasswords([]byte(content), "p"); ok || string(marked) != content {
+		if marked, ok := manifest.WithPasswords([]byte(content), "p", ""); ok || string(marked) != content {
 			t.Errorf("%s: content = %q, %v, want it unchanged", name, marked, ok)
 		}
 	}
 	large := []byte(strings.Replace(generatedNZB(4, 8), "<head>", "<head>\n", 1))
-	if marked, ok := manifest.WithPasswords(large, "p"); !ok || bytes.Equal(marked, large) {
+	if marked, ok := manifest.WithPasswords(large, "p", ""); !ok || bytes.Equal(marked, large) {
 		t.Error("a generated NZB did not take the password")
 	}
 }

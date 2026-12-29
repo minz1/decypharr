@@ -31,6 +31,7 @@ type lister struct {
 	exact  bool
 	keys   keyring
 	sealed bool
+	proven bool
 }
 
 type startHeader struct {
@@ -212,7 +213,7 @@ func (l *lister) entries(s streams, files []fileInfo) ([]archive.Entry, error) {
 		return nil, archive.Fail(archive.FaultFormat, "packed data is past the end")
 	}
 	position += startHeaderSize
-	packSizes, subSizes := s.packSizes, s.subSizes
+	packSizes, subSizes, digests := s.packSizes, s.subSizes, s.digests
 	for i := range s.folders {
 		f := &s.folders[i]
 		if len(f.packed) > len(packSizes) {
@@ -226,10 +227,12 @@ func (l *lister) entries(s streams, files []fileInfo) ([]archive.Entry, error) {
 		position += packed.size
 
 		var found []archive.Entry
-		if found, files, err = l.folderEntries(packed, subSizes[:s.numSub[i]], files); err != nil {
+		if found, files, err = l.folderEntries(
+			packed, subSizes[:s.numSub[i]], digests[:s.numSub[i]], files,
+		); err != nil {
 			return nil, err
 		}
-		subSizes = subSizes[s.numSub[i]:]
+		subSizes, digests = subSizes[s.numSub[i]:], digests[s.numSub[i]:]
 		entries = append(entries, found...)
 	}
 	for _, f := range files {
@@ -273,11 +276,12 @@ func (l *lister) packedFolder(f *folder, start int64, sizes []uint64) (packedFol
 func (l *lister) folderEntries(
 	f packedFolder,
 	sizes []uint64,
+	digests []digest,
 	files []fileInfo,
 ) ([]archive.Entry, []fileInfo, error) {
 	var entries []archive.Entry
 	var off int64
-	for _, n := range sizes {
+	for i, n := range sizes {
 		for len(files) > 0 && files[0].empty {
 			files = files[1:]
 		}
@@ -286,6 +290,10 @@ func (l *lister) folderEntries(
 			return nil, nil, l.unreadable()
 		}
 		e := archive.Entry{Path: files[0].name, Size: size, Stored: f.stored, Encrypted: f.encrypted}
+		e.Verified = f.encrypted && l.proven
+		if digests[i].known {
+			e.CRC = &digests[i].crc
+		}
 		files = files[1:]
 		if f.stored {
 			if err := l.place(&e, f, off); err != nil {

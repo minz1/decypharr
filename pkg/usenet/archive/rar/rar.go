@@ -42,6 +42,10 @@ type part struct {
 	dir       bool
 	stored    bool
 	encrypted bool
+	refused   bool
+	verified  bool
+	crc       uint32
+	summed    bool
 	aes       *archive.AES
 }
 
@@ -237,7 +241,7 @@ func (l *lister) predict(vs []*volume) ([]part, bool) {
 			return nil, false
 		}
 		got := vs[i].parts[0]
-		got.aes = want.aes
+		got.aes, got.crc, got.summed = want.aes, want.crc, want.summed
 		if (i == twoByteVolume || i == threeByteVolume) && got.off+got.n == want.off+want.n {
 			want.off, want.n = got.off, got.n
 			ref, refStart = got, l.starts[i]
@@ -283,14 +287,20 @@ func addPart(entries []archive.Entry, open map[string]int, p part) []archive.Ent
 		return entries
 	}
 	open[p.path] = len(entries)
-	return append(entries, archive.Entry{
+	entry := archive.Entry{
 		Path:      p.path,
 		Size:      p.size,
 		Ranges:    []archive.Range{data},
 		Stored:    p.stored,
 		Encrypted: p.encrypted,
 		AES:       p.aes,
-	})
+		Refused:   p.refused,
+		Verified:  p.verified,
+	}
+	if p.summed && !p.after {
+		entry.CRC = &p.crc
+	}
+	return append(entries, entry)
 }
 
 func packedSize(ranges []archive.Range) int64 {

@@ -67,6 +67,7 @@ type streams struct {
 	folders   []folder
 	numSub    []int
 	subSizes  []uint64
+	digests   []digest
 }
 
 type fileInfo struct {
@@ -86,8 +87,9 @@ func (b *buffer) readStreams() streams {
 		id = b.u8()
 	}
 	s.numSub = slices.Repeat([]int{1}, len(s.folders))
+	var written []digest
 	if id == idSubStreamsInfo {
-		b.readSubStreams(&s)
+		written = b.readSubStreams(&s)
 		id = b.u8()
 	} else {
 		for _, f := range s.folders {
@@ -97,7 +99,22 @@ func (b *buffer) readStreams() streams {
 	if id != idEnd {
 		b.fail()
 	}
+	if !b.bad {
+		s.nameDigests(written)
+	}
 	return s
+}
+
+func (s *streams) nameDigests(written []digest) {
+	for i, files := range s.numSub {
+		if files == 1 && s.folders[i].digest.known {
+			s.digests = append(s.digests, s.folders[i].digest)
+			continue
+		}
+		own := make([]digest, files)
+		written = written[copy(own, written):]
+		s.digests = append(s.digests, own...)
+	}
 }
 
 func (b *buffer) readPackInfo(s *streams) {
@@ -155,7 +172,7 @@ func (b *buffer) readFolderSizes(f *folder) {
 	f.size = f.sizes[f.mainOut]
 }
 
-func (b *buffer) readSubStreams(s *streams) {
+func (b *buffer) readSubStreams(s *streams) []digest {
 	id := b.u8()
 	if id == idNumUnpackStream {
 		var sizes int
@@ -165,24 +182,26 @@ func (b *buffer) readSubStreams(s *streams) {
 		}
 		if sizes > len(b.b) {
 			b.fail()
-			return
+			return nil
 		}
 		id = b.u8()
 	}
 	if !b.readSubSizes(s, id == idSize) {
 		b.fail()
-		return
+		return nil
 	}
 	if id == idSize {
 		id = b.u8()
 	}
+	var written []digest
 	for ; id != idEnd; id = b.u8() {
 		if id != idCRC {
 			b.fail()
-			return
+			return nil
 		}
-		b.digests(unnamedDigests(s))
+		written = b.digests(unnamedDigests(s))
 	}
+	return written
 }
 
 func (b *buffer) readSubSizes(s *streams, written bool) bool {

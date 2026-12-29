@@ -37,6 +37,7 @@ const (
 	size4At          = 5
 	data4At          = 7
 	unpacked4At      = 11
+	crc4At           = 16
 	version4At       = 24
 	method4At        = 25
 	nameLen4At       = 26
@@ -218,6 +219,9 @@ func (p *parser4) file(b *block4) (part, error) {
 		dir:       b.flags&file4DirMask == file4DirMask,
 		stored:    method == method4Store || method == method4Raw,
 		encrypted: b.flags&file4Encrypted != 0,
+		crc:       binary.LittleEndian.Uint32(h[crc4At:]),
+		summed:    true,
+		verified:  p.sealed && p.keyProven,
 	}
 	if method == method4Raw {
 		f.size = unknownSize

@@ -295,8 +295,11 @@ func (p *parser5) cryptRecord(record fields, f *part) error {
 		return nil
 	}
 	keys := p.l.derive5(salt, int(kdf[0]))
-	if check != nil && !crypto.VerifyPassword(keys, check) {
-		return wrongPassword()
+	if check != nil {
+		if f.verified = crypto.VerifyPassword(keys, check); !f.verified {
+			f.refused = true
+			return nil
+		}
 	}
 	f.aes = &archive.AES{Key: keys.Key, IV: bytes.Clone(iv)}
 	return nil

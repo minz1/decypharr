@@ -51,11 +51,10 @@ func (m *Manager) AddNewNZB(ctx context.Context, req *ImportRequest) (string, er
 
 func (m *Manager) keepPasswords(req *ImportRequest) {
 	name, inName := manifest.SplitPassword(req.Name)
-	passwords := manifest.Passwords(req.NZBPassword, inName)
-	if len(passwords) == 0 {
+	if req.NZBPassword == "" && inName == "" {
 		return
 	}
-	content, ok := manifest.WithPasswords(req.NZBContent, passwords...)
+	content, ok := manifest.WithPasswords(req.NZBContent, req.NZBPassword, inName)
 	if !ok {
 		m.logger.Warn().Str("name", name).Msg("The NZB cannot hold its password; the archive may not open")
 		return

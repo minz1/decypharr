@@ -61,8 +61,11 @@ func (l *lister) decodeHeader(s *streams) ([]byte, error) {
 			return nil, err
 		}
 	}
-	if f.digest.known && crc32.ChecksumIEEE(data) != f.digest.crc {
-		return nil, l.undecodable()
+	if f.digest.known {
+		if crc32.ChecksumIEEE(data) != f.digest.crc {
+			return nil, l.undecodable()
+		}
+		l.sealed, l.proven = false, l.proven || l.sealed
 	}
 	return data, nil
 }
