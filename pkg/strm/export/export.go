@@ -2,12 +2,13 @@ package export
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
+	"path"
+	"slices"
 	"sync"
 
 	"github.com/rs/zerolog"
@@ -22,15 +23,20 @@ import (
 )
 
 // maxStrmRead bounds .strm content reads; canonical URLs are far smaller.
-const maxStrmRead = 1024
+const maxStrmRead = 8 << 10
 
 type Library interface {
 	Entries() []*library.Entry
 	Entry(itemID string) (*library.Entry, bool)
+	EntryByFolder(folder string) (*library.Entry, bool)
 }
 
 // Reconciler maintains the STRM export tree and its sidecar files.
-// It removes stale files only when their URLs identify them as our exports.
+// It removes stale files only when their URLs name this server and an item
+// the library no longer exports there. treeMu makes each look at the library
+// and the change to the tree that follows from it one step, so a sweep never
+// removes what a concurrent sync published. It is not held while a sidecar
+// downloads; fetching admits one download at a time instead.
 type Reconciler struct {
 	config     *config.Store
 	library    Library
@@ -38,6 +44,8 @@ type Reconciler struct {
 	openStream func(context.Context, *library.Entry, string) (io.ReadCloser, error)
 	logger     zerolog.Logger
 	sweepMu    sync.Mutex
+	treeMu     sync.Mutex
+	fetching   chan struct{}
 }
 
 // NewReconciler creates the export service with its library and stream
@@ -51,7 +59,7 @@ func NewReconciler(
 	logger zerolog.Logger,
 ) *Reconciler {
 	return &Reconciler{group: g, config: cfg, library: entries, openStream: openStream,
-		logger: logger.With().Str("component", "strm").Logger()}
+		fetching: make(chan struct{}, 1), logger: logger.With().Str("component", "strm").Logger()}
 }
 
 // Report is the outcome of a reconcile pass.
@@ -69,14 +77,9 @@ func (r *Report) addError(err error) {
 }
 
 type strmTarget struct {
-	path    string
+	fileID  string
+	name    string
 	content string
-}
-
-// entryDir returns the entry's folder inside the export tree; mirrors the
-// __all__ mount layout.
-func entryDir(cfg *config.Config, entry *library.Entry) string {
-	return filepath.Join(cfg.Strm.Path, entry.Folder)
 }
 
 // desired returns the .strm files and sidecar downloads an entry should have.
@@ -85,7 +88,6 @@ func entryDir(cfg *config.Config, entry *library.Entry) string {
 func (s *Reconciler) desired(entry *library.Entry, rep *Report) ([]strmTarget, []store.LibraryFileSnapshot) {
 	cfg := s.config.Get()
 	base := strm.BaseURL(cfg)
-	dir := entryDir(cfg, entry)
 	maxSidecar := cfg.Strm.SidecarMaxBytes()
 
 	var targets []strmTarget
@@ -93,16 +95,21 @@ func (s *Reconciler) desired(entry *library.Entry, rep *Report) ([]strmTarget, [
 	for _, f := range entry.LiveFiles() {
 		switch {
 		case utils.IsVideoFile(f.Name):
-			path, err := fsutil.JoinName(dir, strm.FileName(f.Name, cfg.Strm.KeepMediaExtension))
-			if err != nil {
+			name := strm.FileName(f.Name, cfg.Strm.KeepMediaExtension)
+			if _, err := fsutil.JoinName("", name); err != nil {
 				rep.addError(fmt.Errorf("strm for %s: %w", entry.ID, err))
 				continue
 			}
 			targets = append(targets, strmTarget{
-				path:    path,
+				fileID:  f.ID,
+				name:    name,
 				content: strm.FileURL(base, cfg.Strm.Secret, entry.ID, f.ID, f.Name),
 			})
 		case cfg.Strm.SidecarsEnabled() && strm.IsSidecar(f.Name) && f.SizeBytes > 0 && f.SizeBytes <= maxSidecar:
+			if _, err := fsutil.JoinName("", f.Name); err != nil {
+				rep.addError(fmt.Errorf("sidecar for %s: %w", entry.ID, err))
+				continue
+			}
 			sidecars = append(sidecars, f)
 		}
 	}
@@ -122,12 +129,8 @@ func (s *Reconciler) SyncEntryAsync(entry *library.Entry) {
 		return
 	}
 	err := s.group.Go("sync "+entry.ID, func(ctx context.Context) error {
-		current, found := s.library.Entry(entry.ID)
-		if !found {
-			return nil
-		}
 		rep := &Report{}
-		s.syncEntry(ctx, current, rep)
+		s.syncEntry(ctx, entry.ID, rep)
 		for _, e := range rep.Errors {
 			s.logger.Warn().Str("entry", entry.Folder).Msg("strm sync: " + e)
 		}
@@ -138,141 +141,158 @@ func (s *Reconciler) SyncEntryAsync(entry *library.Entry) {
 	}
 }
 
-// syncEntry reconciles one entry's folder: (re)write desired .strm files,
-// remove stale ones this entry owns, download missing sidecars. Returns the
-// desired targets so sweeps know which paths are accounted for.
-func (s *Reconciler) syncEntry(ctx context.Context, entry *library.Entry, rep *Report) []strmTarget {
-	if len(entry.Files) == 0 {
+// syncEntry reconciles one entry's folder as the library holds it now:
+// (re)write desired .strm files, remove stale ones this entry owns, download
+// missing sidecars.
+func (s *Reconciler) syncEntry(ctx context.Context, itemID string, rep *Report) {
+	for _, file := range s.writeEntry(itemID, rep) {
+		if ctx.Err() != nil {
+			return
+		}
+		fetched, err := s.syncSidecar(ctx, itemID, file)
+		if err != nil {
+			rep.addError(fmt.Errorf("sidecar %s: %w", file.Name, err))
+			continue
+		}
+		if fetched {
+			rep.Sidecars++
+		}
+	}
+}
+
+func (s *Reconciler) writeEntry(itemID string, rep *Report) []store.LibraryFileSnapshot {
+	s.treeMu.Lock()
+	defer s.treeMu.Unlock()
+	entry, found := s.library.Entry(itemID)
+	if !found || len(entry.Files) == 0 {
 		return nil
 	}
-
 	rep.Entries++
 	targets, sidecars := s.desired(entry, rep)
-	for _, t := range targets {
-		current, err := readStrm(t.path)
-		if err == nil && current == t.content {
+	cfg := s.config.Get()
+	dir, err := openFolder(cfg, entry.Folder, len(targets) > 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return sidecars
+	}
+	if err != nil {
+		rep.addError(fmt.Errorf("export folder %s: %w", entry.Folder, err))
+		return nil
+	}
+	defer dir.Close()
+	for _, target := range targets {
+		if current, ok := readStrm(dir, target.name); ok && current == target.content {
 			rep.Verified++
 			continue
 		}
-		if writeStrmErr := writeStrm(s.config.Get(), t.path, t.content); writeStrmErr != nil {
-			rep.addError(writeStrmErr)
+		if writeErr := writeStrm(dir, cfg.SharedFileModeValue(), target); writeErr != nil {
+			rep.addError(fmt.Errorf("strm %s: %w", target.name, writeErr))
 			continue
 		}
 		rep.Written++
 	}
-	s.removeStale(entry, targets, rep)
-	for _, f := range sidecars {
-		if ctx.Err() != nil {
-			break
-		}
-		s.syncSidecar(ctx, entry, f, rep)
+	s.removeStale(dir, entry, targets, rep)
+	return sidecars
+}
+
+func writeStrm(dir *os.Root, mode fs.FileMode, target strmTarget) error {
+	partial := partialName(target.fileID)
+	if err := stage(dir, partial, mode, func(into io.Writer) error {
+		_, err := io.WriteString(into, target.content)
+		return err
+	}); err != nil {
+		return err
 	}
-	return targets
+	return place(dir, partial, target.name)
 }
 
 // removeStale deletes .strm files in the entry's folder that carry this
 // entry's item ID but are no longer desired (renamed by a repair, naming
 // config changed). Other entries may share the folder name; their files are
 // left alone.
-func (s *Reconciler) removeStale(entry *library.Entry, targets []strmTarget, rep *Report) {
-	keep := make(map[string]struct{}, len(targets))
-	for _, t := range targets {
-		keep[t.path] = struct{}{}
-	}
-	for _, path := range entryStrmFiles(entryDir(s.config.Get(), entry), entry.ID) {
-		if _, ok := keep[path]; ok {
+func (s *Reconciler) removeStale(dir *os.Root, entry *library.Entry, targets []strmTarget, rep *Report) {
+	for _, held := range exports(dir, strm.BaseURL(s.config.Get())) {
+		if held.owner != entry.ID || names(targets, held.name) {
 			continue
 		}
-		if removeErr := os.Remove(path); removeErr != nil {
-			rep.addError(removeErr)
+		if err := dir.Remove(held.name); err != nil {
+			rep.addError(err)
 			continue
 		}
 		rep.Deleted++
 	}
 }
 
-// entryStrmFiles lists the .strm files under dir that point at item ID.
-// Unreadable paths are skipped: they are not provably ours.
-func entryStrmFiles(dir, itemID string) []string {
-	var files []string
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, walkErr error) error {
-		if owner, ok := strmOwner(path, d, walkErr); ok && owner == itemID {
-			files = append(files, path)
-		}
-		return nil
-	})
-	return files
-}
-
-// strmOwner returns the item ID a walked .strm file of ours points at; ok is
-// false for directories, other files, foreign URLs and walk errors.
-func strmOwner(path string, d fs.DirEntry, walkErr error) (string, bool) {
-	if walkErr != nil || d.IsDir() || !strings.EqualFold(filepath.Ext(path), ".strm") {
-		return "", false
-	}
-	content, err := readStrm(path)
-	if err != nil {
-		return "", false
-	}
-	itemID, _, ok := strm.ParseURL(content)
-	return itemID, ok
+func names(targets []strmTarget, name string) bool {
+	return slices.ContainsFunc(targets, func(target strmTarget) bool { return target.name == name })
 }
 
 func (s *Reconciler) syncSidecar(
-	ctx context.Context,
-	entry *library.Entry,
-	file store.LibraryFileSnapshot,
-	rep *Report,
-) {
-	dest, err := fsutil.JoinName(entryDir(s.config.Get(), entry), file.Name)
+	ctx context.Context, itemID string, file store.LibraryFileSnapshot,
+) (bool, error) {
+	select {
+	case s.fetching <- struct{}{}:
+		defer func() { <-s.fetching }()
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+	entry, found := s.library.Entry(itemID)
+	if !found || !holds(entry, file) {
+		return false, nil
+	}
+	cfg := s.config.Get()
+	dir, err := openFolder(cfg, entry.Folder, true)
 	if err != nil {
-		rep.addError(fmt.Errorf("sidecar for %s: %w", entry.ID, err))
-		return
+		return false, err
 	}
-	if fi, statErr := os.Stat(dest); statErr == nil && fi.Size() == file.SizeBytes {
-		return
+	defer dir.Close()
+	if size, ok := regular(dir, file.Name); ok && size == file.SizeBytes {
+		return false, nil
 	}
-	if err = s.downloadSidecar(ctx, entry, file, dest); err != nil {
-		rep.addError(fmt.Errorf("sidecar %s: %w", file.Name, err))
-		return
+	partial := partialName(file.ID)
+	if err = stage(dir, partial, cfg.SharedFileModeValue(), func(into io.Writer) error {
+		return s.fetch(ctx, entry, file, into)
+	}); err != nil {
+		return false, err
 	}
-	rep.Sidecars++
+	return s.publishSidecar(cfg, dir, entry, file, partial)
 }
 
-func (s *Reconciler) downloadSidecar(
-	ctx context.Context,
-	entry *library.Entry,
-	file store.LibraryFileSnapshot,
-	dest string,
+func (s *Reconciler) publishSidecar(
+	cfg *config.Config, dir *os.Root, entry *library.Entry, file store.LibraryFileSnapshot, partial string,
+) (bool, error) {
+	s.treeMu.Lock()
+	defer s.treeMu.Unlock()
+	current, found := s.library.Entry(entry.ID)
+	if found && current.Folder == entry.Folder && holds(current, file) {
+		return true, place(dir, partial, file.Name)
+	}
+	err := dir.Remove(partial)
+	tree, openErr := openTree(cfg, false)
+	if openErr != nil {
+		return false, errors.Join(err, openErr)
+	}
+	prune(tree, entry.Folder)
+	return false, errors.Join(err, tree.Close())
+}
+
+func holds(entry *library.Entry, file store.LibraryFileSnapshot) bool {
+	held, found := entry.File(file.Name)
+	return found && held.ID == file.ID && held.SizeBytes == file.SizeBytes
+}
+
+func (s *Reconciler) fetch(
+	ctx context.Context, entry *library.Entry, file store.LibraryFileSnapshot, into io.Writer,
 ) error {
 	stream, err := s.openStream(ctx, entry, file.Name)
 	if err != nil {
 		return err
 	}
 	defer stream.Close()
-
-	// The export tree is read by media servers running as other users.
-	cfg := s.config.Get()
-	if mkdirErr := fsutil.MkdirShared(filepath.Dir(dest), cfg.SharedDirModeValue()); mkdirErr != nil {
-		return mkdirErr
-	}
-	tmp := dest + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, cfg.SharedFileModeValue())
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(f, io.LimitReader(stream, file.SizeBytes))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
+	n, err := io.Copy(into, io.LimitReader(stream, file.SizeBytes))
 	if err == nil && n != file.SizeBytes {
 		err = fmt.Errorf("short download: %d of %d bytes", n, file.SizeBytes)
 	}
-	if err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dest)
+	return err
 }
 
 // Sweep reconciles the whole export tree: every entry's folder is synced,
@@ -289,35 +309,52 @@ func (s *Reconciler) Sweep(ctx context.Context) (*Report, error) {
 	defer s.sweepMu.Unlock()
 
 	rep := &Report{}
-	owned := make(map[string]struct{})
-	for _, e := range s.library.Entries() {
+	for _, entry := range s.library.Entries() {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return rep, ctxErr
 		}
-		for _, t := range s.syncEntry(ctx, e, rep) {
-			owned[t.path] = struct{}{}
-		}
+		s.syncEntry(ctx, entry.ID, rep)
 	}
-
-	var stale []string
-	_ = filepath.WalkDir(cfg.Strm.Path, func(path string, d fs.DirEntry, walkErr error) error {
-		if _, isOwned := owned[path]; !isOwned {
-			if _, ours := strmOwner(path, d, walkErr); ours {
-				stale = append(stale, path)
-			}
-		}
-		return ctx.Err()
-	})
-	for _, path := range stale {
-		if removeErr := os.Remove(path); removeErr != nil {
-			rep.addError(removeErr)
-			continue
-		}
-		rep.Deleted++
-		pruneEmptyDirs(filepath.Dir(path), cfg.Strm.Path)
+	tree, err := openTree(cfg, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return rep, nil
 	}
-
+	if err != nil {
+		return rep, fmt.Errorf("open the strm folder: %w", err)
+	}
+	defer tree.Close()
+	base := strm.BaseURL(cfg)
+	for _, held := range exports(tree, base) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return rep, ctxErr
+		}
+		s.dropStale(tree, held.name, base, rep)
+	}
 	return rep, nil
+}
+
+func (s *Reconciler) dropStale(tree *os.Root, name, base string, rep *Report) {
+	s.treeMu.Lock()
+	defer s.treeMu.Unlock()
+	owner, ours := ownedBy(tree, name, base)
+	if !ours || s.wanted(owner, name) {
+		return
+	}
+	if err := tree.Remove(name); err != nil {
+		rep.addError(err)
+		return
+	}
+	rep.Deleted++
+	prune(tree, path.Dir(name))
+}
+
+func (s *Reconciler) wanted(itemID, name string) bool {
+	entry, found := s.library.Entry(itemID)
+	if !found {
+		return false
+	}
+	targets, _ := s.desired(entry, &Report{})
+	return path.Dir(name) == entry.Folder && names(targets, path.Base(name))
 }
 
 // SweepAsync runs a background sweep — the regenerate, config-change, and
@@ -355,66 +392,55 @@ func (s *Reconciler) RemoveEntryAsync(entry *library.Entry) {
 	if !s.active() {
 		return
 	}
-	cfg := s.config.Get()
-	dir := entryDir(cfg, entry)
 	err := s.group.Go("remove "+entry.ID, func(context.Context) error {
-		removeEntryFiles(dir, cfg.Strm.Path, entry)
+		s.removeEntry(entry)
 		return nil
 	})
 	if err != nil {
 		// The startup sweep would not find the sidecars, so delete now.
 		s.logger.Debug().Err(err).Str("entry", entry.Folder).Msg("strm remove runs inline")
-		removeEntryFiles(dir, cfg.Strm.Path, entry)
+		s.removeEntry(entry)
 	}
 }
 
-// removeEntryFiles deletes the entry's signed .strm files and sidecars from
-// its folder dir and prunes the folders that become empty up to root.
-func removeEntryFiles(dir, root string, entry *library.Entry) {
-	for _, path := range entryStrmFiles(dir, entry.ID) {
-		_ = os.Remove(path)
+func (s *Reconciler) removeEntry(entry *library.Entry) {
+	s.treeMu.Lock()
+	defer s.treeMu.Unlock()
+	cfg := s.config.Get()
+	tree, err := openTree(cfg, false)
+	if err != nil {
+		s.notRemoved(entry, err)
+		return
 	}
-	// Sidecars carry no signature; remove them by name while we still know
-	// the entry's file list.
-	for _, f := range entry.Files {
-		if !strm.IsSidecar(f.Name) {
+	defer tree.Close()
+	dir, err := fsutil.OpenDir(tree, entry.Folder, cfg.SharedDirModeValue(), false)
+	if err != nil {
+		s.notRemoved(entry, err)
+		return
+	}
+	defer dir.Close()
+	for _, held := range exports(dir, strm.BaseURL(cfg)) {
+		if held.owner == entry.ID && !s.wanted(entry.ID, path.Join(entry.Folder, held.name)) {
+			err = errors.Join(err, dir.Remove(held.name))
+		}
+	}
+	current, shown := s.library.EntryByFolder(entry.Folder)
+	for _, file := range entry.Files {
+		if !strm.IsSidecar(file.Name) || shown && holds(current, file) {
 			continue
 		}
-		if path, err := fsutil.JoinName(dir, f.Name); err == nil {
-			_ = os.Remove(path)
+		if size, ok := regular(dir, file.Name); ok && size == file.SizeBytes {
+			err = errors.Join(err, dir.Remove(file.Name))
 		}
 	}
-	pruneEmptyDirs(dir, root)
-}
-
-// pruneEmptyDirs removes empty directories from dir up to (excluding) root.
-func pruneEmptyDirs(dir, root string) {
-	root = filepath.Clean(root)
-	for dir = filepath.Clean(dir); dir != root && strings.HasPrefix(dir, root+string(filepath.Separator)); dir = filepath.Dir(dir) {
-		if os.Remove(dir) != nil {
-			return // not empty or gone
-		}
-	}
-}
-
-func readStrm(path string) (string, error) {
-	f, err := os.Open(path)
 	if err != nil {
-		return "", err
+		s.notRemoved(entry, err)
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxStrmRead))
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(data)), nil
+	prune(tree, entry.Folder)
 }
 
-// writeStrm writes one .strm file with the shared modes: the export tree is
-// read by media servers running as other users.
-func writeStrm(cfg *config.Config, path, content string) error {
-	if err := fsutil.MkdirShared(filepath.Dir(path), cfg.SharedDirModeValue()); err != nil {
-		return err
+func (s *Reconciler) notRemoved(entry *library.Entry, err error) {
+	if !errors.Is(err, fs.ErrNotExist) {
+		s.logger.Warn().Err(err).Str("entry", entry.Folder).Msg("Could not remove an entry's strm files")
 	}
-	return os.WriteFile(path, []byte(content), cfg.SharedFileModeValue())
 }

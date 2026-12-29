@@ -60,6 +60,30 @@ func (s *shelf) Entries() []*library.Entry {
 	return slices.Clone(s.entries)
 }
 
+func (s *shelf) EntryByFolder(folder string) (*library.Entry, bool) {
+	for _, entry := range s.Entries() {
+		if entry.Folder == folder {
+			return entry, true
+		}
+	}
+	return nil, false
+}
+
+func (s *shelf) set(entries ...*library.Entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.entries = entries
+}
+
+func shelfOf(t *testing.T, m *Reconciler) *shelf {
+	t.Helper()
+	held, ok := m.library.(*shelf)
+	if !ok {
+		t.Fatal("the reconciler has no test library")
+	}
+	return held
+}
+
 func (s *shelf) Entry(itemID string) (*library.Entry, bool) {
 	for _, entry := range s.Entries() {
 		if entry.ID == itemID {
@@ -82,10 +106,7 @@ func testEntry(itemID, name string, files ...string) *library.Entry {
 
 func addStrmTestEntry(t *testing.T, m *Reconciler, itemID, name string, files ...string) *library.Entry {
 	t.Helper()
-	held, ok := m.library.(*shelf)
-	if !ok {
-		t.Fatal("the reconciler has no test library")
-	}
+	held := shelfOf(t, m)
 	entry := testEntry(itemID, name, files...)
 	held.mu.Lock()
 	defer held.mu.Unlock()
@@ -194,7 +215,7 @@ func TestStrmSyncEntryRemovesStaleAfterRename(t *testing.T) {
 	entry := addStrmTestEntry(t, m, infohash, "Show.S01", "Show.S01E01.mkv")
 
 	rep := &Report{}
-	m.syncEntry(context.Background(), entry, rep)
+	m.syncEntry(context.Background(), entry.ID, rep)
 	oldPath := filepath.Join(cfg.Strm.Path, entry.Folder, "Show.S01E01.strm")
 	if _, err := os.Stat(oldPath); err != nil {
 		t.Fatal(err)
@@ -202,15 +223,16 @@ func TestStrmSyncEntryRemovesStaleAfterRename(t *testing.T) {
 
 	// Repair replaces the file under a new name.
 	entry = testEntry(infohash, "Show.S01", "Show.S01E01.Repack.mkv")
-	m.syncEntry(context.Background(), entry, rep)
+	shelfOf(t, m).set(entry)
+	m.syncEntry(context.Background(), entry.ID, rep)
 
 	if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
 		t.Error("stale .strm for renamed file not removed")
 	}
 	newPath := filepath.Join(cfg.Strm.Path, entry.Folder, "Show.S01E01.Repack.strm")
 	content := mustRead(t, newPath)
-	ih, id, ok := strm.ParseURL(content)
-	if !ok || ih != infohash || id != entry.Files[0].ID {
+	named, ok := strm.ParseURL(content)
+	if !ok || named.ItemID != infohash || named.FileID != entry.Files[0].ID {
 		t.Errorf("new .strm content = %q", content)
 	}
 }
@@ -225,7 +247,7 @@ func TestStrmRemoveEntry(t *testing.T) {
 	infohash := "aabbccddeeff00112233445566778899aabbccdd"
 	entry := addStrmTestEntry(t, m, infohash, "Movie.2023", "Movie.2023.mkv")
 	rep := &Report{}
-	m.syncEntry(context.Background(), entry, rep)
+	m.syncEntry(context.Background(), entry.ID, rep)
 
 	dir := filepath.Join(cfg.Strm.Path, entry.Folder)
 	if _, err := os.Stat(filepath.Join(dir, "Movie.2023.strm")); err != nil {
@@ -233,6 +255,7 @@ func TestStrmRemoveEntry(t *testing.T) {
 	}
 
 	// The remove runs as a task of the group; stopping the group waits for it.
+	shelfOf(t, m).set()
 	m.RemoveEntryAsync(entry)
 	m.group.Close()
 	<-m.group.Done()
@@ -288,15 +311,18 @@ func TestRefusedRemoveDeletesInline(t *testing.T) {
 	m := newTestReconcilerOn(t, g)
 	cfg := m.config.Get()
 	infohash := "aabbccddeeff00112233445566778899aabbccdd"
-	entry := addStrmTestEntry(t, m, infohash, "Movie.2023", "Movie.2023.mkv", "Movie.2023.srt")
-	m.syncEntry(t.Context(), entry, &Report{})
+	entry := addStrmTestEntry(t, m, infohash, "Movie.2023", "Movie.2023.mkv", "Movie.2023.srt", "Movie.2023.nfo")
+	m.syncEntry(t.Context(), entry.ID, &Report{})
 	dir := filepath.Join(cfg.Strm.Path, entry.Folder)
 	sidecar := filepath.Join(dir, "Movie.2023.srt")
 	foreign := filepath.Join(dir, "foreign.strm")
-	mustWrite(t, sidecar, "sidecar")
+	resized := filepath.Join(dir, "Movie.2023.nfo")
+	mustWrite(t, sidecar, strings.Repeat("s", int(entry.Files[1].SizeBytes)))
+	mustWrite(t, resized, "written by somebody else")
 	mustWrite(t, foreign, "plex://movie/12345")
 	g.Close()
 	<-g.Done()
+	shelfOf(t, m).set()
 
 	m.RemoveEntryAsync(entry)
 
@@ -305,6 +331,9 @@ func TestRefusedRemoveDeletesInline(t *testing.T) {
 	}
 	if _, err := os.Stat(sidecar); !os.IsNotExist(err) {
 		t.Errorf("sidecar not removed: %v", err)
+	}
+	if got := mustRead(t, resized); got != "written by somebody else" {
+		t.Errorf("a file of another size was taken for the sidecar: %q", got)
 	}
 	if got := mustRead(t, foreign); got != "plex://movie/12345" {
 		t.Errorf("foreign file touched: %q", got)
@@ -317,22 +346,24 @@ func TestSidecarStreamIsCompleteBeforePublication(t *testing.T) {
 		t.Run(body, func(t *testing.T) {
 			t.Parallel()
 			reconciler := newTestReconciler(t)
-			entry := testEntry("entry", "entry")
-			file := store.LibraryFileSnapshot{Name: "movie.srt", SizeBytes: 8}
-			ctx := t.Context()
-			reconciler.openStream = func(gotCtx context.Context, gotEntry *library.Entry, filename string) (io.ReadCloser, error) {
+			entry := addStrmTestEntry(t, reconciler, "entry", "entry", "movie.srt")
+			entry.Files[0].SizeBytes = 8
+			file, ctx := entry.Files[0], t.Context()
+			reconciler.openStream = func(
+				gotCtx context.Context, gotEntry *library.Entry, filename string,
+			) (io.ReadCloser, error) {
 				if gotCtx != ctx || gotEntry != entry || filename != file.Name {
-					t.Fatal("stream request lost its context or identity")
+					t.Error("stream request lost its context or identity")
 				}
 				return io.NopCloser(strings.NewReader(body)), nil
 			}
-			dest := filepath.Join(t.TempDir(), file.Name)
-			err := reconciler.downloadSidecar(ctx, entry, file, dest)
+			dir := filepath.Join(reconciler.config.Get().Strm.Path, entry.Folder)
+			_, err := reconciler.syncSidecar(ctx, entry.ID, file)
 			if body == "complete" {
-				assertSidecarPublished(t, dest, body, err)
+				assertSidecarPublished(t, filepath.Join(dir, file.Name), body, err)
 				return
 			}
-			assertSidecarRejected(t, dest, err)
+			assertSidecarRejected(t, dir, err)
 		})
 	}
 }
@@ -347,16 +378,13 @@ func assertSidecarPublished(t *testing.T, dest, body string, err error) {
 	}
 }
 
-func assertSidecarRejected(t *testing.T, dest string, err error) {
+func assertSidecarRejected(t *testing.T, dir string, err error) {
 	t.Helper()
 	if err == nil {
 		t.Fatal("short sidecar was accepted")
 	}
-	if _, statErr := os.Stat(dest); !os.IsNotExist(statErr) {
-		t.Fatalf("partial sidecar was published: %v", statErr)
-	}
-	if _, statErr := os.Stat(dest + ".part"); !os.IsNotExist(statErr) {
-		t.Fatalf("partial temporary file remains: %v", statErr)
+	if left, readErr := os.ReadDir(dir); readErr != nil || len(left) != 0 {
+		t.Fatalf("the short sidecar left %v, %v", left, readErr)
 	}
 }
 
@@ -372,8 +400,8 @@ func TestStrmSyncKeepsProviderNamesInsideExport(t *testing.T) {
 	parent := addStrmTestEntry(t, m, "aabbccddeeff00112233445566778899aabbccdd", "..", "parent.mkv")
 	sibling := addStrmTestEntry(t, m, "bbbbccddeeff00112233445566778899aabbccdd", "Show", "../sibling.mkv")
 	rep := &Report{}
-	m.syncEntry(t.Context(), parent, rep)
-	m.syncEntry(t.Context(), sibling, rep)
+	m.syncEntry(t.Context(), parent.ID, rep)
+	m.syncEntry(t.Context(), sibling.ID, rep)
 
 	for _, escaped := range []string{
 		filepath.Join(root, "parent.strm"),

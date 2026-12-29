@@ -177,13 +177,17 @@ func (r *Runtime) start(living, ctx context.Context) error {
 	if err := fsutil.MkdirShared(r.config.DownloadRoot, r.config.DirMode); err != nil {
 		return fmt.Errorf("make the download root: %w", err)
 	}
-	if _, err := r.checkRoot(); err != nil {
+	root, err := r.openDownloadRoot()
+	if err != nil {
 		return err
 	}
-	if err := r.executor.Recover(ctx); err != nil {
+	if err = root.Close(); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err = r.executor.Recover(ctx); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
 		return err
 	}
 	group := task.NewRoot(living, "core", r.log)
@@ -192,10 +196,10 @@ func (r *Runtime) start(living, ctx context.Context) error {
 	r.mu.Lock()
 	r.group, r.actors, r.startedAt = group, actors, r.now()
 	r.mu.Unlock()
-	if err := group.GoCritical("outbox", r.executor.Run); err != nil {
+	if err = group.GoCritical("outbox", r.executor.Run); err != nil {
 		return err
 	}
-	if err := r.wakeUnfinished(ctx); err != nil {
+	if err = r.wakeUnfinished(ctx); err != nil {
 		return err
 	}
 	return r.schedulePasses(group)

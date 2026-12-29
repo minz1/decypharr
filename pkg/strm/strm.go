@@ -55,26 +55,42 @@ func BaseURL(cfg *config.Config) string {
 
 // FileURL builds the canonical, signed stream URL for one file.
 func FileURL(base, secret, itemID, fileID, displayName string) string {
-	return fmt.Sprintf("%s/stream/%s/%s/%s?s=%s",
-		base, itemID, fileID, url.PathEscape(displayName), Sign(secret, itemID, fileID))
+	return fmt.Sprintf("%s%s%s/%s/%s?s=%s",
+		base, Route, itemID, fileID, url.PathEscape(displayName), Sign(secret, itemID, fileID))
+}
+
+const Route = "/stream/"
+
+type Identity struct {
+	ItemID string
+	FileID string
 }
 
 // ParseURL extracts the identity from a canonical stream URL. It returns
-// ok=false for anything else (foreign .strm files, legacy WebDAV URLs), keyed
-// on the /stream/{itemID}/{fileID}/{name} path shape: a hex file ID behind an
-// infohash (torrent) or a grab ID (NZB).
-func ParseURL(raw string) (string, string, bool) {
+// ok=false for anything else (legacy WebDAV URLs, other text), keyed on the
+// /stream/{itemID}/{fileID}/{name} path shape: a hex file ID behind an
+// infohash (torrent) or a grab ID (NZB). The shape alone does not say whose
+// server the URL names; Owned does.
+func ParseURL(raw string) (Identity, bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return "", "", false
+		return Identity{}, false
 	}
 	segs := strings.Split(strings.Trim(u.Path, "/"), "/")
 	for i := 0; i+3 < len(segs); i++ {
 		if segs[i] == "stream" && isItemID(segs[i+1]) && isHex(segs[i+2]) {
-			return segs[i+1], segs[i+2], true
+			return Identity{ItemID: segs[i+1], FileID: segs[i+2]}, true
 		}
 	}
-	return "", "", false
+	return Identity{}, false
+}
+
+func Owned(base, raw string) (Identity, bool) {
+	named, ok := ParseURL(raw)
+	if !ok || base == "" {
+		return Identity{}, false
+	}
+	return named, strings.HasPrefix(strings.TrimSpace(raw), base+Route+named.ItemID+"/"+named.FileID+"/")
 }
 
 // minIdentifierLen is the shortest hex identifier (a file ID) a URL carries.

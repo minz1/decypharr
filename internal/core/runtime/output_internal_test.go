@@ -202,8 +202,8 @@ func streamText(fileID string) string {
 
 func TestAKeptDirectoryKeepsNoOutputThatPointsAtNothing(t *testing.T) {
 	t.Parallel()
-	if _, id, ours := strm.ParseURL(streamText(heldID)); !ours || id != heldID {
-		t.Fatalf("the stream text names %q, %v", id, ours)
+	if named, ours := strm.ParseURL(streamText(heldID)); !ours || named.FileID != heldID {
+		t.Fatalf("the stream text names %q, %v", named.FileID, ours)
 	}
 	for name, tc := range map[string]struct {
 		action    profile.DownloadAction
@@ -246,6 +246,34 @@ func TestAKeptDirectoryKeepsNoOutputThatPointsAtNothing(t *testing.T) {
 				t.Errorf("kept %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestGrabCleanupKeepsStreamsThatAreNotItsOwn(t *testing.T) {
+	t.Parallel()
+	r := idle(t, time.Now, func(c *Config) {
+		c.StreamURL = func(itemID string, file store.LibraryFile) string {
+			return strm.FileURL("http://decypharr", "secret", itemID, file.ID, file.Name)
+		}
+	})
+	held := actingOn(t, r, profile.ActionSTRM)
+	dir := held.State.Admission.DownloadDir
+	other := strings.Repeat("9", len(testHash))
+	for name, text := range map[string]string{
+		"own.strm":          streamText(heldID),
+		"other-server.strm": strings.Replace(streamText(heldID), "decypharr", "elsewhere", 1),
+		"other-item.strm":   strings.Replace(streamText(heldID), testHash, other, 1),
+	} {
+		if err := errors.Join(
+			os.MkdirAll(dir, 0o770), os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.dropDangling(t.Context(), held.State); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := entries(t, dir), []string{"other-item.strm", "other-server.strm"}; !slices.Equal(got, want) {
+		t.Errorf("kept %q, want %q", got, want)
 	}
 }
 
