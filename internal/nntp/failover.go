@@ -1,6 +1,7 @@
 package nntp
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,7 +71,7 @@ type failoverState struct {
 	missingIDs       map[string]struct{}
 	missingBackbones map[string]struct{}
 	unproven         bool
-	acquireFailed    bool
+	acquire          acquireFaults
 	transient        error
 }
 
@@ -100,14 +101,15 @@ func (s *failoverState) track(provider config.UsenetProvider, outcome attemptOut
 }
 
 func (s *failoverState) withTransient(err error) error {
-	if s.transient == nil || IsTransientError(err) || classifyAttempt(err) != attemptFatal {
+	earlier := cmp.Or(s.transient, s.acquire.transient)
+	if earlier == nil || IsTransientError(err) || classifyAttempt(err) != attemptFatal {
 		return err
 	}
-	return fmt.Errorf("%w (after another provider failed: %w)", err, s.transient)
+	return fmt.Errorf("%w (after another provider failed: %w)", err, earlier)
 }
 
 func (s *failoverState) provenMissingEverywhere(providers []config.UsenetProvider) bool {
-	if s.unproven || s.acquireFailed {
+	if s.unproven || s.acquire.failed {
 		return false
 	}
 	for _, p := range providers {
@@ -274,7 +276,7 @@ func (c *Client) acquireForFailover(
 	st *failoverState,
 ) (*Connection, config.UsenetProvider, error) {
 	if st.previousHost == "" {
-		return c.acquireAny(ctx, workload, st.exclusions, &st.acquireFailed)
+		return c.acquireAny(ctx, workload, st.exclusions, &st.acquire)
 	}
 	selection := st.exclusions
 	alternate := providerExclusions{hosts: maps.Clone(st.exclusions.hosts), backbones: st.exclusions.backbones}
@@ -282,10 +284,10 @@ func (c *Client) acquireForFailover(
 	if c.hasAnyEligibleProvider(alternate) {
 		selection = alternate
 	}
-	conn, provider, err := c.acquireAny(ctx, workload, selection, &st.acquireFailed)
+	conn, provider, err := c.acquireAny(ctx, workload, selection, &st.acquire)
 	if err != nil && ctx.Err() == nil {
 		// Keep article and exhausted-provider exclusions when alternatives fail.
-		return c.acquireAny(ctx, workload, st.exclusions, &st.acquireFailed)
+		return c.acquireAny(ctx, workload, st.exclusions, &st.acquire)
 	}
 	return conn, provider, err
 }

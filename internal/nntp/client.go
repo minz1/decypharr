@@ -49,7 +49,8 @@ type ProviderPool struct {
 	// single-provider setups keep their fail-fast behavior.
 	dialFailStreak    atomic.Int32
 	dialCooldownUntil atomic.Int64 // clock.now deadline; 0 = no cooldown
-	clock             monoClock    // the owning Client's
+	lastDialErr       atomic.Pointer[error]
+	clock             monoClock // the owning Client's
 }
 
 // maxDialCooldown caps the exponential dial backoff. Kept short relative to
@@ -65,7 +66,8 @@ func (pp *ProviderPool) inDialCooldown() bool {
 	return until != 0 && pp.clock.now() < until
 }
 
-func (pp *ProviderPool) noteDialFailure() {
+func (pp *ProviderPool) noteDialFailure(err error) {
+	pp.lastDialErr.Store(&err)
 	streak := pp.dialFailStreak.Add(1)
 	backoff := min(time.Second<<min(streak-1, maxDialBackoffShift), maxDialCooldown)
 	pp.dialCooldownUntil.Store(pp.clock.now() + int64(backoff))
@@ -691,13 +693,13 @@ func (c *Client) acquireAny(
 	ctx context.Context,
 	workload Workload,
 	exclusions providerExclusions,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, error) {
 	if !workload.valid() {
 		return nil, config.UsenetProvider{}, fmt.Errorf("invalid NNTP workload: %s", workload)
 	}
 	useBackups := !c.hasEligibleProviderInTier(exclusions, false)
-	return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, useBackups, acquireFailed)
+	return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, useBackups, faults)
 }
 
 func (c *Client) hasEligibleProviderInTier(exclusions providerExclusions, backup bool) bool {
@@ -714,11 +716,11 @@ func (c *Client) getAnyAvailableConnectionInTier(
 	workload Workload,
 	exclusions providerExclusions,
 	useBackups bool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, error) {
 	// Phase 1: Non-blocking scan - try to get a free slot from any provider
 	// within the current tier.
-	conn, provider, eligibleCount := c.scanTier(ctx, workload, exclusions, useBackups, acquireFailed)
+	conn, provider, eligibleCount := c.scanTier(ctx, workload, exclusions, useBackups, faults)
 	if conn != nil {
 		return conn, provider, nil
 	}
@@ -739,16 +741,16 @@ func (c *Client) getAnyAvailableConnectionInTier(
 	if !useBackups && workload == WorkloadStreamDemand && c.streamBackupWait > 0 &&
 		c.hasEligibleProviderInTier(exclusions, true) {
 		waitCtx, cancel := context.WithTimeoutCause(ctx, c.streamBackupWait, errStreamBackupWaitElapsed)
-		waited, waitedProvider, err := c.waitForConnection(waitCtx, workload, eligible, acquireFailed)
+		waited, waitedProvider, err := c.waitForConnection(waitCtx, workload, eligible, faults)
 		spillToBackup := errors.Is(context.Cause(waitCtx), errStreamBackupWaitElapsed) && ctx.Err() == nil
 		cancel()
 		if spillToBackup {
 			c.streamBackupSpillovers.Add(1)
-			return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, true, acquireFailed)
+			return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, true, faults)
 		}
 		return waited, waitedProvider, err
 	}
-	return c.waitForConnection(ctx, workload, eligible, acquireFailed)
+	return c.waitForConnection(ctx, workload, eligible, faults)
 }
 
 // scanTier tries every eligible provider of one tier without blocking. It
@@ -764,7 +766,7 @@ func (c *Client) scanTier(
 	workload Workload,
 	exclusions providerExclusions,
 	useBackups bool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, int) {
 	ignoreCooldowns := true
 	for i, p := range c.providers {
@@ -782,6 +784,7 @@ func (c *Client) scanTier(
 		eligibleCount++
 		pp := c.orderedPools[i]
 		if !ignoreCooldowns && !pp.isWarm() {
+			faults.noteCooling(pp)
 			continue // provider cooling down after dial failures; route around it
 		}
 		if !c.tryAcquireSlot(pp, workload) {
@@ -790,7 +793,7 @@ func (c *Client) scanTier(
 		conn, err := c.getOrCreateFromPool(ctx, pp, p, ignoreCooldowns)
 		if err != nil {
 			c.releaseSlot(pp) // Release slot on error, try next provider
-			markAcquireFailed(acquireFailed)
+			faults.note(pp, err)
 			continue
 		}
 		return conn, p, eligibleCount
@@ -808,7 +811,7 @@ func (c *Client) waitForConnection(
 	ctx context.Context,
 	workload Workload,
 	eligible []*ProviderPool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, error) {
 	w := c.newQueuedWaiter(workload, eligible)
 
@@ -827,7 +830,7 @@ func (c *Client) waitForConnection(
 		}
 		c.register(w)
 
-		scan := c.scanEligible(ctx, workload, eligible, acquireFailed)
+		scan := c.scanEligible(ctx, workload, eligible, faults)
 		if scan.conn != nil {
 			c.deregister(w)
 			c.finishWait(w, admissionSucceeded)
@@ -855,7 +858,7 @@ func (c *Client) waitForConnection(
 				return conn, pp.config, nil
 			}
 			c.releaseSlot(pp)
-			markAcquireFailed(acquireFailed)
+			faults.note(pp, err)
 			if !errors.Is(err, errDialCooldown) {
 				lastErr = err
 			}
@@ -884,12 +887,13 @@ func (c *Client) scanEligible(
 	ctx context.Context,
 	workload Workload,
 	eligible []*ProviderPool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) eligibleScan {
 	var scan eligibleScan
 	ignoreCooldowns := !slices.ContainsFunc(eligible, (*ProviderPool).isWarm)
 	for _, pp := range eligible {
 		if !ignoreCooldowns && !pp.isWarm() {
+			faults.noteCooling(pp)
 			continue
 		}
 		if !c.tryAcquireSlot(pp, workload) {
@@ -902,7 +906,7 @@ func (c *Client) scanEligible(
 			return scan
 		}
 		c.releaseSlot(pp)
-		markAcquireFailed(acquireFailed)
+		faults.note(pp, err)
 		if errors.Is(err, errDialCooldown) {
 			// Raced into a cooldown (pool drained after the isWarm check):
 			// wait it out, don't surface it.
@@ -917,9 +921,35 @@ func (c *Client) scanEligible(
 	return scan
 }
 
-func markAcquireFailed(flag *bool) {
-	if flag != nil {
-		*flag = true
+type acquireFaults struct {
+	failed    bool
+	transient error
+}
+
+func (f *acquireFaults) note(pp *ProviderPool, err error) {
+	if f == nil {
+		return
+	}
+	f.failed = true
+	if errors.Is(err, errDialCooldown) {
+		f.noteCooling(pp)
+		return
+	}
+	f.keep(err)
+}
+
+func (f *acquireFaults) noteCooling(pp *ProviderPool) {
+	if f == nil {
+		return
+	}
+	if err := pp.lastDialErr.Load(); err != nil {
+		f.keep(*err)
+	}
+}
+
+func (f *acquireFaults) keep(err error) {
+	if f.transient == nil && IsTransientError(err) {
+		f.transient = err
 	}
 }
 
@@ -1039,7 +1069,7 @@ func (c *Client) dial(ctx context.Context, pp *ProviderPool, provider config.Use
 	conn, err := c.createConnection(dialCtx, provider)
 	if err != nil {
 		if dialCtx.Err() == nil {
-			pp.noteDialFailure()
+			pp.noteDialFailure(err)
 		} else if c.stopped() {
 			return nil, task.ErrStopped
 		}

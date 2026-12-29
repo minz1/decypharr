@@ -120,3 +120,38 @@ func TestAConnectionLimitIsTransientAndADenialIsNot(t *testing.T) {
 		})
 	}
 }
+
+func TestADenialHidesNoFailedDialOfAnotherProvider(t *testing.T) {
+	t.Parallel()
+	const denied = "502 Permission denied"
+	for name, tc := range map[string]struct {
+		first func(t *testing.T) int
+		want  bool
+	}{
+		"dial refused": {deadPort, true},
+		"greeted busy": {func(t *testing.T) int { return scriptedPort(t, func() {}, "400 try later") }, true},
+		"greeted with a denial": {
+			func(t *testing.T) int { return scriptedPort(t, func() {}, denied) }, false,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client := clientOf(t,
+				config.UsenetProvider{Host: "127.0.0.1", Port: tc.first(t), MaxConnections: 1, Priority: 1},
+				config.UsenetProvider{
+					Host: "localhost", Port: scriptedPort(t, func() {}, ready, denied, denied),
+					MaxConnections: 1, Priority: 2,
+				},
+			)
+			for _, when := range []string{"on the failed dial", "while the provider cools down"} {
+				err := statOnce(t, client)
+				if !errors.Is(err, &Error{Type: ErrorTypePermissionDenied}) {
+					t.Fatalf("%s: error %v lost the denial", when, err)
+				}
+				if IsTransientError(err) != tc.want {
+					t.Fatalf("%s: transient = %v for %v, want %v", when, !tc.want, err, tc.want)
+				}
+			}
+		})
+	}
+}
