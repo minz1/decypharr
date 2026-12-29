@@ -109,6 +109,51 @@
             installPhase = "touch $out";
             postInstall = "";
           });
+          module =
+            let
+              evaluate = service: (lib.nixosSystem {
+                inherit system;
+                modules = [
+                  self.nixosModules.default
+                  {
+                    boot.isContainer = true;
+                    system.stateVersion = lib.trivial.release;
+                    services.decypharr = { enable = true; package = pkgs.hello; } // service;
+                  }
+                ];
+              }).config;
+              failures = held: lib.filter (check: !check.assertion) held.assertions;
+              profiles = [
+                {
+                  name = "sonarr";
+                  arr = { type = "sonarr"; host = "http://sonarr:8989"; apiKeyEnv = "SONARR_KEY"; importWebhook = true; };
+                }
+                { name = "manual"; category = "tools"; downloadAction = "download"; downloadUncached = true; }
+              ];
+              held = evaluate { inherit profiles; };
+              retired = evaluate { settings = { arrs = [ ]; hearsay = { }; }; };
+              wanted = [
+                {
+                  name = "sonarr";
+                  category = "sonarr";
+                  download_action = "symlink";
+                  download_uncached = false;
+                  arr = {
+                    type = "sonarr";
+                    host = "http://sonarr:8989";
+                    api_key_env = "SONARR_KEY";
+                    auto_fail_bad_releases = false;
+                    import_webhook = true;
+                  };
+                }
+                { name = "manual"; category = "tools"; download_action = "download"; download_uncached = true; }
+              ];
+            in
+            assert held.services.decypharr.settings.profiles == wanted;
+            assert failures held == [ ];
+            assert lib.length (failures retired) == 1;
+            assert lib.hasInfix "arrs, hearsay" (lib.head (failures retired)).message;
+            pkgs.runCommand "decypharr-module" { } "touch $out";
           templates = pkgs.runCommand "decypharr-templates" {
             nativeBuildInputs = [ pkgs.djlint ];
             src = lib.fileset.toSource {

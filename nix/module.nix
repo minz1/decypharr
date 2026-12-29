@@ -4,6 +4,94 @@ let
   cfg = config.services.decypharr;
   format = pkgs.formats.json { };
   configFile = format.generate "decypharr-config.json" cfg.settings;
+
+  retiredSettings = lib.intersectLists (lib.attrNames cfg.settings) [
+    "arrs"
+    "categories"
+    "category_download_actions"
+    "default_download_action"
+    "hearsay"
+    "qbittorrent"
+    "queue_cleanup"
+  ];
+
+  profileArr = lib.types.submodule {
+    options = {
+      type = lib.mkOption {
+        type = lib.types.enum [ "sonarr" "radarr" "lidarr" "readarr" ];
+        description = "Which Arr this is.";
+      };
+      host = lib.mkOption {
+        type = lib.types.str;
+        description = "Base URL of the Arr.";
+        example = "http://localhost:8989";
+      };
+      apiKeyEnv = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        description = ''
+          Name of the environment variable that holds the Arr's API key. Leave
+          it empty to set DECYPHARR_PROFILES__<NAME>__API_KEY in
+          environmentFiles instead, where <NAME> is the profile name in upper
+          case with every other character than A-Z and 0-9 turned into "_".
+        '';
+        example = "SONARR_API_KEY";
+      };
+      autoFailBadReleases = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Blocklist a release that turns out bad in the Arr, which then searches for another one.";
+      };
+      importWebhook = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Accept the Arr's import webhook at /webhooks/arr/<profile name>.";
+      };
+    };
+  };
+
+  clientProfile = lib.types.submodule ({ config, ... }: {
+    options = {
+      name = lib.mkOption {
+        type = lib.types.str;
+        description = "Name of the profile.";
+        example = "sonarr";
+      };
+      category = lib.mkOption {
+        type = lib.types.str;
+        default = config.name;
+        defaultText = lib.literalExpression "name";
+        description = "qBittorrent and SABnzbd category that selects this profile, and its folder under downloadFolder.";
+      };
+      downloadAction = lib.mkOption {
+        type = lib.types.enum [ "symlink" "download" "strm" "none" ];
+        default = "symlink";
+        description = "What a finished download leaves in the download folder.";
+      };
+      downloadUncached = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = "Accept torrents the debrid provider has not cached yet.";
+      };
+      arr = lib.mkOption {
+        type = lib.types.nullOr profileArr;
+        default = null;
+        description = "The Arr that sends downloads with this category, if any.";
+      };
+    };
+  });
+
+  profileSettings = p: {
+    inherit (p) name category;
+    download_action = p.downloadAction;
+    download_uncached = p.downloadUncached;
+  } // lib.optionalAttrs (p.arr != null) {
+    arr = {
+      inherit (p.arr) type host;
+      auto_fail_bad_releases = p.arr.autoFailBadReleases;
+      import_webhook = p.arr.importWebhook;
+    } // lib.optionalAttrs (p.arr.apiKeyEnv != "") { api_key_env = p.arr.apiKeyEnv; };
+  };
 in
 {
   options.services.decypharr = {
@@ -100,7 +188,7 @@ in
         Use agenix or sops-nix to manage these. Variables follow the
         DECYPHARR_ prefix convention, e.g.:
           DECYPHARR_DEBRIDS__0__API_KEY=abc123
-          DECYPHARR_ARRS__0__TOKEN=xyz
+          DECYPHARR_PROFILES__SONARR__API_KEY=xyz
       '';
       example = [ "/run/secrets/decypharr.env" ];
     };
@@ -170,7 +258,7 @@ in
     refreshInterval = lib.mkOption {
       type = lib.types.str;
       default = "30s";
-      description = "How often decypharr polls debrid for status changes. Maps to DECYPHARR_REFRESH_INTERVAL.";
+      description = "Has no effect: every download is polled on its own schedule. Kept so existing configurations still evaluate; setting it logs a warning.";
     };
 
     maxDownloads = lib.mkOption {
@@ -182,13 +270,13 @@ in
     skipPreCache = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Skip pre-caching files after adding. Maps to DECYPHARR_SKIP_PRE_CACHE.";
+      description = "Has no effect: decypharr does not pre-cache files. Kept so existing configurations still evaluate; setting it logs a warning.";
     };
 
     alwaysRmTrackerUrls = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Always strip tracker URLs from torrents before sending to debrid. Maps to DECYPHARR_ALWAYS_RM_TRACKER_URLS.";
+      description = "Has no effect: decypharr has no tracker URL switch. Kept so existing configurations still evaluate; setting it logs a warning.";
     };
 
     retries = lib.mkOption {
@@ -224,7 +312,7 @@ in
     fixNzbSizes = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "One-shot flag to recompute NZB file sizes in the store. Maps to DECYPHARR_FIX_NZB_SIZES=1.";
+      description = "Has no effect: decypharr has no NZB size repair. Kept so existing configurations still evaluate; setting it logs a warning.";
     };
 
     # -------------------------------------------------------------------------
@@ -350,7 +438,7 @@ in
           availabilitySamplePercent = lib.mkOption {
             type = lib.types.int;
             default = 0;
-            description = "Percentage of segments to check for availability (0 = use default of 10). Maps to DECYPHARR_USENET__AVAILABILITY_SAMPLE_PERCENT.";
+            description = "Has no effect: decypharr chooses the articles it checks. Kept so existing configurations still evaluate; setting it logs a warning.";
           };
           maxConcurrentNZB = lib.mkOption {
             type = lib.types.int;
@@ -375,7 +463,7 @@ in
           importAvailabilitySamplePercent = lib.mkOption {
             type = lib.types.int;
             default = 0;
-            description = "Segment check % when adding an NZB (0 = default 1%). Maps to DECYPHARR_USENET__IMPORT_AVAILABILITY_SAMPLE_PERCENT.";
+            description = "Has no effect: decypharr chooses the articles it checks. Kept so existing configurations still evaluate; setting it logs a warning.";
           };
         };
       };
@@ -657,8 +745,36 @@ in
     };
 
     # -------------------------------------------------------------------------
+    # Client profiles
+    # -------------------------------------------------------------------------
+
+    profiles = lib.mkOption {
+      type = lib.types.listOf clientProfile;
+      default = [ ];
+      description = ''
+        Client profiles: one per qBittorrent and SABnzbd category. Written to
+        settings.profiles. With none set, decypharr offers the categories
+        sonarr and radarr with symlinks and no Arr connection.
+      '';
+      example = lib.literalExpression ''
+        [
+          {
+            name = "sonarr";
+            arr = {
+              type = "sonarr";
+              host = "http://localhost:8989";
+              autoFailBadReleases = true;
+              importWebhook = true;
+            };
+          }
+          { name = "manual"; downloadAction = "download"; downloadUncached = true; }
+        ]
+      '';
+    };
+
+    # -------------------------------------------------------------------------
     # Full structured config (written to config.json)
-    # Use this for debrids, arrs, usenet, mount type/path, and anything
+    # Use this for debrids, usenet, mount type/path, and anything
     # not covered by the scalar options above.
     # Secret values (API keys, tokens) belong in environmentFiles.
     # -------------------------------------------------------------------------
@@ -670,7 +786,8 @@ in
         Full decypharr config, serialised to config.json at service start.
         Scalar options above take precedence via env vars (they override config.json).
 
-        Put structured config here: mount type, debrids list, arrs list, usenet providers.
+        Put structured config here: mount type, debrids list, usenet providers, repair and
+        prune. Client profiles have their own option, services.decypharr.profiles.
         A usenet provider whose TLS certificate names a different host sets
         `tls_server_name` to that name; certificates are always verified.
         Do NOT put secrets here — they end up in the Nix store.
@@ -689,17 +806,10 @@ in
               # api_key via environmentFiles: DECYPHARR_DEBRIDS__0__API_KEY=...
             }
           ];
-          arrs = [
-            {
-              name = "sonarr";
-              host = "http://sonarr:8989";
-              # token via environmentFiles: DECYPHARR_ARRS__0__TOKEN=...
-            }
-            {
-              name = "radarr";
-              host = "http://radarr:7878";
-            }
-          ];
+          repair = {
+            enabled = true;
+            interval = "24h";
+          };
         }
       '';
     };
@@ -712,7 +822,29 @@ in
       ++ lib.optional cfg.usenet.skipRepair
         "services.decypharr.usenet.skipRepair has no effect: decypharr does not run par2 repair."
       ++ lib.optional cfg.yencPureGo
-        "services.decypharr.yencPureGo has no effect: decypharr has no pure-Go yEnc switch.";
+        "services.decypharr.yencPureGo has no effect: decypharr has no pure-Go yEnc switch."
+      ++ lib.optional (cfg.refreshInterval != "30s")
+        "services.decypharr.refreshInterval has no effect: every download is polled on its own schedule."
+      ++ lib.optional cfg.skipPreCache
+        "services.decypharr.skipPreCache has no effect: decypharr does not pre-cache files."
+      ++ lib.optional cfg.alwaysRmTrackerUrls
+        "services.decypharr.alwaysRmTrackerUrls has no effect: decypharr has no tracker URL switch."
+      ++ lib.optional cfg.fixNzbSizes
+        "services.decypharr.fixNzbSizes has no effect: decypharr has no NZB size repair."
+      ++ lib.optional (cfg.usenet.availabilitySamplePercent != 0)
+        "services.decypharr.usenet.availabilitySamplePercent has no effect: decypharr chooses the articles it checks."
+      ++ lib.optional (cfg.usenet.importAvailabilitySamplePercent != 0)
+        "services.decypharr.usenet.importAvailabilitySamplePercent has no effect: decypharr chooses the articles it checks.";
+
+    assertions = [
+      {
+        assertion = retiredSettings == [ ];
+        message = ''
+          services.decypharr.settings sets ${lib.concatStringsSep ", " retiredSettings}, which decypharr no longer reads.
+          Describe each Arr and its category as an entry of services.decypharr.profiles.
+        '';
+      }
+    ];
 
     # Merge rclone submodule options into settings.mount.rclone so they land
     # in config.json without requiring the user to duplicate them in settings.
@@ -747,6 +879,7 @@ in
         // lib.optionalAttrs r.useMmap                   { use_mmap = true; }
         // lib.optionalAttrs (r.asyncRead != null)       { async_read = r.asyncRead; };
       in lib.optionalAttrs (base != { }) { mount.rclone = base; })
+      (lib.mkIf (cfg.profiles != [ ]) { profiles = map profileSettings cfg.profiles; })
     ];
 
     boot.kernelModules = [ "fuse" ];
@@ -788,9 +921,6 @@ in
         DECYPHARR_USE_AUTH                           = if cfg.useAuth then "true" else "false";
         DECYPHARR_ENABLE_WEBDAV_AUTH                 = if cfg.enableWebdavAuth then "true" else "false";
         DECYPHARR_DOWNLOAD_FOLDER                    = cfg.downloadFolder;
-        DECYPHARR_REFRESH_INTERVAL                   = cfg.refreshInterval;
-        DECYPHARR_SKIP_PRE_CACHE                     = if cfg.skipPreCache then "true" else "false";
-        DECYPHARR_ALWAYS_RM_TRACKER_URLS             = if cfg.alwaysRmTrackerUrls then "true" else "false";
         DECYPHARR_RETRIES                            = toString cfg.retries;
         DECYPHARR_MIN_FILE_SIZE                      = cfg.minFileSize;
         DECYPHARR_MAX_FILE_SIZE                      = cfg.maxFileSize;
@@ -816,10 +946,6 @@ in
         DECYPHARR_MOUNT__DFS__GID                    = toString cfg.dfs.gid;
       } // lib.optionalAttrs (cfg.usenet.maxConnections != 0) {
         DECYPHARR_USENET__MAX_CONNECTIONS            = toString cfg.usenet.maxConnections;
-      } // lib.optionalAttrs (cfg.usenet.availabilitySamplePercent != 0) {
-        DECYPHARR_USENET__AVAILABILITY_SAMPLE_PERCENT = toString cfg.usenet.availabilitySamplePercent;
-      } // lib.optionalAttrs (cfg.usenet.importAvailabilitySamplePercent != 0) {
-        DECYPHARR_USENET__IMPORT_AVAILABILITY_SAMPLE_PERCENT = toString cfg.usenet.importAvailabilitySamplePercent;
       } // lib.filterAttrs (_: v: v != "") {
         DECYPHARR_USENET__READ_AHEAD                 = cfg.usenet.readAhead;
         DECYPHARR_USENET__PROCESSING_TIMEOUT         = cfg.usenet.processingTimeout;
@@ -851,8 +977,6 @@ in
         DECYPHARR_SMB__REQUIRE_SIGNING               = "true";
       } // lib.optionalAttrs cfg.enablePprof {
         ENABLE_PPROF                                 = "1";
-      } // lib.optionalAttrs cfg.fixNzbSizes {
-        DECYPHARR_FIX_NZB_SIZES                      = "1";
         # DECYPHARR_SECRET_KEY should be set via environmentFiles — it is a session secret.
       });
 
