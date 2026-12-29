@@ -11,6 +11,7 @@ const gzipLevel = 5
 
 func (s *Server) WebRoutes() http.Handler {
 	r := chi.NewRouter()
+	r.Use(s.sameOriginMiddleware)
 
 	// Apply setup redirect middleware globally
 	r.Use(s.setupRedirectMiddleware)

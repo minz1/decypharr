@@ -59,6 +59,15 @@ missing there. Keep a backup of the whole data directory until you no longer pla
 2. Check token in `/config/config.json` (`api_token` field)
 3. Ensure Authorization header format: `Bearer YOUR_TOKEN`
 
+### "The request comes from another site"
+
+Decypharr compares the address in the browser with the `Host` header it receives. A reverse proxy without HTTPS that
+replaces that header makes them differ. Let the proxy pass the original one, for example in nginx:
+
+```nginx
+proxy_set_header Host $http_host;
+```
+
 ## Mount Issues
 
 ### Mount point empty

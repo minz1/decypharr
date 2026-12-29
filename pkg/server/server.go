@@ -186,6 +186,7 @@ func New(
 		r.Handle("/sabnzbd/*", http.StripPrefix(base+"/sabnzbd", compat.sabnzbd))
 
 		r.Group(func(r chi.Router) {
+			r.Use(s.sameOriginMiddleware)
 			r.Use(s.authMiddleware)
 
 			// logs

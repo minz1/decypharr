@@ -16,6 +16,11 @@ curl -H "Authorization: Bearer YOUR_API_TOKEN" \
 
 Get API token from **Settings** → **Auth** after login.
 
+A browser that is logged in sends its session cookie along by itself. So that another web site cannot use it, a request
+that changes something is refused with `403 Forbidden` when the browser says it comes from another site. This also holds
+for the qBittorrent endpoints. Scripts, Sonarr and Radarr send no such headers and are not affected, and neither are
+requests with a `Bearer` or `Token` authorization.
+
 ## Endpoints
 
 ### GET /version
