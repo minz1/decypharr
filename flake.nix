@@ -131,6 +131,14 @@
                 { name = "manual"; category = "tools"; downloadAction = "download"; downloadUncached = true; }
               ];
               held = evaluate { inherit profiles; };
+              arrNamed = name: apiKeyEnv: {
+                inherit name;
+                arr = { type = "sonarr"; host = "http://sonarr:8989"; inherit apiKeyEnv; };
+              };
+              colliding = evaluate { profiles = [ (arrNamed "sonarr-hd" "") (arrNamed "sonarr_hd" "") ]; };
+              apart = evaluate {
+                profiles = [ (arrNamed "sonarr-hd" "") (arrNamed "sonarr_hd" "SECOND_KEY") { name = "sonarr hd"; } ];
+              };
               retired = evaluate { settings = { arrs = [ ]; hearsay = { }; }; };
               wanted = [
                 {
@@ -153,6 +161,10 @@
             assert failures held == [ ];
             assert lib.length (failures retired) == 1;
             assert lib.hasInfix "arrs, hearsay" (lib.head (failures retired)).message;
+            assert lib.length (failures colliding) == 1;
+            assert lib.hasInfix "sonarr-hd and sonarr_hd all read DECYPHARR_PROFILES__SONARR_HD__API_KEY"
+              (lib.head (failures colliding)).message;
+            assert failures apart == [ ];
             pkgs.runCommand "decypharr-module" { } "touch $out";
           templates = pkgs.runCommand "decypharr-templates" {
             nativeBuildInputs = [ pkgs.djlint ];

@@ -499,15 +499,18 @@ happens to the grabs that arrive with its category, and it can hold the connecti
 |--------------------------|----------------------------------------------------------------------------|----------|
 | `type`                   | `sonarr`, `radarr`, `lidarr` or `readarr`                                  | Required |
 | `host`                   | Absolute `http` or `https` URL of the Arr                                  | Required |
-| `api_key_env`            | Name of the environment variable that holds the Arr API key                | —        |
-| `api_key`                | The Arr API key itself. It wins over `api_key_env`                         | —        |
+| `api_key_env`            | Name of the environment variable that holds the Arr API key. It wins over `api_key` when the variable is set | — |
+| `api_key`                | The Arr API key itself                                                     | —        |
 | `auto_fail_bad_releases` | Mark a grab failed in the Arr when its release is proven bad, so the Arr blocklists it | `false` |
 | `import_webhook`         | Accept import webhooks from this Arr. See [Import webhook](../arrs/#import-webhook) | `false` |
 
 One of `api_key_env` and `api_key` is required for an Arr. To keep the key out of `config.json` you can also set
 `DECYPHARR_PROFILES__<NAME>__API_KEY`, where `<NAME>` is the profile name in upper case with every character other
 than a letter or a digit replaced by `_`. The profile `sonarr-4k` reads `DECYPHARR_PROFILES__SONARR_4K__API_KEY`.
-The profile must already have an `arr` block with a key or an `api_key_env`.
+That variable replaces `api_key`, and is not read for a profile that sets `api_key_env`.
+
+Two profiles whose names give the same variable, such as `sonarr-4k` and `sonarr_4k`, do not load while both have an
+`arr` without `api_key_env`: one key would go to both Arrs. Rename one of them, or give it an `api_key_env`.
 
 When `profiles` is missing, Decypharr starts with two profiles, `sonarr` and `radarr`, that use symlinks and have no
 Arr connection.

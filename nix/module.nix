@@ -15,6 +15,17 @@ let
     "queue_cleanup"
   ];
 
+  profileKeyVariable = name:
+    let
+      kept = lib.stringAsChars (c: if builtins.match "[A-Z0-9]" c == null then "_" else c) (lib.toUpper name);
+    in
+    "DECYPHARR_PROFILES__${kept}__API_KEY";
+
+  derivedKeyProfiles = lib.groupBy (p: profileKeyVariable p.name)
+    (lib.filter (p: (p.arr or null) != null && (p.arr.api_key_env or "") == "") (cfg.settings.profiles or [ ]));
+
+  sharedKeyVariables = lib.filterAttrs (_: held: lib.length held > 1) derivedKeyProfiles;
+
   profileArr = lib.types.submodule {
     options = {
       type = lib.mkOption {
@@ -34,6 +45,8 @@ let
           it empty to set DECYPHARR_PROFILES__<NAME>__API_KEY in
           environmentFiles instead, where <NAME> is the profile name in upper
           case with every other character than A-Z and 0-9 turned into "_".
+          That variable is not read when this option is set. Two profiles that
+          leave this empty must not share a <NAME>.
         '';
         example = "SONARR_API_KEY";
       };
@@ -843,6 +856,12 @@ in
           services.decypharr.settings sets ${lib.concatStringsSep ", " retiredSettings}, which decypharr no longer reads.
           Describe each Arr and its category as an entry of services.decypharr.profiles.
         '';
+      }
+      {
+        assertion = sharedKeyVariables == { };
+        message = lib.concatStringsSep "\n" (lib.mapAttrsToList
+          (variable: held: "services.decypharr.profiles: ${lib.concatMapStringsSep " and " (p: p.name) held} all read ${variable}; rename one or set its arr.apiKeyEnv.")
+          sharedKeyVariables);
       }
     ];
 

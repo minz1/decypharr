@@ -75,10 +75,12 @@ func (a ArrConfig) Validate() error {
 }
 
 func (a ArrConfig) Key(lookupEnv func(string) string) string {
-	if a.APIKey != "" || a.APIKeyEnv == "" || lookupEnv == nil {
-		return a.APIKey
+	if a.APIKeyEnv != "" && lookupEnv != nil {
+		if named := strings.TrimSpace(lookupEnv(a.APIKeyEnv)); named != "" {
+			return named
+		}
 	}
-	return strings.TrimSpace(lookupEnv(a.APIKeyEnv))
+	return a.APIKey
 }
 
 type Profile struct {

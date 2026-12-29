@@ -18,6 +18,8 @@ const (
 	maxEnvAPIKeys   = 20
 )
 
+const envPrefix = "DECYPHARR_"
+
 // env reads DECYPHARR_* overrides through an injected lookup.
 type env struct {
 	lookup LookupEnv
@@ -28,7 +30,7 @@ func (e env) get(key string) string {
 	if e.lookup == nil {
 		return ""
 	}
-	v, _ := e.lookup("DECYPHARR_" + key)
+	v, _ := e.lookup(envPrefix + key)
 	return v
 }
 

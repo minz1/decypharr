@@ -46,6 +46,8 @@ func TestInvalidProfilesDoNotLoad(t *testing.T) {
 	for name, text := range map[string]string{
 		"two profiles share a category": `[{"name":"a","category":"tv"},{"name":"b","category":"TV"}]`,
 		"an arr has no key":             `[{"name":"a","arr":{"type":"sonarr","host":"http://sonarr:8989"}}]`,
+		"two keys share a variable": `[{"name":"sonarr-hd","arr":{"type":"sonarr","host":"http://a","api_key":"a"}},
+			{"name":"sonarr_hd","arr":{"type":"sonarr","host":"http://b","api_key":"b"}}]`,
 		"an unknown action":             `[{"name":"a","download_action":"hardlink"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -59,6 +61,31 @@ func TestInvalidProfilesDoNotLoad(t *testing.T) {
 				t.Errorf("loading reported %v", err)
 			}
 		})
+	}
+}
+
+func TestProfileKeySources(t *testing.T) {
+	t.Parallel()
+	arr := func(keyEnv string) *profile.ArrConfig {
+		return &profile.ArrConfig{Type: profile.ArrSonarr, Host: "http://sonarr:8989", APIKeyEnv: keyEnv, APIKey: "inline"}
+	}
+	c := &Config{Profiles: []profile.Profile{
+		{Name: "sonarr-hd", Arr: arr("")}, {Name: "sonarr_hd", Arr: arr("SECOND_KEY")}, {Name: "sonarr hd"},
+	}}
+	if err := c.validateProfileEnvVars(); err != nil {
+		t.Fatalf("only one of these reads the shared variable: %v", err)
+	}
+	c.applyProfileEnvVars(env{lookup: MapEnv(map[string]string{
+		"DECYPHARR_PROFILES__SONARR_HD__API_KEY": "derived",
+	})})
+	lookup := func(name string) string { return map[string]string{"SECOND_KEY": "named"}[name] }
+	for i, want := range []string{"derived", "named"} {
+		if got := c.Profiles[i].Arr.Key(lookup); got != want {
+			t.Errorf("%s uses the key %q, want %q", c.Profiles[i].Name, got, want)
+		}
+	}
+	if got := c.Profiles[1].Arr.APIKey; got != "inline" {
+		t.Errorf("the derived variable replaced the key of a profile that names its own with %q", got)
 	}
 }
 

@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -40,10 +41,31 @@ func ProfileKeyEnv(name string) string {
 
 func (c *Config) applyProfileEnvVars(e env) {
 	for i := range c.Profiles {
-		if arr := c.Profiles[i].Arr; arr != nil {
+		if arr := c.Profiles[i].Arr; readsProfileKeyEnv(arr) {
 			e.envString(ProfileKeyEnv(c.Profiles[i].Name), &arr.APIKey)
 		}
 	}
+}
+
+func readsProfileKeyEnv(arr *profile.ArrConfig) bool { return arr != nil && arr.APIKeyEnv == "" }
+
+func (c *Config) validateProfileEnvVars() error {
+	var problems []error
+	owners := map[string]string{}
+	for i, p := range c.Profiles {
+		if !readsProfileKeyEnv(p.Arr) {
+			continue
+		}
+		key := ProfileKeyEnv(p.Name)
+		if owner, taken := owners[key]; taken {
+			problems = append(problems, fmt.Errorf(
+				"profiles[%d] %q: its API key variable %s%s is also the one of %q; rename one or set arr.api_key_env",
+				i, p.Name, envPrefix, key, owner))
+			continue
+		}
+		owners[key] = p.Name
+	}
+	return errors.Join(problems...)
 }
 
 func DebridAccountID(debridName string) string { return debridName }

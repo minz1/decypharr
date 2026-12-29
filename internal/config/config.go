@@ -264,6 +264,9 @@ func (c *Config) CheckLoadable() error {
 	if _, err := c.Registry(); err != nil {
 		return err
 	}
+	if err := c.validateProfileEnvVars(); err != nil {
+		return err
+	}
 	if err := c.Repair.validate(); err != nil {
 		return err
 	}

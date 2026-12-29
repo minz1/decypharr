@@ -255,7 +255,8 @@ func TestTheArrKeyComesFromTheProfileOrTheEnvironment(t *testing.T) {
 	}{
 		"inline":        {profile.ArrConfig{APIKey: "inline"}, "inline"},
 		"named":         {profile.ArrConfig{APIKeyEnv: "SONARR_KEY"}, "from-env"},
-		"inline wins":   {profile.ArrConfig{APIKeyEnv: "SONARR_KEY", APIKey: "inline"}, "inline"},
+		"named wins":    {profile.ArrConfig{APIKeyEnv: "SONARR_KEY", APIKey: "inline"}, "from-env"},
+		"named is unset": {profile.ArrConfig{APIKeyEnv: "OTHER", APIKey: "inline"}, "inline"},
 		"unset":         {profile.ArrConfig{APIKeyEnv: "OTHER"}, ""},
 		"nothing named": {profile.ArrConfig{}, ""},
 	} {
