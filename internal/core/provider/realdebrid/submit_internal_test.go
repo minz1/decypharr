@@ -443,3 +443,76 @@ func TestNoContentWithConflictingTotalHeadersIsUnsettled(t *testing.T) {
 		t.Fatalf("listing = %+v, want unsettled", got)
 	}
 }
+
+type explicitOutageCase struct {
+	routes  providertest.Routes
+	accept  bool
+	want    outcome.ObservationKind
+	selects int
+}
+
+func TestExplicitSelectionOutageAbandonsLeftoverInsteadOfQueueingAllFiles(t *testing.T) {
+	t.Parallel()
+	cases := map[string]explicitOutageCase{
+		"transient info failure before selection": {
+			routes: providertest.Routes{infoRoute: {providertest.Status(http.StatusServiceUnavailable, "")}},
+			want:   outcome.ObsTransientError,
+		},
+		"transient select failure": {
+			routes: providertest.Routes{
+				infoRoute:   {release("waiting_files_selection", `[]`)},
+				selectRoute: {providertest.Status(http.StatusServiceUnavailable, "")},
+			},
+			want:    outcome.ObsTransientError,
+			selects: maxConversionPolls,
+		},
+		"stuck magnet conversion before selection": {
+			routes: providertest.Routes{infoRoute: {release("magnet_conversion", `[]`)}},
+			want:   outcome.ObsTransientError,
+		},
+		"transient info recovers then explicit selection succeeds": {
+			routes: providertest.Routes{
+				infoRoute: {
+					providertest.Status(http.StatusServiceUnavailable, ""),
+					release("waiting_files_selection", `[]`),
+				},
+				selectRoute: {providertest.Status(http.StatusNoContent, "")},
+			},
+			accept:  true,
+			want:    outcome.ObsQueued,
+			selects: 1,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkExplicitSelectionOutage(t, tc)
+		})
+	}
+}
+
+func checkExplicitSelectionOutage(t *testing.T, tc explicitOutageCase) {
+	t.Helper()
+	wire, c := client(t, added(`{"id":"AB1"}`).With(tc.routes), noNFO)
+	request := providertest.Request()
+	request.DownloadUncached = true
+	request.SelectedFiles = []string{"c.mkv"}
+	got := c.Submit(t.Context(), request)
+	providertest.Kind(t, got.Observation, tc.want)
+	if tc.accept {
+		if !got.Accepted() || got.Placement.ProviderTorrentID != "AB1" || got.Leftover.Named() {
+			t.Fatalf("result = %+v, want accepted placement AB1 with no leftover", got)
+		}
+	} else if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
+		t.Fatalf("result = %+v, want abandoned leftover AB1", got)
+	}
+	sent := wire.Requests(selectRoute)
+	if len(sent) != tc.selects {
+		t.Fatalf("selectFiles calls = %d, want %d", len(sent), tc.selects)
+	}
+	for _, req := range sent {
+		if req.Body != "files=3" {
+			t.Errorf("selectFiles body = %q, want %q", req.Body, "files=3")
+		}
+	}
+}

@@ -82,8 +82,12 @@ func (s *submission) choose(ctx context.Context, info torrentInfo) (provider.Sub
 	return s.pending(provider.TransientFault("Real-Debrid has not reported the selected files yet"))
 }
 
+func (s *submission) keepQueued() bool {
+	return s.request.DownloadUncached && (len(s.request.SelectedFiles) == 0 || s.selected)
+}
+
 func (s *submission) pending(fault provider.Fault) (provider.SubmitResult, bool) {
-	if s.request.DownloadUncached {
+	if s.keepQueued() {
 		return s.client.Accept(s.placement, provider.Reading{State: provider.StateQueued}), true
 	}
 	return s.client.Abandon(s.placement, fault), false
@@ -91,15 +95,16 @@ func (s *submission) pending(fault provider.Fault) (provider.SubmitResult, bool)
 
 // unreadable decides what a failed status read right after the add means. A refusal ends the submit at once. A
 // passing failure or a 404 inside the settle window proves nothing about a torrent the add has named, so the poll
-// goes on, and once it runs out the placement is kept when uncached downloads are allowed: handing it back would
-// delete the torrent over an outage. Only a cached-only admission gives it up, as it cannot tell it is cached.
+// goes on, and once it runs out the placement is kept when uncached downloads are allowed and no explicit file
+// selection remains unconfirmed: handing it back would delete the torrent over an outage, while keeping an
+// unselected explicit request would let a later poll select every allowed file.
 func (s *submission) unreadable(fault provider.Fault) (provider.SubmitResult, bool) {
 	switch fault.Kind {
 	case provider.FaultAccount, provider.FaultRejected, provider.FaultThrottled:
 		return s.client.Abandon(s.placement, fault), true
 	case provider.FaultNone, provider.FaultTransient, provider.FaultMissing:
 	}
-	if s.request.DownloadUncached {
+	if s.keepQueued() {
 		return s.client.Accept(s.placement, provider.Reading{State: provider.StateQueued}), false
 	}
 	return s.client.Abandon(s.placement, fault), false
