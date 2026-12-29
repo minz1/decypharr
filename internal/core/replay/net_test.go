@@ -20,7 +20,7 @@ func (a pipeAddr) Network() string { return "pipe" }
 
 func (a pipeAddr) String() string { return string(a) }
 
-// pipeListener hands out the server ends of net.Pipe connections. Every wait in it is on a channel, so a
+// pipeListener hands out the server ends of [net.Pipe] connections. Every wait in it is on a channel, so a
 // testing/synctest bubble sees an idle server as durably blocked and can move its clock.
 type pipeListener struct {
 	addr    pipeAddr

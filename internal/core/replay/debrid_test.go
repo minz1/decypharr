@@ -344,7 +344,7 @@ func (d *debrid) info(w http.ResponseWriter, id string) {
 			answer.Links = append(answer.Links, linkPrefix+held.id+"/"+strconv.Itoa(i+1))
 		}
 	}
-	replyJSON(w, http.StatusOK, answer)
+	replyJSON(w, answer)
 }
 
 func (d *debrid) choose(w http.ResponseWriter, id string) {
@@ -372,7 +372,7 @@ func (d *debrid) list(w http.ResponseWriter) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	replyJSON(w, http.StatusOK, rows)
+	replyJSON(w, rows)
 }
 
 func (d *debrid) remove(w http.ResponseWriter, id string) {
@@ -391,7 +391,7 @@ func (d *debrid) unrestrict(w http.ResponseWriter, link string) {
 		reply(w, http.StatusNotFound, unknownResource)
 		return
 	}
-	replyJSON(w, http.StatusOK, map[string]string{"download": "http://" + cdnName + "/" + rest})
+	replyJSON(w, map[string]string{"download": "http://" + cdnName + "/" + rest})
 }
 
 // content is what the CDN serves for file number n of a torrent.
@@ -418,11 +418,11 @@ func reply(w http.ResponseWriter, status int, body string) {
 	_, _ = w.Write([]byte(body))
 }
 
-func replyJSON(w http.ResponseWriter, status int, value any) {
+func replyJSON(w http.ResponseWriter, value any) {
 	body, err := json.Marshal(value)
 	if err != nil {
 		reply(w, http.StatusInternalServerError, `{"error":"internal","error_code":-1}`)
 		return
 	}
-	reply(w, status, string(body))
+	reply(w, http.StatusOK, string(body))
 }

@@ -157,7 +157,7 @@ func (s *sonarr) history(w http.ResponseWriter, downloadID string) {
 	}
 	s.mu.Unlock()
 	page.TotalRecords = len(page.Records)
-	replyJSON(w, http.StatusOK, page)
+	replyJSON(w, page)
 }
 
 func (s *sonarr) markFailed(historyID string) int {

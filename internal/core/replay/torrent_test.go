@@ -62,31 +62,38 @@ func TestDeletingOneOfTwoSameNameGrabsLeavesTheOtherUntouched(t *testing.T) {
 			return !found
 		})
 
-		if _, err := os.Lstat(dirA); !os.IsNotExist(err) {
-			t.Errorf("grab A's directory survived its delete: %v", err)
-		}
-		if after := files(t, dirB); !slices.Equal(after, kept) {
-			t.Errorf("grab B's files changed from %q to %q", kept, after)
-		}
-		if after := links(t, dirB, kept); !slices.Equal(after, targets) {
-			t.Errorf("grab B's symlinks changed from %q to %q", targets, after)
-		}
-		if held, found := s.grab(b.ID); !found || held.State.Phase != grab.PhaseComplete {
-			t.Errorf("grab B = %+v (found %t), want it complete", held.State, found)
-		}
-		if item, found := s.item(second); !found || item.Bad || len(item.Files) == 0 {
-			t.Errorf("grab B's library item = %+v (found %t), want it whole", item, found)
-		}
-		if _, listed := s.listing(second); !listed {
-			t.Error("qBittorrent no longer lists grab B")
-		}
-		if _, listed := s.listing(first); listed {
-			t.Error("qBittorrent still lists the deleted grab A")
-		}
-		if live := s.rd.idsOf(second); len(live) != 1 || !s.rd.live(live[0]) {
-			t.Errorf("grab B's Real-Debrid torrent %q is gone", live)
-		}
+		assertOtherGrabUntouched(t, s, first, second, dirA, dirB, b.ID, kept, targets)
 	})
+}
+
+func assertOtherGrabUntouched(
+	t *testing.T, s *stack, first, second, dirA, dirB, bID string, kept, targets []string,
+) {
+	t.Helper()
+	if _, err := os.Lstat(dirA); !os.IsNotExist(err) {
+		t.Errorf("grab A's directory survived its delete: %v", err)
+	}
+	if after := files(t, dirB); !slices.Equal(after, kept) {
+		t.Errorf("grab B's files changed from %q to %q", kept, after)
+	}
+	if after := links(t, dirB, kept); !slices.Equal(after, targets) {
+		t.Errorf("grab B's symlinks changed from %q to %q", targets, after)
+	}
+	if held, found := s.grab(bID); !found || held.State.Phase != grab.PhaseComplete {
+		t.Errorf("grab B = %+v (found %t), want it complete", held.State, found)
+	}
+	if item, found := s.item(second); !found || item.Bad || len(item.Files) == 0 {
+		t.Errorf("grab B's library item = %+v (found %t), want it whole", item, found)
+	}
+	if _, listed := s.listing(second); !listed {
+		t.Error("qBittorrent no longer lists grab B")
+	}
+	if _, listed := s.listing(first); listed {
+		t.Error("qBittorrent still lists the deleted grab A")
+	}
+	if live := s.rd.idsOf(second); len(live) != 1 || !s.rd.live(live[0]) {
+		t.Errorf("grab B's Real-Debrid torrent %q is gone", live)
+	}
 }
 
 // links reads the symlink target of every named file below dir.

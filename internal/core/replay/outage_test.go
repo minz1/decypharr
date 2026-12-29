@@ -33,7 +33,7 @@ func TestARealDebridOutageNeverDeletesTheTorrent(t *testing.T) {
 	t.Parallel()
 	t.Run("during the post-add check", func(t *testing.T) {
 		t.Parallel()
-		replay(t, nil, func(t *testing.T, s *stack) {
+		replay(t, nil, func(_ *testing.T, s *stack) {
 			hash := infohash(1)
 			s.rd.fail(routeSelect, http.StatusTooManyRequests, 2)
 			s.rd.failUntil(routeInfo, cloudflareDown, time.Now().Add(downtime))
@@ -68,7 +68,7 @@ func TestARealDebridOutageNeverDeletesTheTorrent(t *testing.T) {
 
 func TestAFreshTorrentRealDebridCannotSeeYetKeepsPolling(t *testing.T) {
 	t.Parallel()
-	replay(t, nil, func(t *testing.T, s *stack) {
+	replay(t, nil, func(_ *testing.T, s *stack) {
 		hash := infohash(1)
 		s.rd.script(hash, release{hidden: 90 * time.Second})
 		s.rd.failUntil(routeList, http.StatusFound, time.Now().Add(downtime))
