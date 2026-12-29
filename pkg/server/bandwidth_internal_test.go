@@ -1,9 +1,12 @@
 package server
 
 import (
+	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -90,5 +93,74 @@ func TestSetupAcceptsTheRetiredReaderConnections(t *testing.T) {
 	}
 	if usenet.ProcessingMaxConnections != config.DefaultProcessingMaxConnections {
 		t.Fatalf("processing connections = %d, want the default", usenet.ProcessingMaxConnections)
+	}
+}
+
+func TestOlderSaveDoesNotRestoreItsSpeedCap(t *testing.T) {
+	t.Parallel()
+	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
+	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	save := func(speed string) (config.Config, *config.Config) {
+		t.Helper()
+		before := *store.Get()
+		updated, err := store.Update(func(current *config.Config) error {
+			current.MaxDownloadSpeed = speed
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return before, updated
+	}
+	olderBefore, older := save("20MB")
+	newerBefore, newer := save("30MB")
+	if err := server.applyLiveConfig(&newerBefore, newer); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.applyLiveConfig(&olderBefore, older); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := mgr.Bandwidth().Limit(), newer.GetMaxDownloadSpeed(); got != want {
+		t.Fatalf("cap after the older save was applied last = %d, want %d", got, want)
+	}
+}
+
+func TestConcurrentSavesLeaveThePublishedSpeedCap(t *testing.T) {
+	t.Parallel()
+	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
+	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	var saves sync.WaitGroup
+	for i := range 8 {
+		body := fmt.Appendf(nil, `{"max_download_speed":"%dMB"}`, 20+i)
+		saves.Go(func() {
+			response := httptest.NewRecorder()
+			server.handleUpdateConfig(
+				response,
+				httptest.NewRequest(http.MethodPost, "/api/config", bytes.NewReader(body)),
+			)
+			if response.Code != http.StatusOK {
+				t.Errorf("status = %d (%s), want 200", response.Code, response.Body.String())
+			}
+		})
+	}
+	saves.Wait()
+	if got, want := mgr.Bandwidth().Limit(), store.Get().GetMaxDownloadSpeed(); got != want {
+		t.Fatalf("live cap = %d, want the published %d", got, want)
+	}
+}
+
+func TestSetupUsesTheProviderRateLimit(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{"torbox", "alldebrid", "realdebrid"} {
+		cfg := &config.Config{}
+		req := &SetupCompleteRequest{}
+		req.Debrid.Provider = provider
+		req.Debrid.APIKey = "key"
+		if err := applySetupDebrid(cfg, req, true); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := cfg.Debrids[0].RateLimit, config.ProviderRateLimit(provider); got != want {
+			t.Errorf("%s rate limit = %q, want %q", provider, got, want)
+		}
 	}
 }

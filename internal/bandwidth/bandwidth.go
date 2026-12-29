@@ -35,12 +35,16 @@ func New(bytesPerSecond int64) *Limiter {
 }
 
 func (l *Limiter) SetLimit(bytesPerSecond int64) {
+	l.SetLimitFrom(func() int64 { return bytesPerSecond })
+}
+
+func (l *Limiter) SetLimitFrom(current func() int64) {
 	if l == nil {
 		return
 	}
-	bytesPerSecond = max(bytesPerSecond, 0)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	bytesPerSecond := max(current(), 0)
 	if l.limit == bytesPerSecond {
 		return
 	}
