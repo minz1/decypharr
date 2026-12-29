@@ -3,6 +3,7 @@ package qbit
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -140,7 +141,8 @@ func (q *QBit) arrScope(username, password string) []string {
 	}
 	var categories []string
 	for _, instance := range q.manager.Arr().All() {
-		if instance.Name != "" && instance.Token == password && (username == "" || instance.Host == username) {
+		if instance.Name != "" && sameSecret(instance.Token, password) &&
+			(username == "" || instance.Host == username) {
 			categories = append(categories, instance.Name)
 		}
 	}
@@ -215,6 +217,10 @@ func (q *QBit) authenticate(ctx context.Context, category, username, password st
 	return instance, nil
 }
 
+func sameSecret(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
 func createSID(secretKey, username, password string) string {
 	// Create a verification hash
 	combined := fmt.Sprintf("%s|%s", username, password)
@@ -243,7 +249,7 @@ func extractFromSID(secretKey, sid string) (string, string, error) {
 	expectedHash := sha256.Sum256([]byte(combined + secretKey))
 	expectedHashStr := hex.EncodeToString(expectedHash[:])[:16]
 
-	if providedHash != expectedHashStr {
+	if !sameSecret(providedHash, expectedHashStr) {
 		return "", "", fmt.Errorf("invalid SID signature")
 	}
 
