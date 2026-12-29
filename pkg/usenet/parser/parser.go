@@ -494,7 +494,7 @@ func holesProof(group *FileGroup, file manifest.File, holes bool) proof {
 	switch {
 	case !holes:
 		return withheld("unusable segments", file.Filename)
-	case slices.ContainsFunc(group.Files, ambiguousNumbering):
+	case slices.ContainsFunc(group.Files, mergedNumbering):
 		return withheld(ruleAmbiguous, file.Filename)
 	}
 	return proven(VerdictSegmentsMissing, "segment numbers are missing from the NZB", file.Filename)

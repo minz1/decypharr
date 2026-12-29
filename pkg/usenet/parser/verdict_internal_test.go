@@ -650,7 +650,9 @@ func TestHolesFromXML(t *testing.T) {
 			`<segment bytes="768000" number="3">c@x</segment></segments></file>`,
 	)
 	raw := nzbOf(fileXML(1, 1, "movie.mkv", "1:a@x", "3:c@x"))
-	deduplicated := nzbOf(fileXML(1, 1, "movie.mkv", "1:a@x", "1:a@x", "3:c@x"))
+	sameArticle := nzbOf(fileXML(1, 1, "movie.mkv", "1:a@x", "1:a@x", "3:c@x"))
+	alternate := nzbOf(fileXML(1, 1, "movie.mkv", "1:a@x", "1:b@x", "3:c@x"))
+	renumbered := nzbOf(fileXML(1, 1, "movie.mkv", "1:a@x", "2:a@x", "3:c@x"))
 	for _, tc := range []struct {
 		name string
 		nzb  string
@@ -659,7 +661,9 @@ func TestHolesFromXML(t *testing.T) {
 		{"merged ranges", merged, false},
 		{"unnumbered first segment", unnumbered, false},
 		{"raw file with a gap", raw, true},
-		{"deduplicated id beside a gap", deduplicated, false},
+		{"repeated entry beside a gap", sameArticle, true},
+		{"repeated number beside a gap", alternate, true},
+		{"one id under two numbers", renumbered, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

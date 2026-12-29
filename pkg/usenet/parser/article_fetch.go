@@ -65,7 +65,7 @@ func fetchFileHeaderPrefix(
 	}
 
 	result := walkResult{proof: proven(VerdictArticlesMissing, ruleAllMissing, file.Filename)}
-	if hasRepeatedNumbers(file.Segments) {
+	if ambiguousNumbering(file) {
 		result.proof = result.proof.unless(ruleAmbiguous)
 	}
 	lastErr := errors.New("file has no fetchable segment")

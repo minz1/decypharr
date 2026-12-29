@@ -41,7 +41,10 @@ func (m *Manager) parseFailCause(outcome parser.Outcome, content []byte) string 
 }
 
 func postableMessageID(id string) bool {
-	if id == "" || strings.ContainsAny(id, "&<>") {
+	if id == "" || strings.ContainsAny(id, "<>") {
+		return false
+	}
+	if _, entity, found := strings.Cut(id, "&"); found && strings.Contains(entity, ";") {
 		return false
 	}
 	for i := range len(id) {

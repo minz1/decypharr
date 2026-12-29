@@ -119,5 +119,9 @@ func probeArticles(group *FileGroup) []probeArticle {
 }
 
 func ambiguousNumbering(file manifest.File) bool {
+	return file.Repeated || mergedNumbering(file)
+}
+
+func mergedNumbering(file manifest.File) bool {
 	return file.Rewritten || hasRepeatedNumbers(file.Segments)
 }

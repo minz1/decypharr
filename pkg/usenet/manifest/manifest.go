@@ -49,27 +49,36 @@ type File struct {
 	TotalSegments int
 	Bytes         int64
 	Rewritten     bool
+	Repeated      bool
 }
 
 // Segment is one article reference from an NZB file entry. Bytes is the
 // encoded size reported by the NZB document.
 type Segment struct {
-	Bytes     int64  `xml:"bytes,attr"`
-	Number    int    `xml:"number,attr"`
-	MessageID string `xml:",innerxml"`
+	Bytes     int64
+	Number    int
+	MessageID string
+}
+
+type rawSegment struct {
+	Bytes  int64  `xml:"bytes,attr"`
+	Number int    `xml:"number,attr"`
+	Text   string `xml:",chardata"`
+	Markup string `xml:",innerxml"`
 }
 
 type rawFile struct {
-	Groups   []string  `xml:"groups>group"`
-	Segments []Segment `xml:"segments>segment"`
-	Poster   string    `xml:"poster,attr"`
-	Date     int       `xml:"date,attr"`
-	Subject  string    `xml:"subject,attr"`
+	Groups   []string     `xml:"groups>group"`
+	Segments []rawSegment `xml:"segments>segment"`
+	Poster   string       `xml:"poster,attr"`
+	Date     int          `xml:"date,attr"`
+	Subject  string       `xml:"subject,attr"`
 }
 
 type rawMetadata struct {
-	Type  string `xml:"type,attr"`
-	Value string `xml:",innerxml"`
+	Type   string `xml:"type,attr"`
+	Text   string `xml:",chardata"`
+	Markup string `xml:",innerxml"`
 }
 
 type rawHead struct {
@@ -188,24 +197,52 @@ func (d *manifestDecoder) decodeHead(start *xml.StartElement) error {
 		return fmt.Errorf("decode NZB manifest: unable to parse NZB metadata: %w", err)
 	}
 	for _, metadata := range head.Metadata {
-		d.manifest.Metadata[metadata.Type] = metadata.Value
+		d.manifest.Metadata[metadata.Type] = elementText(metadata.Text, metadata.Markup)
 	}
 	return nil
 }
 
+func elementText(text, markup string) string {
+	if strings.TrimSpace(text) == "" {
+		return markup
+	}
+	return text
+}
+
+func firstOfEachNumber(raw []rawSegment) ([]Segment, bool) {
+	segments := make([]Segment, 0, len(raw))
+	seen := make(map[int]struct{}, len(raw))
+	for _, segment := range raw {
+		if _, repeated := seen[segment.Number]; repeated {
+			continue
+		}
+		seen[segment.Number] = struct{}{}
+		segments = append(segments, Segment{
+			Bytes:     segment.Bytes,
+			Number:    segment.Number,
+			MessageID: strings.TrimSpace(elementText(segment.Text, segment.Markup)),
+		})
+	}
+	return segments, len(segments) < len(raw)
+}
+
 func appendRawFile(manifest *Manifest, fileBySubject map[string]int, raw rawFile) {
+	segments, repeated := firstOfEachNumber(raw.Segments)
 	if index, ok := fileBySubject[raw.Subject]; ok {
-		manifest.Files[index].Segments = append(manifest.Files[index].Segments, raw.Segments...)
-		manifest.Files[index].Rewritten = true
+		file := &manifest.Files[index]
+		file.Segments = append(file.Segments, segments...)
+		file.Rewritten = true
+		file.Repeated = file.Repeated || repeated
 		return
 	}
 	fileBySubject[raw.Subject] = len(manifest.Files)
 	manifest.Files = append(manifest.Files, File{
 		Groups:   raw.Groups,
-		Segments: raw.Segments,
+		Segments: segments,
 		Poster:   raw.Poster,
 		Date:     raw.Date,
 		Subject:  raw.Subject,
+		Repeated: repeated,
 	})
 }
 
@@ -216,12 +253,6 @@ func finalize(manifest *Manifest) {
 		unique := file.Segments[:0]
 		seen := make(map[string]struct{}, len(file.Segments))
 		for _, segment := range file.Segments {
-			// innerxml keeps the element's raw text, so a pretty-printed NZB
-			// yields ids wrapped in newlines and indentation. Sent to NNTP
-			// verbatim those come back as missing articles, which reads as a
-			// dead post rather than a formatting problem. Trim before the
-			// dedup key is taken so whitespace variants collapse together.
-			segment.MessageID = strings.TrimSpace(segment.MessageID)
 			if _, exists := seen[segment.MessageID]; exists {
 				file.Rewritten = true
 				continue
