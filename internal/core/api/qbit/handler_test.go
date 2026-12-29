@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/anacrolix/torrent/bencode"
@@ -496,5 +497,17 @@ func TestAReAddOfAnUnseenFailureIsRefused(t *testing.T) {
 	}
 	if entries := c.info(t, ""); len(entries) != 1 || entries[0].State != "error" {
 		t.Errorf("info %+v", entries)
+	}
+}
+
+func TestAddByURLRefusesLocalAddresses(t *testing.T) {
+	t.Parallel()
+	hits := new(atomic.Int64)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(server.Close)
+	c := newClient(t, nil)
+	got := c.post(t, "torrents/add", url.Values{"urls": {server.URL + "/a.torrent"}, "category": {"tv"}})
+	if got.Code != http.StatusBadGateway || !strings.Contains(got.Body.String(), "not public") || hits.Load() != 0 {
+		t.Errorf("%d %s after %d hits", got.Code, got.Body, hits.Load())
 	}
 }

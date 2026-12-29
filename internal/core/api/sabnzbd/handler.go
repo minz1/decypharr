@@ -62,7 +62,7 @@ func New(config Config) (http.Handler, error) {
 		return nil, fmt.Errorf("sabnzbd: the download root %q is not absolute", config.DownloadRoot)
 	}
 	if !config.Fetcher.Ready() {
-		config.Fetcher = api.NewFetcher(nil, "")
+		config.Fetcher = api.NewFetcher("")
 	}
 	if config.Limits.Body <= 0 {
 		config.Limits.Body = defaultBodyLimit

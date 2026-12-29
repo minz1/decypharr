@@ -213,16 +213,16 @@ func TestFetcher(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	fetcher := api.NewFetcher(server.Client(), "agent/1")
+	fetcher := wireTo(server).fetcher
 	ctx := context.Background()
-	if got, err := fetcher.Get(ctx, server.URL+"/magnet", 100); err != nil || got.Magnet != apitest.Magnet {
+	if got, err := fetcher.Get(ctx, "http://indexer.test"+"/magnet", 100); err != nil || got.Magnet != apitest.Magnet {
 		t.Errorf("magnet redirect: %+v, %v", got, err)
 	}
-	got, err := fetcher.Get(ctx, server.URL+"/moved", 7)
+	got, err := fetcher.Get(ctx, "http://indexer.test"+"/moved", 7)
 	if err != nil || string(got.Content) != "agent/1" || got.Name != "moved" && got.Name != "a.torrent" {
 		t.Errorf("redirect: %+v, %v", got, err)
 	}
-	if got, err = fetcher.Get(ctx, server.URL+"/named", 100); err != nil || got.Name != "Release.nzb" {
+	if got, err = fetcher.Get(ctx, "http://indexer.test"+"/named", 100); err != nil || got.Name != "Release.nzb" {
 		t.Errorf("named: %q, %v", got.Name, err)
 	}
 	for name, target := range map[string]string{

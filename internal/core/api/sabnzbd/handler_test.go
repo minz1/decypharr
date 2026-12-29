@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/core/api"
@@ -348,13 +351,13 @@ func TestAddURL(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	c := newClient(t, func(config *sabnzbd.Config) { config.Fetcher = api.NewFetcher(server.Client(), "") })
+	c := newClient(t, func(config *sabnzbd.Config) { config.Fetcher = fetcherTo(server) })
 	send := func(links string) *httptest.ResponseRecorder {
 		return apitest.Do(t, c.handler, apitest.Request{
 			Target: "/api?mode=addurl&cat=tv&apikey=" + apitest.Token, Form: url.Values{"name": {links}},
 		})
 	}
-	got := reply(t, send(server.URL+"/get\n"+server.URL+"/magnet\n"+server.URL+"/gone"))
+	got := reply(t, send("http://indexer.test/get\nhttp://indexer.test/magnet\nhttp://indexer.test/gone"))
 	if !got.Status || len(got.NzoIDs) != 1 || !strings.Contains(got.Error, "magnet") {
 		t.Errorf("%+v", got)
 	}
@@ -474,5 +477,32 @@ func TestDeleteFailedSparesAGrabRetriedMeanwhile(t *testing.T) {
 	c.get(t, "mode=history&name=delete&value=failed&del_files=1")
 	if phase := c.rig.Snapshot(t, id).State.Phase; phase != grab.PhaseQueued {
 		t.Errorf("phase %s", phase)
+	}
+}
+
+func fetcherTo(server *httptest.Server) api.Fetcher {
+	var dialer net.Dialer
+	return api.NewFetcher("",
+		api.WithResolver(func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("93.184.215.14")}, nil
+		}),
+		api.WithDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return dialer.DialContext(ctx, network, server.Listener.Addr().String())
+		}),
+	)
+}
+
+func TestAddURLRefusesLocalAddresses(t *testing.T) {
+	t.Parallel()
+	hits := new(atomic.Int64)
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	t.Cleanup(server.Close)
+	c := newClient(t, nil)
+	got := reply(t, apitest.Do(t, c.handler, apitest.Request{
+		Target: "/api?mode=addurl&cat=tv&apikey=" + apitest.Token,
+		Form:   url.Values{"name": {server.URL + "/a.nzb"}},
+	}))
+	if got.Status || !strings.Contains(got.Error, "not public") || hits.Load() != 0 {
+		t.Errorf("%+v after %d hits", got, hits.Load())
 	}
 }
