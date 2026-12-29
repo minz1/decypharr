@@ -58,14 +58,15 @@ type releaseFile struct {
 }
 
 type rdTorrent struct {
-	id       string
-	hash     string
-	name     string
-	release  release
-	added    time.Time
-	selected bool
-	reads    int
-	deleted  bool
+	id            string
+	hash          string
+	name          string
+	release       release
+	added         time.Time
+	selected      bool
+	selectedFiles map[int]bool
+	reads         int
+	deleted       bool
 }
 
 // outage makes the fake answer status to every request whose route starts with route, for left requests or until
@@ -234,7 +235,7 @@ func (d *debrid) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(route, routeInfo):
 		d.info(w, id)
 	case strings.HasPrefix(route, routeSelect):
-		d.choose(w, id)
+		d.choose(w, id, r.PostForm.Get("files"))
 	case route == routeList:
 		d.list(w)
 	case strings.HasPrefix(route, routeDelete):
@@ -260,6 +261,8 @@ func (d *debrid) interrupted(w http.ResponseWriter, route string) bool {
 		case http.StatusFound:
 			w.Header().Set("Location", rdPrefix+"/elsewhere")
 			w.WriteHeader(http.StatusFound)
+		case http.StatusNotFound:
+			reply(w, cut.status, unknownResource)
 		case http.StatusTooManyRequests:
 			reply(w, cut.status, `{"error":"too_many_requests","error_code":34}`)
 		default:
@@ -327,7 +330,7 @@ func (d *debrid) info(w http.ResponseWriter, id string) {
 	for i, file := range held.release.files {
 		answer.Bytes += file.size
 		answer.Files = append(answer.Files, rdInfoFile{ID: i + 1, Path: "/" + file.path, Bytes: file.size})
-		if held.selected {
+		if held.selectedFiles[i+1] {
 			answer.Files[i].Selected = 1
 		}
 	}
@@ -341,20 +344,50 @@ func (d *debrid) info(w http.ResponseWriter, id string) {
 	default:
 		answer.Status, answer.Progress = statusDownloaded, percent
 		for i := range held.release.files {
-			answer.Links = append(answer.Links, linkPrefix+held.id+"/"+strconv.Itoa(i+1))
+			if held.selectedFiles[i+1] {
+				answer.Links = append(answer.Links, linkPrefix+held.id+"/"+strconv.Itoa(i+1))
+			}
 		}
 	}
 	replyJSON(w, answer)
 }
 
-func (d *debrid) choose(w http.ResponseWriter, id string) {
+func (d *debrid) choose(w http.ResponseWriter, id, rawFiles string) {
 	held := d.find(id)
 	if !d.visible(held) {
 		reply(w, http.StatusNotFound, unknownResource)
 		return
 	}
+	chosen, ok := parseSelectedFiles(rawFiles, len(held.release.files))
+	if !ok {
+		reply(w, http.StatusBadRequest, `{"error":"bad_request","error_code":2}`)
+		return
+	}
+	held.selectedFiles = chosen
 	held.selected = true
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func parseSelectedFiles(raw string, total int) (map[int]bool, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || total <= 0 {
+		return nil, false
+	}
+	chosen := make(map[int]bool, total)
+	if strings.EqualFold(raw, "all") {
+		for i := 1; i <= total; i++ {
+			chosen[i] = true
+		}
+		return chosen, true
+	}
+	for part := range strings.SplitSeq(raw, ",") {
+		fileID, err := strconv.Atoi(strings.TrimSpace(part))
+		if err != nil || fileID < 1 || fileID > total {
+			return nil, false
+		}
+		chosen[fileID] = true
+	}
+	return chosen, len(chosen) > 0
 }
 
 func (d *debrid) list(w http.ResponseWriter) {

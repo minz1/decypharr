@@ -111,26 +111,38 @@ func (s *sonarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var held chan struct{}
-	if s.held != nil && strings.HasPrefix(r.URL.Path, s.route) {
+	shouldHold := s.held != nil && strings.HasPrefix(r.URL.Path, s.route)
+	if shouldHold {
 		held = s.held
-		if s.waiting != nil {
-			close(s.waiting)
-			s.waiting = nil
-		}
 	}
 	s.mu.Unlock()
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == historyRoute:
+		if shouldHold {
+			s.signalHeld()
+		}
 		if hang(r, held) {
 			s.history(w, r.URL.Query().Get("downloadId"))
 		}
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, failedRoute):
 		status := s.markFailed(path.Base(r.URL.Path))
+		if shouldHold {
+			s.signalHeld()
+		}
 		if hang(r, held) {
 			w.WriteHeader(status)
 		}
 	default:
 		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (s *sonarr) signalHeld() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.waiting != nil {
+		close(s.waiting)
+		s.waiting = nil
 	}
 }
 

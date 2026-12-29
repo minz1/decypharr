@@ -246,8 +246,10 @@ func (s *stack) start() {
 	if s.adjust != nil {
 		s.adjust(&config)
 	}
+	s.tb.Cleanup(s.stop)
 	built, err := runtime.New(config)
 	if err != nil {
+		_ = held.Close()
 		s.tb.Fatal(err)
 	}
 	s.store, s.runtime = held, built
@@ -299,13 +301,14 @@ func (s *stack) serveAPIs() {
 
 // stop stops the runtime and closes the database, as a process exit does.
 func (s *stack) stop() {
-	if s.halt == nil {
-		return
+	if s.halt != nil {
+		s.halt()
+		s.halt = nil
 	}
-	s.halt()
-	s.halt = nil
-	if err := s.store.Close(); err != nil {
-		s.tb.Errorf("close the store: %v", err)
+	if s.store != nil {
+		if err := s.store.Close(); err != nil {
+			s.tb.Errorf("close the store: %v", err)
+		}
 	}
 	s.store, s.runtime, s.qbit, s.sab = nil, nil, nil, nil
 }

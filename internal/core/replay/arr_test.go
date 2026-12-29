@@ -3,21 +3,24 @@ package replay_test
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/outbox"
+	"github.com/sirrobot01/decypharr/internal/core/runtime"
 	"github.com/sirrobot01/decypharr/internal/core/store"
 )
 
 const (
-	tripThreshold = 3
-	tripWindow    = time.Hour
-	keepFailed    = 48 * time.Hour
-	breakerOpen   = "The circuit breaker is open"
+	tripThreshold  = 3
+	tripWindow     = time.Hour
+	keepFailed     = 48 * time.Hour
+	repairInterval = 5 * time.Minute
+	signalLimit    = time.Minute
+	breakerOpen    = "The circuit breaker is open"
 )
 
 func TestARejectedTorrentReachesSonarrExactlyOnceAcrossACrash(t *testing.T) {
@@ -41,7 +44,10 @@ func replayRejectedAcrossCrash(t *testing.T, s *stack, route string) {
 	s.rd.script(hash, release{reject: true})
 	hanging := s.arr.hold(route)
 	s.submit(hash, showName, tvCategory)
-	<-hanging
+	waitSignal(t, "Sonarr held on "+route, signalLimit, hanging)
+	if route == failedRoute && s.arr.failed(hash) != 1 {
+		t.Fatalf("Sonarr recorded %d failures before crash, want 1", s.arr.failed(hash))
+	}
 
 	failed := s.grabOf(hash).State
 	if failed.Phase != grab.PhaseFailed {
@@ -58,6 +64,19 @@ func replayRejectedAcrossCrash(t *testing.T, s *stack, route string) {
 	})
 	pass(keepFailed)
 	assertRejectedDeliveredOnce(t, s, hash, failed.ID)
+}
+
+func waitSignal(t *testing.T, what string, limit time.Duration, ch <-chan struct{}) {
+	t.Helper()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+		t.Fatalf("%s did not happen within %s", what, limit)
+	case <-t.Context().Done():
+		t.Fatalf("%s cancelled: %v", what, t.Context().Err())
+	}
 }
 
 func assertRejectedDeliveredOnce(t *testing.T, s *stack, hash, grabID string) {
@@ -110,63 +129,137 @@ func (s *stack) trips() []tripLog {
 	return out
 }
 
+type recordedRepair struct {
+	run    runtime.RepairRun
+	report runtime.RepairReport
+	err    error
+}
+
+type repairObserver struct {
+	mu      sync.Mutex
+	records []recordedRepair
+}
+
+func (o *repairObserver) onRepair(run runtime.RepairRun, report runtime.RepairReport, err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.records = append(o.records, recordedRepair{run: run, report: report, err: err})
+}
+
+func (o *repairObserver) findSource(source store.SightingSource) (recordedRepair, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, rec := range o.records {
+		if rec.run.Source == source {
+			return rec, true
+		}
+	}
+	return recordedRepair{}, false
+}
+
 func TestEverySightingThatTripsTheBreakerIsTraced(t *testing.T) {
 	t.Parallel()
-	setup := func(s *stack) { s.breaker = outbox.BreakerConfig{Window: tripWindow, Threshold: tripThreshold} }
+	observer := &repairObserver{}
+	setup := func(s *stack) {
+		s.breaker = outbox.BreakerConfig{Window: tripWindow, Threshold: tripThreshold}
+		s.timing.RepairInterval = repairInterval
+		s.adjust = func(cfg *runtime.Config) {
+			cfg.OnRepair = observer.onRepair
+		}
+	}
 	replay(t, setup, func(t *testing.T, s *stack) {
 		hashes := []string{infohash(1), infohash(2), infohash(3), infohash(4)}
 		for _, hash := range hashes {
 			s.submit(hash, showName+"."+hash[len(hash)-1:], tvCategory)
 		}
 		s.await("every grab completes", time.Hour, s.completes(hashes...))
-		for _, hash := range hashes {
-			s.rd.kill(hash)
-		}
 		since := time.Now()
 
-		runs, bucket := triggerBreakerRepairs(t, s, hashes)
-		sightings := loadAndVerifySightings(t, s, bucket, since, len(hashes), runs)
+		runs, bucket := triggerBreakerThroughEntryPoints(t, s, observer, hashes)
+		sightings := loadAndVerifySightings(t, s, bucket, since, hashes, runs)
 		verifyBreakerTripLog(t, s, bucket, sightings)
 	})
 }
 
-func triggerBreakerRepairs(t *testing.T, s *stack, hashes []string) (map[string]store.SightingSource, string) {
+func triggerBreakerThroughEntryPoints(
+	t *testing.T, s *stack, observer *repairObserver, hashes []string,
+) (map[string]store.SightingSource, string) {
 	t.Helper()
 	runs := map[string]store.SightingSource{}
-	var tripped []string
-	for i, source := range []store.SightingSource{store.SightingAdmit, store.SightingSweep} {
-		report, err := s.runtime.Repair(t.Context(), source, hashes[2*i], hashes[2*i+1])
-		if err != nil {
-			t.Fatalf("the %s repair: %v", source, err)
+
+	// Entry point 1: manual repair via ReserveRepair(SightingManual), matching StartRepair/CheckItem.
+	s.rd.kill(hashes[0])
+	s.rd.kill(hashes[1])
+	reserved, err := s.runtime.ReserveRepair(store.SightingManual)
+	if err != nil {
+		t.Fatalf("reserve manual repair: %v", err)
+	}
+	manualReport, err := reserved.Run(t.Context(), hashes[0], hashes[1])
+	if err != nil {
+		t.Fatalf("manual repair: %v", err)
+	}
+	if manualReport.RunID != reserved.ID() || len(manualReport.Tripped) != 0 {
+		t.Fatalf("manual repair report = %+v (reserved %s), want untripped run", manualReport, reserved.ID())
+	}
+	runs[manualReport.RunID] = store.SightingManual
+
+	// Entry point 2: scheduled housekeeping sweep (Timing.RepairInterval -> SightingSweep).
+	s.rd.kill(hashes[2])
+	s.rd.kill(hashes[3])
+	var sweep recordedRepair
+	s.await("scheduled repair sweep trips the breaker", 2*repairInterval, func() bool {
+		rec, found := observer.findSource(store.SightingSweep)
+		if found {
+			sweep = rec
 		}
-		runs[report.RunID] = source
-		tripped = append(tripped, report.Tripped...)
+		return found
+	})
+	if sweep.err != nil {
+		t.Fatalf("scheduled sweep repair failed: %v", sweep.err)
 	}
-	if len(tripped) != 1 {
-		t.Fatalf("the repairs tripped %q, want one bucket", tripped)
+	if len(sweep.report.Tripped) != 1 {
+		t.Fatalf("scheduled sweep tripped %q, want one bucket", sweep.report.Tripped)
 	}
-	return runs, tripped[0]
+	runs[sweep.report.RunID] = store.SightingSweep
+	return runs, sweep.report.Tripped[0]
 }
 
 func loadAndVerifySightings(
-	t *testing.T, s *stack, bucket string, since time.Time, wantCount int, runs map[string]store.SightingSource,
+	t *testing.T, s *stack, bucket string, since time.Time, hashes []string, runs map[string]store.SightingSource,
 ) []store.BreakerSighting {
 	t.Helper()
 	sightings, err := s.store.ListBreakerSightings(t.Context(), bucket, since)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sightings) != wantCount {
-		t.Fatalf("the store holds %d sightings, want %d: %+v", len(sightings), wantCount, sightings)
-	}
+	seenItems := map[string]bool{}
+	seenSources := make(map[store.SightingSource]bool)
 	for _, sighting := range sightings {
 		placement := s.rd.idsOf(sighting.ItemID)
 		if runs[sighting.RunID] != sighting.Source || sighting.Provider != rdName ||
 			len(placement) != 1 || sighting.PlacementID != placement[0] {
 			t.Errorf("the sighting %+v lost its provenance (runs %v, placements %q)", sighting, runs, placement)
 		}
+		seenItems[sighting.ItemID] = true
+		seenSources[sighting.Source] = true
+	}
+	for _, hash := range hashes {
+		if !seenItems[hash] {
+			t.Errorf("item %s has no breaker sighting in %+v", hash, sightings)
+		}
+	}
+	if !seenSources[store.SightingManual] || !seenSources[store.SightingSweep] {
+		t.Errorf("stored sighting sources = %v, want both manual and sweep", seenSources)
 	}
 	return sightings
+}
+
+type sightingIdentity struct {
+	source      string
+	runID       string
+	itemID      string
+	provider    string
+	placementID string
 }
 
 func verifyBreakerTripLog(t *testing.T, s *stack, bucket string, sightings []store.BreakerSighting) {
@@ -176,18 +269,44 @@ func verifyBreakerTripLog(t *testing.T, s *stack, bucket string, sightings []sto
 		t.Fatalf("no structured log says the breaker opened\n%s", s.logs)
 	}
 	first := trips[0]
+	storedByIdentity := make(map[sightingIdentity]int64, len(sightings))
+	for _, held := range sightings {
+		key := sightingIdentity{
+			source:      string(held.Source),
+			runID:       held.RunID,
+			itemID:      held.ItemID,
+			provider:    held.Provider,
+			placementID: held.PlacementID,
+		}
+		storedByIdentity[key] = held.ID
+	}
+	matchedIDs := map[int64]bool{}
+	distinctItems := map[string]bool{}
 	sources := map[string]bool{}
 	for _, logged := range first.Sightings {
-		sources[logged.Source] = true
-		if !slices.ContainsFunc(sightings, func(held store.BreakerSighting) bool {
-			return string(held.Source) == logged.Source && held.RunID == logged.RunID &&
-				held.ItemID == logged.ItemID && held.Provider == logged.Provider &&
-				held.PlacementID == logged.PlacementID
-		}) {
-			t.Errorf("the trip log names a sighting the store does not hold: %+v", logged)
+		key := sightingIdentity{
+			source:      logged.Source,
+			runID:       logged.RunID,
+			itemID:      logged.ItemID,
+			provider:    logged.Provider,
+			placementID: logged.PlacementID,
 		}
+		id, ok := storedByIdentity[key]
+		if !ok {
+			t.Errorf("the trip log names a sighting the store does not hold: %+v", logged)
+			continue
+		}
+		if matchedIDs[id] {
+			t.Errorf("the trip log repeated sighting id %d: %+v", id, logged)
+			continue
+		}
+		matchedIDs[id] = true
+		distinctItems[logged.ItemID] = true
+		sources[logged.Source] = true
 	}
-	if first.Bucket != bucket || len(first.Sightings) < tripThreshold || len(sources) != 2 {
-		t.Errorf("the trip log = %+v, want %d sightings from both sources in %s", first, tripThreshold, bucket)
+	if first.Bucket != bucket || len(distinctItems) < tripThreshold ||
+		!sources[string(store.SightingManual)] || !sources[string(store.SightingSweep)] {
+		t.Errorf("the trip log = %+v (distinct items %d, sources %v), want >=%d items across manual and sweep in %s",
+			first, len(distinctItems), sources, tripThreshold, bucket)
 	}
 }
