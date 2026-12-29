@@ -141,7 +141,7 @@ func (p *NZBParser) parse(
 	}
 
 	name, namePassword := manifest.SplitPassword(filename)
-	parsed.passwords = manifest.Passwords(append(raw.Passwords, namePassword)...)
+	parsed.passwords = passwordCandidates(raw.Passwords, namePassword)
 
 	// Create base NZB structure
 	nzb := &storage.NZB{
@@ -577,4 +577,18 @@ func determineExtension(group *FileGroup) string {
 		}
 	}
 	return ""
+}
+
+func passwordCandidates(meta []string, inName string) []string {
+	exact := manifest.Passwords(append(slices.Clone(meta), inName)...)
+	if len(exact) == 0 {
+		return nil
+	}
+	out := slices.Clone(exact)
+	for _, password := range exact {
+		if trimmed := strings.TrimSpace(password); trimmed != "" && !slices.Contains(out, trimmed) {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }

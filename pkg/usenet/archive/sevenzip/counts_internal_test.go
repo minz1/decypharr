@@ -34,7 +34,7 @@ func TestHostileCountsAllocateNothing(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			s, files, ok := parseHeader(slices.Concat(head, room))
+			s, files, ok, _ := parseHeader(slices.Concat(head, room))
 			if ok || len(files) != 0 || len(s.packSizes) != 0 || len(s.subSizes) > 1 || len(s.folders) > 1 {
 				t.Fatalf("ok = %v with %d files, %d packs, %d folders and %d sizes, want a refused header",
 					ok, len(files), len(s.packSizes), len(s.folders), len(s.subSizes))
@@ -59,6 +59,13 @@ func TestItemBudgetSpansAWholeHeader(t *testing.T) {
 	}
 	if want := maxItems/maxFolderStreams + 1; read != want {
 		t.Fatalf("refused after %d folders, want %d", read, want)
+	}
+	if !b.capped {
+		t.Fatal("capped = false after exhausting item budget")
+	}
+	l := &lister{sealed: true}
+	if err := l.headerFailure(b.capped); archive.FaultOf(err) != archive.FaultFormat {
+		t.Fatalf("sealed item-budget err = %v, want FaultFormat", err)
 	}
 }
 

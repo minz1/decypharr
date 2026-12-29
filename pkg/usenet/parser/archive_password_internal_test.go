@@ -101,6 +101,11 @@ func TestArchivesOpenWithTheRightPassword(t *testing.T) {
 			files: rar(craftedRAR{headers: " secret ", members: []craftedMember{{name: "movie.mkv", data: small}}}),
 			data:  small,
 		},
+		{
+			name: "a padded filename password falls back to trimmed", nzbName: "release{{ secret }}.nzb",
+			files: rar(craftedRAR{headers: "secret", members: []craftedMember{{name: "movie.mkv", data: small}}}),
+			data:  small,
+		},
 	} {
 		row.want = "movie.mkv"
 		t.Run(row.name, func(t *testing.T) {

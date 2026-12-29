@@ -56,9 +56,9 @@ func List(r io.ReaderAt, vols []archive.Volume, password string) ([]archive.Entr
 	if err != nil {
 		return nil, fmt.Errorf("7z: header: %w", err)
 	}
-	s, files, ok := parseHeader(header)
+	s, files, ok, capped := parseHeader(header)
 	if !ok {
-		return nil, fmt.Errorf("7z: header: %w", l.unreadable())
+		return nil, fmt.Errorf("7z: header: %w", l.headerFailure(capped))
 	}
 	entries, err := l.entries(s, files)
 	if err != nil {
@@ -141,7 +141,7 @@ func (l *lister) header(start startHeader) ([]byte, error) {
 		b := buffer{b: header[1:]}
 		s := b.readStreams()
 		if b.bad {
-			return nil, l.unreadable()
+			return nil, l.headerFailure(b.capped)
 		}
 		var err error
 		if header, err = l.decodeHeader(&s); err != nil {
@@ -161,6 +161,13 @@ func (l *lister) broken(what string) error {
 	return archive.Fail(archive.FaultBroken, "%s", what)
 }
 
+func (l *lister) headerFailure(capped bool) error {
+	if capped {
+		return archive.Fail(archive.FaultFormat, "header exceeds item limit")
+	}
+	return l.unreadable()
+}
+
 func (l *lister) unreadable() error {
 	if l.sealed {
 		return archive.Fail(archive.FaultPassword, "password is incorrect")
@@ -168,12 +175,12 @@ func (l *lister) unreadable() error {
 	return archive.Fail(archive.FaultFormat, "malformed header")
 }
 
-func parseHeader(header []byte) (streams, []fileInfo, bool) {
+func parseHeader(header []byte) (streams, []fileInfo, bool, bool) {
 	var s streams
 	var files []fileInfo
 	b := buffer{b: header}
 	if b.u8() != idHeader {
-		return s, nil, false
+		return s, nil, false, false
 	}
 	id := b.u8()
 	if id == idArchiveProperties {
@@ -194,7 +201,7 @@ func parseHeader(header []byte) (streams, []fileInfo, bool) {
 		files = b.readFiles()
 		id = b.u8()
 	}
-	return s, files, id == idEnd && !b.bad
+	return s, files, id == idEnd && !b.bad, b.capped
 }
 
 type packedFolder struct {

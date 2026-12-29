@@ -14,9 +14,10 @@ const (
 )
 
 type buffer struct {
-	b     []byte
-	items int
-	bad   bool
+	b      []byte
+	items  int
+	bad    bool
+	capped bool
 }
 
 func (b *buffer) fail() {
@@ -60,6 +61,7 @@ func (b *buffer) count(size int) int {
 
 func (b *buffer) spend(n int) int {
 	if n > maxItems-b.items {
+		b.capped = true
 		b.fail()
 		return 0
 	}
