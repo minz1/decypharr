@@ -2,6 +2,8 @@ package reacquire
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,9 +13,9 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/arr"
 )
 
-func TestACategoryThatIsNotAnArrIsNotIndexed(t *testing.T) {
+func TestACategoryThatIsNotAnArrIsDroppedQuietly(t *testing.T) {
 	t.Parallel()
-	for _, category := range []string{"bindery", "custom-tv"} {
+	for _, category := range []string{"bindery", "custom-tv", "custom-movies"} {
 		t.Run(category, func(t *testing.T) {
 			t.Parallel()
 			arrs := arr.New(config.NewStore(&config.Config{}), nil, zerolog.Nop())
@@ -23,11 +25,15 @@ func TestACategoryThatIsNotAnArrIsNotIndexed(t *testing.T) {
 				g, arrs, failingManagedCatalog{}, new(recordingBindingWriter), t.TempDir(), zerolog.New(&logs),
 			)
 			indexer.state = indexerRunning
-
-			if indexer.ReindexEntry(category, "entry") {
-				t.Error("ReindexEntry = true for a category that is not an Arr")
+			if !indexer.ReindexEntry(category, "entry") {
+				t.Fatal("ReindexEntry = false; the lookup belongs to the worker")
 			}
-			indexer.handle(t.Context(), indexRequest{arrName: category, entryID: "entry"})
+			request, ok := indexer.nextRequest()
+			if !ok {
+				t.Fatal("nothing queued")
+			}
+
+			indexer.handle(t.Context(), request)
 			stopGroup(g)
 
 			indexer.mu.Lock()
@@ -39,5 +45,43 @@ func TestACategoryThatIsNotAnArrIsNotIndexed(t *testing.T) {
 				t.Errorf("logs = %s; want no warning", logs.String())
 			}
 		})
+	}
+}
+
+func TestAnArrRegisteredAfterTheRequestIsStillIndexed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	libraryPath := filepath.Join(dir, "library", "Movie.mkv")
+	if err := os.MkdirAll(filepath.Dir(libraryPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "managed", "Movie.Release", "movie.mkv"), libraryPath); err != nil {
+		t.Fatal(err)
+	}
+	server := exactHistoryRadarr(t, "download", libraryPath)
+	arrs := arr.New(config.NewStore(&config.Config{}), nil, zerolog.Nop())
+	managed := []ManagedFile{{
+		EntryID: "entry", EntryFolder: "Movie.Release", FileID: "file", FileName: "movie.mkv", DownloadID: "download",
+	}}
+	writer := new(recordingBindingWriter)
+	g := newTestGroup(t)
+	t.Cleanup(func() { stopGroup(g) })
+	indexer := NewIndexer(
+		g, arrs, fixedManagedCatalog(managed), writer, filepath.Join(dir, "managed"), zerolog.Nop(),
+	)
+	indexer.state = indexerRunning
+	if !indexer.ReindexEntry("radarr", "entry") {
+		t.Fatal("ReindexEntry = false before the Arr was registered")
+	}
+
+	arrs.AddOrUpdate(arr.Arr{Name: "radarr", Host: server.URL, Token: "secret", Type: arr.Radarr, ImportWebhook: true})
+	request, ok := indexer.nextRequest()
+	if !ok {
+		t.Fatal("nothing queued")
+	}
+	indexer.handle(t.Context(), request)
+
+	if len(writer.upserts) != 1 {
+		t.Fatalf("upserts = %#v; want the entry matched", writer.upserts)
 	}
 }

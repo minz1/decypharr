@@ -172,13 +172,6 @@ func (i *Indexer) ReindexEntry(arrName, entryID string) bool {
 	if arrName == "" || entryID == "" {
 		return false
 	}
-	if i != nil && i.arrs != nil {
-		if _, ok := i.arrs.Get(arrName); !ok {
-			i.logger.Debug().Str("arr", arrName).Str("entry_id", entryID).
-				Msg("Targeted Arr index skipped: the category is not an Arr")
-			return false
-		}
-	}
 	return i.enqueue(indexRequest{
 		arrName: arrName,
 		entryID: entryID,
