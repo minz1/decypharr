@@ -122,7 +122,7 @@ const (
 	defaultOrphanMinAge    = 24 * time.Hour
 	defaultPruneInterval   = time.Hour
 	defaultSwitchGrace     = 10 * time.Minute
-	addSettle              = 30 * time.Second
+	addSettle              = 90 * time.Second
 	stopShare              = 2
 
 	defaultDirMode  = fs.ModeSetgid | 0o770

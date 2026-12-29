@@ -175,7 +175,7 @@ func TestEveryUnfinishedGrabResumesAfterARestart(t *testing.T) {
 		h.expect(doomed, grab.PhaseDeleting)
 		h.rd.script(func() { h.rd.onSubmit, h.rd.onPoll = acceptedCached(t), readied(t) })
 		h.start()
-		after(5 * time.Minute)
+		after(7 * time.Minute)
 		for _, id := range []string{polled, throttled, queued} {
 			h.expect(id, grab.PhaseComplete)
 		}

@@ -247,25 +247,60 @@ func names(dropped, rel, commonDir string, anchors []string) bool {
 	return dropped == rel || strings.HasSuffix(dropped, "/"+rel)
 }
 
+func candidates(relPath string) []string {
+	rel := foldedPath(relPath)
+	out := []string{rel}
+	if short := foldedPath(strmPath(relPath, false)); short != rel {
+		out = append(out, short)
+	}
+	if full := foldedPath(strmPath(relPath, true)); !slices.Contains(out, full) {
+		out = append(out, full)
+	}
+	return out
+}
+
+func strmPath(relPath string, keepExt bool) string {
+	dir, base := path.Split(strings.ReplaceAll(relPath, `\`, "/"))
+	if !keepExt {
+		if ext := path.Ext(base); ext != "" {
+			base = strings.TrimSuffix(base, ext)
+		}
+	}
+	return dir + base + ".strm"
+}
+
+func claimedByOther(
+	files []store.LibraryFileSnapshot, fileID, dropped, matched string,
+) bool {
+	return slices.ContainsFunc(files, func(other store.LibraryFileSnapshot) bool {
+		if other.ID == fileID {
+			return false
+		}
+		return slices.ContainsFunc(candidates(other.RelPath), func(claim string) bool {
+			return len(claim) >= len(matched) && (dropped == claim || strings.HasSuffix(dropped, "/"+claim))
+		})
+	})
+}
+
+func matchesAnyCandidate(
+	item store.LibraryItemSnapshot, fileID string, wanted []string, dropped, commonDir string, anchors []string,
+) bool {
+	return slices.ContainsFunc(wanted, func(candidate string) bool {
+		return names(dropped, candidate, commonDir, anchors) && !claimedByOther(item.Files, fileID, dropped, candidate)
+	})
+}
+
 func bind(
 	item store.LibraryItemSnapshot, file store.LibraryFileSnapshot, imports []arr.ImportedFile,
 ) (arr.ReacquireProgress, string) {
-	rel := foldedPath(file.RelPath)
+	wanted := candidates(file.RelPath)
 	anchors := []string{foldedPath(item.ID), foldedPath(item.Name)}
 	if mountBase := path.Base(foldedPath(item.MountPath)); mountBase != "" && mountBase != "." && mountBase != "/" {
 		anchors = append(anchors, mountBase)
 	}
 	commonDir := commonImportDir(imports)
-	claimed := func(dropped string) bool {
-		return slices.ContainsFunc(item.Files, func(other store.LibraryFileSnapshot) bool {
-			claim := foldedPath(other.RelPath)
-			return other.ID != file.ID && len(claim) >= len(rel) &&
-				(dropped == claim || strings.HasSuffix(dropped, "/"+claim))
-		})
-	}
 	named := slices.DeleteFunc(slices.Clone(imports), func(i arr.ImportedFile) bool {
-		dropped := foldedPath(i.DroppedPath)
-		return !names(dropped, rel, commonDir, anchors) || claimed(dropped)
+		return !matchesAnyCandidate(item, file.ID, wanted, foldedPath(i.DroppedPath), commonDir, anchors)
 	})
 	if len(named) == 0 {
 		return arr.ReacquireProgress{}, "the arr history shows no import of " + file.RelPath

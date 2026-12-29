@@ -33,7 +33,10 @@ func (r *Runtime) unpack(ctx context.Context, snapshot store.GrabSnapshot, tries
 	bounded, cancel := context.WithTimeout(ctx, r.timing.Deadlines.Preparing)
 	defer cancel()
 	result := r.parse(bounded, snapshot)
-	if result.NZBMetaID == "" && bounded.Err() != nil {
+	if bounded.Err() != nil {
+		if result.NZBMetaID != "" && r.config.Manifests != nil {
+			_ = r.config.Manifests.Delete(result.NZBMetaID)
+		}
 		result = usenet.PipelineResult{FailureReason: "the release was not read in time", Retryable: true}
 	}
 	if ctx.Err() != nil {

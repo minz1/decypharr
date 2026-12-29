@@ -71,7 +71,10 @@ func (r *Runtime) Repair(
 		if seen.uncounted || len(seen.owed) > 0 && unseen[seen.bucket] {
 			r.log.Warn().Str("item_id", seen.item.ID).Str("bucket", seen.bucket).Str("run_id", report.RunID).
 				Msg("Left a broken item alone: the breaker could not count every failure")
-			continue
+			seen.owed = nil
+			if len(seen.recovered) == 0 && !seen.backup.Key.Named() {
+				continue
+			}
 		}
 		problems = append(problems, r.record(ctx, seen, &report))
 	}
@@ -136,6 +139,11 @@ func (r *Runtime) sight(
 	for _, fileID := range seen.good {
 		if asked[fileID] {
 			seen.recovered = append(seen.recovered, fileID)
+		}
+	}
+	for _, file := range seen.missing {
+		if asked[file.FileID()] && !slices.Contains(seen.recovered, file.FileID()) {
+			seen.recovered = append(seen.recovered, file.FileID())
 		}
 	}
 	owner, known := r.config.Profiles.ByCategory(item.Category)

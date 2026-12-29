@@ -11,7 +11,11 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/store"
 )
 
-const addClockSkew = 2 * time.Minute
+const (
+	addClockSkew    = 2 * time.Minute
+	addUpperHorizon = 10 * time.Minute
+	reconcileMinAge = 3*time.Minute + 30*time.Second
+)
 
 type listingClient interface {
 	ProviderClient
@@ -55,9 +59,10 @@ func (e *Executor) removeUnclaimed(
 	removed, unproven := 0, 0
 	key := held.Intent.LibraryPlacement
 	since := held.Intent.PlacementAddedAt.Add(-addClockSkew)
+	until := held.Intent.PlacementAddedAt.Add(addUpperHorizon)
 	for _, torrent := range torrents {
 		dated, named := !torrent.AddedAt.IsZero(), torrent.InfoHash != ""
-		if dated && torrent.AddedAt.Before(since) ||
+		if dated && (torrent.AddedAt.Before(since) || torrent.AddedAt.After(until)) ||
 			named && !strings.EqualFold(torrent.InfoHash, held.Intent.InfoHash) {
 			continue
 		}
@@ -81,6 +86,11 @@ func (e *Executor) removeUnclaimed(
 				key.ProviderTorrentID, seen.Kind(), seen.Reason()))
 		}
 		removed++
+	}
+	if removed == 0 && unproven == 0 && !held.Intent.PlacementAddedAt.IsZero() {
+		if settleAt := held.Intent.PlacementAddedAt.Add(reconcileMinAge); e.now().Before(settleAt) {
+			return deferUntil(settleAt, "waiting for any late provider listing before settling the add")
+		}
 	}
 	if unproven > 0 {
 		e.describe(e.log.Warn(), held).Int("torrents", unproven).

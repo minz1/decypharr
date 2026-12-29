@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 	"github.com/sirrobot01/decypharr/internal/core/provider"
@@ -16,11 +17,14 @@ import (
 const (
 	queuedPrefix     = "queued:"
 	queuedHashPrefix = "queued-hash:"
+	queuedSkewBefore = 2 * time.Minute
+	queuedSkewAfter  = 10 * time.Minute
 )
 
 type queuedEntry struct {
-	ID   int    `json:"id"`
-	Hash string `json:"hash"`
+	ID        int    `json:"id"`
+	Hash      string `json:"hash"`
+	CreatedAt string `json:"created_at"`
 }
 
 type hashGate struct {
@@ -157,13 +161,31 @@ func (c *Client) queue(ctx context.Context) ([]queuedEntry, provider.Fault) {
 }
 
 func (c *Client) findQueued(ctx context.Context, hash string) (int, provider.Fault) {
+	return c.findQueuedInWindow(ctx, hash, time.Time{})
+}
+
+func (c *Client) findQueuedInWindow(ctx context.Context, hash string, addedAt time.Time) (int, provider.Fault) {
 	entries, fault := c.queue(ctx)
 	for _, entry := range entries {
-		if hash != "" && strings.EqualFold(entry.Hash, hash) {
+		if matchesQueued(entry, hash, addedAt) {
 			return entry.ID, provider.Fault{}
 		}
 	}
 	return 0, fault
+}
+
+func matchesQueued(entry queuedEntry, hash string, addedAt time.Time) bool {
+	if hash == "" || !strings.EqualFold(entry.Hash, hash) {
+		return false
+	}
+	if addedAt.IsZero() || entry.CreatedAt == "" {
+		return true
+	}
+	created, err := time.Parse(time.RFC3339, entry.CreatedAt)
+	if err != nil {
+		return true
+	}
+	return !created.Before(addedAt.Add(-queuedSkewBefore)) && !created.After(addedAt.Add(queuedSkewAfter))
 }
 
 func (c *Client) queueListing(id string, match func(queuedEntry) bool) provider.Lister {
@@ -227,7 +249,7 @@ func (c *Client) WithdrawQueuedHash(
 	}
 	withdrawn := false
 	remove := func(ctx context.Context) provider.Fault {
-		found, fault := c.findQueued(ctx, hash)
+		found, fault := c.findQueuedInWindow(ctx, hash, placement.AddedAt)
 		switch {
 		case fault.Failed():
 			return fault
@@ -241,7 +263,7 @@ func (c *Client) WithdrawQueuedHash(
 		return provider.Fault{Kind: provider.FaultMissing, Reason: "TorBox lists no queued add"}
 	}
 	listing := c.queueListing(placement.ProviderTorrentID, func(entry queuedEntry) bool {
-		return strings.EqualFold(entry.Hash, hash)
+		return matchesQueued(entry, hash, placement.AddedAt)
 	})
 	deleted := c.Delete(ctx, placement, remove, listing)
 	if deleted.Kind() == outcome.ObsConfirmedAbsent {

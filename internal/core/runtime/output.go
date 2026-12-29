@@ -196,7 +196,7 @@ func (r *Runtime) openOutput(ctx context.Context, st grab.State) (output, error)
 
 func (o output) put(planned plannedOutput, fill func(partial string) error) error {
 	if dir := path.Dir(planned.name); dir != "." {
-		if err := o.root.MkdirAll(dir, o.dirMode.Perm()); err != nil {
+		if err := o.ensureDir(dir); err != nil {
 			return err
 		}
 	}
@@ -213,6 +213,34 @@ func (o output) put(planned plannedOutput, fill func(partial string) error) erro
 	return nil
 }
 
+func (o output) ensureDir(dir string) error {
+	current := ""
+	for part := range strings.SplitSeq(path.Clean(dir), "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		if current == "" {
+			current = part
+		} else {
+			current = current + "/" + part
+		}
+		info, err := o.root.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			err = o.root.Mkdir(current, o.dirMode.Perm())
+			if err == nil || errors.Is(err, fs.ErrExist) {
+				info, err = o.root.Lstat(current)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("output directory %q is a symlink or no directory", current)
+		}
+	}
+	return nil
+}
+
 func (o output) clear(name string) error {
 	if err := o.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -221,6 +249,11 @@ func (o output) clear(name string) error {
 }
 
 func (o output) link(planned plannedOutput, target string) error {
+	if dir := path.Dir(planned.name); dir != "." {
+		if err := o.ensureDir(dir); err != nil {
+			return err
+		}
+	}
 	if current, err := o.root.Readlink(planned.name); err == nil && current == target {
 		return nil
 	}
@@ -273,15 +306,12 @@ func (c catalog) dangles(root *os.Root, name string, entry fs.DirEntry) bool {
 	if err != nil || !entry.Type().IsRegular() || path.Ext(name) != streamSuffix || info.Size() > longestStream {
 		return false
 	}
-	if !c.known {
-		return true
-	}
 	text, err := root.ReadFile(name)
 	if err != nil {
 		return false
 	}
 	_, fileID, ours := strm.ParseURL(string(text))
-	return ours && !c.fileIDs[fileID]
+	return ours && (!c.known || !c.fileIDs[fileID])
 }
 
 func (r *Runtime) dropDangling(ctx context.Context, st grab.State) error {

@@ -48,10 +48,13 @@ func (r *Runtime) guarded(wanted context.Context, begun *begunAdds, client provi
 			return refused("an earlier add of this torrent is not settled")
 		}
 		result := client.Submit(ctx, request)
-		if ctx.Err() != nil && !result.Accepted() && !result.Leftover.Named() {
+		ambiguous := ctx.Err() != nil ||
+			result.Observation.Kind() == outcome.ObsTransientError ||
+			result.Observation.Kind() == outcome.ObsInvalid
+		if ambiguous && !result.Accepted() && !result.Leftover.Named() {
 			r.log.Warn().Str("account", bucketOf(client)).Str("info_hash", request.InfoHash).
 				Time("reconciled", guard.NextAttemptAt).
-				Msg("An add was interrupted; the provider is searched for it later")
+				Msg("An add had an uncertain outcome; the provider is searched for it later")
 			r.executor.Wake()
 			return result
 		}
