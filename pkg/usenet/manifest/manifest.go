@@ -214,40 +214,50 @@ func elementText(text, markup string) string {
 	return text
 }
 
-func firstOfEachNumber(raw []rawSegment) ([]Segment, bool) {
-	segments := make([]Segment, 0, len(raw))
-	seen := make(map[int]struct{}, len(raw))
+type distinctSegments struct {
+	segments           []Segment
+	sameID, sameNumber bool
+}
+
+func distinct(raw []rawSegment) distinctSegments {
+	out := distinctSegments{segments: make([]Segment, 0, len(raw))}
+	numbers := make(map[int]struct{}, len(raw))
+	ids := make(map[string]int, len(raw))
 	for _, segment := range raw {
-		if _, repeated := seen[segment.Number]; repeated {
+		id := strings.TrimSpace(elementText(segment.Text, segment.Markup))
+		if number, repeated := ids[id]; repeated {
+			out.sameID = out.sameID || number != segment.Number
+			out.sameNumber = out.sameNumber || number == segment.Number
 			continue
 		}
-		seen[segment.Number] = struct{}{}
-		segments = append(segments, Segment{
-			Bytes:     segment.Bytes,
-			Number:    segment.Number,
-			MessageID: strings.TrimSpace(elementText(segment.Text, segment.Markup)),
-		})
+		if _, repeated := numbers[segment.Number]; repeated {
+			out.sameNumber = true
+			continue
+		}
+		ids[id], numbers[segment.Number] = segment.Number, struct{}{}
+		out.segments = append(out.segments, Segment{Bytes: segment.Bytes, Number: segment.Number, MessageID: id})
 	}
-	return segments, len(segments) < len(raw)
+	return out
 }
 
 func appendRawFile(manifest *Manifest, fileBySubject map[string]int, raw rawFile) {
-	segments, repeated := firstOfEachNumber(raw.Segments)
+	found := distinct(raw.Segments)
 	if index, ok := fileBySubject[raw.Subject]; ok {
 		file := &manifest.Files[index]
-		file.Segments = append(file.Segments, segments...)
+		file.Segments = append(file.Segments, found.segments...)
 		file.Rewritten = true
-		file.Repeated = file.Repeated || repeated
+		file.Repeated = file.Repeated || found.sameNumber
 		return
 	}
 	fileBySubject[raw.Subject] = len(manifest.Files)
 	manifest.Files = append(manifest.Files, File{
-		Groups:   raw.Groups,
-		Segments: segments,
-		Poster:   raw.Poster,
-		Date:     raw.Date,
-		Subject:  raw.Subject,
-		Repeated: repeated,
+		Groups:    raw.Groups,
+		Segments:  found.segments,
+		Poster:    raw.Poster,
+		Date:      raw.Date,
+		Subject:   raw.Subject,
+		Rewritten: found.sameID,
+		Repeated:  found.sameNumber,
 	})
 }
 

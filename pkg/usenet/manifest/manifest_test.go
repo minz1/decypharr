@@ -505,6 +505,16 @@ func TestDecodeKeepsTheFirstArticleOfEachNumber(t *testing.T) {
 			want:  []string{"1:a@x", "3:c@x"}, repeated: true,
 		},
 		{
+			name:  "the same article under two numbers",
+			files: []string{fileOf(1, "f", segOf(1, "a@x"), segOf(2, "a@x"), segOf(2, "b@x"), segOf(3, "c@x"))},
+			want:  []string{"1:a@x", "2:b@x", "3:c@x"}, rewritten: true,
+		},
+		{
+			name:  "the same article twice",
+			files: []string{fileOf(1, "f", segOf(1, "a@x"), segOf(1, "a@x"), segOf(2, "b@x"))},
+			want:  []string{"1:a@x", "2:b@x"}, repeated: true,
+		},
+		{
 			name: "two posts of one subject are not merged by number",
 			files: []string{
 				fileOf(1, "f", segOf(1, "a@x"), segOf(2, "b@x")),
