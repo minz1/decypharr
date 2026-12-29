@@ -279,14 +279,16 @@ func TestAReplyAboutAnotherTorrentProvesNothing(t *testing.T) {
 	providertest.Kind(t, c.Poll(t.Context(), held()).Observation, outcome.ObsTransientError)
 }
 
+type unreadableCase struct {
+	info    providertest.Reply
+	want    outcome.ObservationKind
+	polls   int
+	passing bool
+}
+
 func TestAnUnreadableTorrentIsKeptOnlyThroughAPassingFailure(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		info    providertest.Reply
-		want    outcome.ObservationKind
-		polls   int
-		passing bool
-	}{
+	cases := map[string]unreadableCase{
 		"unauthorized": {providertest.Status(401, ""), outcome.ObsAccountError, 1, false},
 		"slot cap":     {providertest.Status(400, `{"error_code":21}`), outcome.ObsThrottled, 1, false},
 		"blocked":      {providertest.Status(451, ""), outcome.ObsProviderRejected, 1, false},
@@ -294,7 +296,8 @@ func TestAnUnreadableTorrentIsKeptOnlyThroughAPassingFailure(t *testing.T) {
 		"rate limited": {providertest.Status(429, ""), outcome.ObsTransientError, maxConversionPolls, true},
 		"not found":    {gone(), outcome.ObsTransientError, maxConversionPolls, true},
 		"reset":        {providertest.Reset(), outcome.ObsTransientError, maxConversionPolls, true},
-	} {
+	}
+	for name, tc := range cases {
 		for step, routes := range map[string]providertest.Routes{
 			"info":   {infoRoute: {tc.info}},
 			"select": {infoRoute: {release("waiting_files_selection", `[]`)}, selectRoute: {tc.info}},
@@ -302,28 +305,34 @@ func TestAnUnreadableTorrentIsKeptOnlyThroughAPassingFailure(t *testing.T) {
 			for _, uncached := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s at %s uncached %t", name, step, uncached), func(t *testing.T) {
 					t.Parallel()
-					wire, c := client(t, added(`{"id":"AB1"}`).With(routes), nil)
-					request := providertest.Request()
-					request.DownloadUncached = uncached
-					got := c.Submit(t.Context(), request)
-					kept := tc.passing && uncached
-					if kept {
-						providertest.Kind(t, got.Observation, outcome.ObsQueued)
-						if !got.Accepted() || got.Placement.ProviderTorrentID != "AB1" || got.Leftover.Named() {
-							t.Fatalf("result = %+v, want the placement kept", got)
-						}
-					} else {
-						providertest.Kind(t, got.Observation, tc.want)
-						if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
-							t.Fatalf("result = %+v", got)
-						}
-					}
-					if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
-						t.Fatalf("polls = %d, want %d", polls, tc.polls)
-					}
+					checkUnreadableTorrent(t, name, tc, routes, uncached)
 				})
 			}
 		}
+	}
+}
+
+func checkUnreadableTorrent(
+	t *testing.T, name string, tc unreadableCase, routes providertest.Routes, uncached bool,
+) {
+	t.Helper()
+	wire, c := client(t, added(`{"id":"AB1"}`).With(routes), nil)
+	request := providertest.Request()
+	request.DownloadUncached = uncached
+	got := c.Submit(t.Context(), request)
+	if tc.passing && uncached {
+		providertest.Kind(t, got.Observation, outcome.ObsQueued)
+		if !got.Accepted() || got.Placement.ProviderTorrentID != "AB1" || got.Leftover.Named() {
+			t.Fatalf("result = %+v, want the placement kept", got)
+		}
+	} else {
+		providertest.Kind(t, got.Observation, tc.want)
+		if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
+			t.Fatalf("result = %+v", got)
+		}
+	}
+	if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
+		t.Fatalf("polls = %d, want %d", polls, tc.polls)
 	}
 }
 
