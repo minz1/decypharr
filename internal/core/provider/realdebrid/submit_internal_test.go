@@ -29,9 +29,14 @@ func client(t *testing.T, routes providertest.Routes, allow func(string, int64) 
 func noNFO(name string, _ int64) bool { return !strings.HasSuffix(name, ".nfo") }
 
 func release(status, links string) providertest.Reply {
+	sel := "1"
+	if status == statusWaitingSelection {
+		sel = "0"
+	}
 	return providertest.OK(`{"id":"AB1","filename":"Release","bytes":30,"progress":0,"status":"` + status + `",` +
-		`"files":[{"id":1,"path":"/a.mkv","bytes":10,"selected":1},{"id":2,"path":"/b.nfo","bytes":1,"selected":0},` +
-		`{"id":3,"path":"/c.mkv","bytes":10,"selected":1}],"links":` + links + `}`)
+		`"files":[{"id":1,"path":"/a.mkv","bytes":10,"selected":` + sel + `},` +
+		`{"id":2,"path":"/b.nfo","bytes":1,"selected":0},` +
+		`{"id":3,"path":"/c.mkv","bytes":10,"selected":` + sel + `}],"links":` + links + `}`)
 }
 
 func waiting() providertest.Routes {
@@ -445,14 +450,21 @@ func TestNoContentWithConflictingTotalHeadersIsUnsettled(t *testing.T) {
 }
 
 type explicitOutageCase struct {
-	routes  providertest.Routes
-	accept  bool
-	want    outcome.ObservationKind
-	selects int
+	routes   providertest.Routes
+	accept   bool
+	pollNext bool
+	want     outcome.ObservationKind
+	selects  int
 }
 
 func TestExplicitSelectionOutageAbandonsLeftoverInsteadOfQueueingAllFiles(t *testing.T) {
 	t.Parallel()
+	const selectedWaiting = `{"id":"AB1","filename":"Show","bytes":12000,"progress":0,` +
+		`"status":"waiting_files_selection","files":[` +
+		`{"id":1,"path":"/Show/a.mkv","bytes":5000,"selected":0},` +
+		`{"id":2,"path":"/Show/b.nfo","bytes":200,"selected":0},` +
+		`{"id":3,"path":"/Show/c.mkv","bytes":7000,"selected":1}` +
+		`],"links":[]}`
 	cases := map[string]explicitOutageCase{
 		"transient info failure before selection": {
 			routes: providertest.Routes{infoRoute: {providertest.Status(http.StatusServiceUnavailable, "")}},
@@ -470,17 +482,28 @@ func TestExplicitSelectionOutageAbandonsLeftoverInsteadOfQueueingAllFiles(t *tes
 			routes: providertest.Routes{infoRoute: {release("magnet_conversion", `[]`)}},
 			want:   outcome.ObsTransientError,
 		},
-		"transient info recovers then explicit selection succeeds": {
+		"select accepted but info stays waiting_files_selection": {
+			routes: providertest.Routes{
+				infoRoute:   {release("waiting_files_selection", `[]`)},
+				selectRoute: {providertest.Status(http.StatusNoContent, "")},
+			},
+			want:    outcome.ObsTransientError,
+			selects: 1,
+		},
+		"transient info recovers, confirms selection, and follow-up poll preserves subset": {
 			routes: providertest.Routes{
 				infoRoute: {
 					providertest.Status(http.StatusServiceUnavailable, ""),
 					release("waiting_files_selection", `[]`),
+					release("queued", `[]`),
+					providertest.OK(selectedWaiting),
 				},
 				selectRoute: {providertest.Status(http.StatusNoContent, "")},
 			},
-			accept:  true,
-			want:    outcome.ObsQueued,
-			selects: 1,
+			accept:   true,
+			pollNext: true,
+			want:     outcome.ObsQueued,
+			selects:  1,
 		},
 	}
 	for name, tc := range cases {
@@ -502,6 +525,10 @@ func checkExplicitSelectionOutage(t *testing.T, tc explicitOutageCase) {
 	if tc.accept {
 		if !got.Accepted() || got.Placement.ProviderTorrentID != "AB1" || got.Leftover.Named() {
 			t.Fatalf("result = %+v, want accepted placement AB1 with no leftover", got)
+		}
+		if tc.pollNext {
+			polled := c.Poll(t.Context(), got.Placement)
+			providertest.Kind(t, polled.Observation, outcome.ObsQueued)
 		}
 	} else if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
 		t.Fatalf("result = %+v, want abandoned leftover AB1", got)

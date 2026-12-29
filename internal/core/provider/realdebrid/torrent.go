@@ -55,7 +55,7 @@ func (c *Client) read(ctx context.Context, id string) (provider.Reading, provide
 	if fault.Failed() {
 		return provider.Reading{}, fault
 	}
-	if info.Status != statusWaitingSelection {
+	if info.Status != statusWaitingSelection || len(selection(info)) > 0 {
 		return reading(info), provider.Fault{}
 	}
 	wanted := c.choose(info, nil)
