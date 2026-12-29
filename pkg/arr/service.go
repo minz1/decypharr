@@ -261,8 +261,9 @@ func (s *Service) SyncFromConfig(previous, configured []config.Arr) {
 }
 
 func (s *Service) SyncToConfig() []config.Arr {
+	configured := s.config.Get().Arrs
 	merged := make(map[string]config.Arr)
-	for _, c := range s.config.Get().Arrs {
+	for _, c := range configured {
 		if c.Host == "" || c.Token == "" {
 			continue
 		}
@@ -275,8 +276,8 @@ func (s *Service) SyncToConfig() []config.Arr {
 			merged[instance.Name] = instance.toConfig()
 			continue
 		}
-		if utils.ValidateURL(instance.Host) == nil {
-			existing.Host = instance.Host
+		if utils.ValidateURL(instance.Host) == nil && instance.Host != existing.Host {
+			existing.Host, existing.Token = instance.Host, instance.Token
 		}
 		existing.Token = cmp.Or(existing.Token, instance.Token)
 		existing.SkipRepair = instance.SkipRepair
@@ -284,7 +285,21 @@ func (s *Service) SyncToConfig() []config.Arr {
 		existing.SelectedDebrid = instance.SelectedDebrid
 		merged[instance.Name] = existing
 	}
-	return slices.Collect(maps.Values(merged))
+
+	ordered := make([]config.Arr, 0, len(merged))
+	take := func(name string) {
+		if entry, ok := merged[name]; ok {
+			ordered = append(ordered, entry)
+			delete(merged, name)
+		}
+	}
+	for _, c := range configured {
+		take(c.Name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(merged)) {
+		take(name)
+	}
+	return ordered
 }
 
 // ResolveType records the application an instance reported, so a name that
