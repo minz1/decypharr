@@ -21,13 +21,13 @@
     "check": "pnpm typecheck && pnpm lint && pnpm fmt:check && pnpm test"
   },
   "devDependencies": {
-    "@tailwindcss/vite": "^4.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "bootstrap-icons": "1.13.2",
-    "daisyui": "^5.7.50",
+    "daisyui": "^5.8.3",
     "happy-dom": "^21.0.4",
-    "tailwindcss": "^4.3.3",
-    "vite": "^8.3.5",
-    "vitest": "^5.0.5"
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@12.9.0"
 }
