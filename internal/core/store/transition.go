@@ -24,6 +24,7 @@ type CommitTransitionParams struct {
 	Intents        []grab.Intent
 	PlacementFiles *PlacementFilesUpdate
 	At             time.Time
+	KeepFiles      bool
 }
 
 type AttachPlacementParams struct {
@@ -65,7 +66,7 @@ func (s *Store) CommitTransition(ctx context.Context, params CommitTransitionPar
 		}
 		return apply(ctx, tx, change{
 			current: current.State, next: next, intents: params.Intents, files: files, at: next.UpdatedAt,
-			placements: refs(current),
+			placements: refs(current), keepFiles: params.KeepFiles,
 		})
 	})
 }
@@ -177,6 +178,7 @@ type change struct {
 	intents    []grab.Intent
 	files      string
 	at         time.Time
+	keepFiles  bool
 }
 
 func refs(held GrabSnapshot) []grab.PlacementRef {
@@ -275,7 +277,7 @@ func (c change) checkOwed() error {
 		owed = append(owed, grab.Intent{Kind: grab.IntentArrFail, GrabID: to.ID, FailureSeq: to.FailureSeq})
 	}
 	deleted := to.Phase == grab.PhaseDeleting && from.Phase != grab.PhaseDeleting
-	if deleted {
+	if deleted && !c.keepFiles {
 		owed = append(owed, grab.Intent{Kind: grab.IntentDirCleanup, GrabID: to.ID})
 	}
 	condemned := to.FailureSeq > from.FailureSeq && to.FailureVerdict.Kind() == outcome.VerdictProviderRejected

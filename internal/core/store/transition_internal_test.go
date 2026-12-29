@@ -555,6 +555,39 @@ func TestCommitTakesOnlyIntentsOfItsOwnGrab(t *testing.T) {
 	}
 }
 
+func TestCommitLetsADeleteKeepTheFiles(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	for _, st := range []grab.State{placed(t, s, "g"), created(t, s, "q", grab.ProtocolTorrent, 0)} {
+		next, owes, err := grab.Transition(st, grab.DeleteRequested{At: clockAt(9), KeepFiles: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		refused := []CommitTransitionParams{{From: st, Next: next, Intents: owes}}
+		if st.Active.Named() {
+			refused = append(refused, CommitTransitionParams{From: st, Next: next, KeepFiles: true})
+		}
+		for _, params := range refused {
+			_, err = s.CommitTransition(t.Context(), params)
+			if err == nil || !strings.Contains(err.Error(), "owes the intent") {
+				t.Errorf("%s, keep %v: CommitTransition = %v", st.ID, params.KeepFiles, err)
+			}
+		}
+		if _, err = s.CommitTransition(t.Context(), CommitTransitionParams{
+			From: st, Next: next, Intents: owes, KeepFiles: true,
+		}); err != nil {
+			t.Fatalf("%s: a delete keeping files was refused: %v", st.ID, err)
+		}
+		if deleted, deleteErr := s.DeleteGrab(t.Context(), st.ID); deleteErr != nil || !deleted {
+			t.Errorf("%s: DeleteGrab = %v, %v", st.ID, deleted, deleteErr)
+		}
+	}
+	want := []string{"provider_delete:g:1 pending"}
+	if got := summary(listed(t, s, OutboxFilter{})); !slices.Equal(got, want) {
+		t.Errorf("the outbox holds %q, want %q", got, want)
+	}
+}
+
 func TestCommitRefusesAFailureOnceTheGrabIsRetried(t *testing.T) {
 	t.Parallel()
 	s := memoryStore(t)
