@@ -1,0 +1,64 @@
+package usenet
+
+import (
+	"encoding/binary"
+	"io"
+	"math"
+
+	"github.com/sirrobot01/decypharr/pkg/usenet/archive"
+)
+
+const (
+	zipStartLength  = 4
+	zipEndLength    = 22
+	zipEndDiskAt    = 4
+	zipEndDirAt     = 6
+	zipEndCommentAt = 20
+
+	zipEndSignature = "PK\x05\x06"
+)
+
+func splitZIPProblem(reader io.ReaderAt, set volumeSet, spanned bool) (string, error) {
+	start := make([]byte, zipStartLength)
+	if err := archive.ReadFull(reader, start, 0); err != nil {
+		return "", err
+	}
+	if string(start) != "PK\x07\x08" && string(start) != "PK\x03\x04" {
+		return "the first volume is not the start of the ZIP", nil
+	}
+	size := set.layout.size()
+	tail := make([]byte, min(set.volumes[len(set.volumes)-1].Size, zipEndLength+math.MaxUint16))
+	if err := archive.ReadFull(reader, tail, size-int64(len(tail))); err != nil {
+		return "", err
+	}
+	at := zipEndRecord(tail)
+	if at < 0 {
+		return "the last volume holds no end of central directory", nil
+	}
+	disk := binary.LittleEndian.Uint16(tail[at+zipEndDiskAt:])
+	directory := binary.LittleEndian.Uint16(tail[at+zipEndDirAt:])
+	want := 0
+	if spanned {
+		want = len(set.volumes) - 1
+	}
+	if disk != math.MaxUint16 && (int(disk) != want || directory > disk && directory != math.MaxUint16) {
+		return "the ZIP volumes do not match its end of central directory", nil
+	}
+	return "", nil
+}
+
+func zipEndRecord(tail []byte) int {
+	fallback := -1
+	for at := len(tail) - zipEndLength; at >= 0; at-- {
+		if string(tail[at:at+len(zipEndSignature)]) != zipEndSignature {
+			continue
+		}
+		if at+zipEndLength+int(binary.LittleEndian.Uint16(tail[at+zipEndCommentAt:])) == len(tail) {
+			return at
+		}
+		if fallback < 0 {
+			fallback = at
+		}
+	}
+	return fallback
+}
