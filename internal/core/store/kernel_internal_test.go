@@ -148,18 +148,22 @@ func TestEveryOperationReportsAClosedStore(t *testing.T) {
 	ctx, now := t.Context(), clockAt(0)
 	st := admitted(t, "g", grab.ProtocolTorrent, 0)
 	for name, call := range map[string]func() error{
-		"CreateGrab":            func() error { _, e := s.CreateGrab(ctx, st, ""); return e },
-		"GetGrab":               func() error { _, _, e := s.GetGrab(ctx, "g"); return e },
-		"ListGrabs":             func() error { _, e := s.ListGrabs(ctx, GrabFilter{}); return e },
-		"FindGrabsByLookupKey":  func() error { _, e := s.FindGrabsByLookupKey(ctx, "h"); return e },
-		"CommitTransition":      func() error { _, e := s.CommitTransition(ctx, CommitTransitionParams{}); return e },
-		"AttachPlacement":       func() error { _, e := s.AttachPlacement(ctx, AttachPlacementParams{}); return e },
-		"DeleteGrab":            func() error { _, e := s.DeleteGrab(ctx, "g"); return e },
-		"ReferenceCount":        func() error { _, e := s.PlacementReferenceCount(ctx, "a", "b", "c"); return e },
-		"GetLibraryItem":        func() error { _, _, e := s.GetLibraryItem(ctx, "i"); return e },
-		"ListLibraryItems":      func() error { _, e := s.ListLibraryItems(ctx); return e },
-		"GetLibraryFile":        func() error { _, _, e := s.GetLibraryFile(ctx, "f"); return e },
-		"DeleteLibraryItem":     func() error { _, e := s.DeleteLibraryItem(ctx, "i"); return e },
+		"CreateGrab":           func() error { _, e := s.CreateGrab(ctx, st, ""); return e },
+		"GetGrab":              func() error { _, _, e := s.GetGrab(ctx, "g"); return e },
+		"ListGrabs":            func() error { _, e := s.ListGrabs(ctx, GrabFilter{}); return e },
+		"FindGrabsByLookupKey": func() error { _, e := s.FindGrabsByLookupKey(ctx, "h"); return e },
+		"CommitTransition":     func() error { _, e := s.CommitTransition(ctx, CommitTransitionParams{}); return e },
+		"AttachPlacement":      func() error { _, e := s.AttachPlacement(ctx, AttachPlacementParams{}); return e },
+		"DeleteGrab":           func() error { _, e := s.DeleteGrab(ctx, "g"); return e },
+		"ReferenceCount":       func() error { _, e := s.PlacementReferenceCount(ctx, "a", "b", "c"); return e },
+		"GetLibraryItem":       func() error { _, _, e := s.GetLibraryItem(ctx, "i"); return e },
+		"ListLibraryItems":     func() error { _, e := s.ListLibraryItems(ctx); return e },
+		"GetLibraryFile":       func() error { _, _, e := s.GetLibraryFile(ctx, "f"); return e },
+		"DeleteLibraryItem":    func() error { _, e := s.DeleteLibraryItem(ctx, "i"); return e },
+		"RemoveLibraryPlacement": func() error {
+			_, e := s.RemoveLibraryPlacement(ctx, "i", grab.PlacementKey{}, why, now, now)
+			return e
+		},
 		"MarkLibraryItemBad":    func() error { _, e := s.MarkLibraryItemBad(ctx, "i", true, now, now); return e },
 		"EnqueueIntent":         func() error { _, e := s.EnqueueIntent(ctx, OutboxIntent{}); return e },
 		"LeaseDueIntents":       func() error { _, e := s.LeaseDueIntents(ctx, now, 1); return e },
