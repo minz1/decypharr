@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"strconv"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/provider"
 	wire "github.com/sirrobot01/decypharr/pkg/debrid/providers/alldebrid"
@@ -156,10 +157,14 @@ func (c *Client) List(ctx context.Context) provider.ListResult {
 			out.Settled, out.Reason = false, "a magnet has no id"
 			continue
 		}
-		out.Torrents = append(out.Torrents, provider.ListedTorrent{
+		listed := provider.ListedTorrent{
 			ProviderTorrentID: id, InfoHash: magnet.Hash, Name: provider.SafeName(magnet.Filename, id),
 			Size: magnet.Size,
-		})
+		}
+		if magnet.UploadDate > 0 {
+			listed.AddedAt = time.Unix(magnet.UploadDate, 0).UTC()
+		}
+		out.Torrents = append(out.Torrents, listed)
 	}
 	return out
 }

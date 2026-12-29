@@ -76,32 +76,42 @@ func (s *Store) PublishLibraryItem(
 	ctx context.Context, params PublishLibraryItemParams,
 ) (LibraryItemSnapshot, error) {
 	return writing(ctx, s, "publish library item "+params.ID, func(tx *sql.Tx) (LibraryItemSnapshot, error) {
-		if err := params.check(); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
 		current, found, err := findItem(ctx, tx, params.ID)
 		if err != nil {
 			return LibraryItemSnapshot{}, err
 		}
-		if !found && !params.ExpectedUpdatedAt.IsZero() {
-			return LibraryItemSnapshot{}, &ConflictError{entityItem, params.ID, "it was deleted"}
-		}
-		if found {
-			if params.PublishedAt, err = params.follow(current); err != nil {
-				return LibraryItemSnapshot{}, err
-			}
-		}
-		if err = upsertItem(ctx, tx, params); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if err = replaceFiles(ctx, tx, params); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if err = replacePlacements(ctx, tx, current, params); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		return mustFindItem(ctx, tx, params.ID)
+		return publishItem(ctx, tx, current, found, params)
 	})
+}
+
+func publishItem(
+	ctx context.Context, tx *sql.Tx, current LibraryItemSnapshot, found bool, params PublishLibraryItemParams,
+) (LibraryItemSnapshot, error) {
+	if err := params.check(); err != nil {
+		return LibraryItemSnapshot{}, err
+	}
+	if !found && !params.ExpectedUpdatedAt.IsZero() {
+		return LibraryItemSnapshot{}, &ConflictError{entityItem, params.ID, "it was deleted"}
+	}
+	if found {
+		var err error
+		if params.PublishedAt, err = params.follow(current); err != nil {
+			return LibraryItemSnapshot{}, err
+		}
+	}
+	if err := upsertItem(ctx, tx, params); err != nil {
+		return LibraryItemSnapshot{}, err
+	}
+	if err := replaceFiles(ctx, tx, params); err != nil {
+		return LibraryItemSnapshot{}, err
+	}
+	if err := replacePlacements(ctx, tx, current, params); err != nil {
+		return LibraryItemSnapshot{}, err
+	}
+	if err := recoverReacquires(ctx, tx, params.ID, nil, params.PublishedAt); err != nil {
+		return LibraryItemSnapshot{}, err
+	}
+	return mustFindItem(ctx, tx, params.ID)
 }
 
 func (p PublishLibraryItemParams) follow(current LibraryItemSnapshot) (time.Time, error) {
@@ -220,7 +230,16 @@ func (s *Store) GetLibraryFile(ctx context.Context, fileID string) (LibraryFileS
 func (s *Store) MarkLibraryItemBad(
 	ctx context.Context, itemID string, bad bool, expectedUpdatedAt, updatedAt time.Time, owed ...OutboxIntent,
 ) (LibraryItemSnapshot, error) {
-	return writing(ctx, s, "mark library item "+itemID, func(tx *sql.Tx) (LibraryItemSnapshot, error) {
+	return s.RecordLibraryHealth(ctx, LibraryHealth{
+		ItemID: itemID, Bad: bad, ExpectedUpdatedAt: expectedUpdatedAt, UpdatedAt: updatedAt, Owed: owed,
+	})
+}
+
+func (s *Store) edit(
+	ctx context.Context, what, itemID string, expectedUpdatedAt, updatedAt time.Time,
+	change func(tx *sql.Tx, item LibraryItemSnapshot, now time.Time) error,
+) (LibraryItemSnapshot, error) {
+	return writing(ctx, s, what+" library item "+itemID, func(tx *sql.Tx) (LibraryItemSnapshot, error) {
 		if err := dated(updatedAt, "update time"); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
@@ -234,11 +253,7 @@ func (s *Store) MarkLibraryItemBad(
 		if updatedAt, err = item.nextUpdate(updatedAt); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
-		if _, err = tx.ExecContext(ctx, "UPDATE library_items SET bad = :bad, updated_at_ns = :now WHERE id = :id",
-			sql.Named("bad", bad), sql.Named("now", nanos(updatedAt)), sql.Named("id", itemID)); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if err = insertItemIntents(ctx, tx, itemID, owed); err != nil {
+		if err = change(tx, item, updatedAt); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
 		return mustFindItem(ctx, tx, itemID)
@@ -248,34 +263,32 @@ func (s *Store) MarkLibraryItemBad(
 func (s *Store) SwitchLibraryPlacement(
 	ctx context.Context, itemID, provider, accountID, torrentID string, expectedUpdatedAt, updatedAt time.Time,
 ) (LibraryItemSnapshot, error) {
-	return writing(ctx, s, "switch library item "+itemID, func(tx *sql.Tx) (LibraryItemSnapshot, error) {
-		if err := dated(updatedAt, "update time"); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		item, err := mustFindItem(ctx, tx, itemID)
-		if err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if err = item.expect(expectedUpdatedAt); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if updatedAt, err = item.nextUpdate(updatedAt); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		key := grab.PlacementKey{Provider: provider, AccountID: accountID, ProviderTorrentID: torrentID}
-		if !slices.ContainsFunc(item.Placements, func(p LibraryPlacementSnapshot) bool { return p.Key == key }) {
-			return LibraryItemSnapshot{}, &ConflictError{
-				entityItem, itemID, fmt.Sprintf("it has no placement %q/%q/%q", provider, accountID, torrentID),
+	key := grab.PlacementKey{Provider: provider, AccountID: accountID, ProviderTorrentID: torrentID}
+	return s.edit(ctx, "switch", itemID, expectedUpdatedAt, updatedAt,
+		func(tx *sql.Tx, item LibraryItemSnapshot, now time.Time) error {
+			if !item.holds(key) {
+				return &ConflictError{
+					entityItem, itemID, fmt.Sprintf("it has no placement %q/%q/%q", provider, accountID, torrentID),
+				}
 			}
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE library_items SET active_provider = :provider,
-				active_account_id = :account, active_torrent_id = :torrent, updated_at_ns = :now WHERE id = :id`,
-			sql.Named("provider", provider), sql.Named("account", accountID), sql.Named("torrent", torrentID),
-			sql.Named("now", nanos(updatedAt)), sql.Named("id", itemID)); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		return mustFindItem(ctx, tx, itemID)
-	})
+			return activateLibrary(ctx, tx, itemID, key, item.Bad, now)
+		})
+}
+
+func (i LibraryItemSnapshot) holds(key grab.PlacementKey) bool {
+	return slices.ContainsFunc(i.Placements, func(p LibraryPlacementSnapshot) bool { return p.Key == key })
+}
+
+func activateLibrary(
+	ctx context.Context, tx *sql.Tx, itemID string, key grab.PlacementKey, bad bool, now time.Time,
+) error {
+	_, err := tx.ExecContext(ctx, `UPDATE library_items SET active_provider = :provider,
+			active_account_id = :account, active_torrent_id = :torrent, bad = :bad, updated_at_ns = :now
+		WHERE id = :id`,
+		sql.Named("provider", key.Provider), sql.Named("account", key.AccountID),
+		sql.Named("torrent", key.ProviderTorrentID), sql.Named("bad", bad), sql.Named("now", nanos(now)),
+		sql.Named("id", itemID))
+	return err
 }
 
 func (s *Store) DeleteLibraryItem(ctx context.Context, itemID string, owed ...OutboxIntent) (bool, error) {

@@ -19,6 +19,9 @@ type queuedAddClient interface {
 }
 
 func (e *Executor) providerDelete(ctx context.Context, held store.OutboxIntent) decision {
+	if held.Intent.InfoHash != "" {
+		return e.reconcileAdd(ctx, held)
+	}
 	target := held.Intent.Target()
 	if !target.Named() {
 		return dead("the intent names no placement")

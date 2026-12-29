@@ -4,8 +4,10 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/arr"
 	"github.com/sirrobot01/decypharr/internal/core/grab"
@@ -218,4 +220,111 @@ func TestReacquireOutcomes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnOldFailureNeverDeletesAFileThatRecovered(t *testing.T) {
+	t.Parallel()
+	for name, between := range map[string]func(h *harness, item store.LibraryItemSnapshot) store.LibraryItemSnapshot{
+		"the item recovered and broke again": func(
+			h *harness, item store.LibraryItemSnapshot,
+		) store.LibraryItemSnapshot {
+			h.mark(item, false)
+			return h.item()
+		},
+		"only this file recovered": func(h *harness, item store.LibraryItemSnapshot) store.LibraryItemSnapshot {
+			h.clock.Advance(time.Second)
+			after, err := h.store.RecordLibraryHealth(h.tb.Context(), store.LibraryHealth{
+				ItemID: itemID, Bad: true, Healthy: []string{"f1"}, ExpectedUpdatedAt: item.UpdatedAt,
+				UpdatedAt: h.clock.Now(),
+			})
+			if err != nil {
+				h.tb.Fatal(err)
+			}
+			return after
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.publish(itemID, episode("f1", "e01.mkv"), episode("f2", "e02.mkv"))
+			h.arr.imports = []arr.ImportedFile{imported(1, 31, 1, "/dl/e01.mkv"), imported(2, 32, 2, "/dl/e02.mkv")}
+			old := h.enqueue(reacquireOf("f1"))
+			item := between(h, h.item())
+			h.mark(item, true)
+			fresh := h.enqueue(reacquireOf("f2"))
+			h.drain(h.executor())
+			got := h.arr.reacquisitions()
+			if len(got) != 1 || got[0].Progress.FileID != 32 {
+				t.Errorf("reacquired %+v, want only the file that is broken now", got)
+			}
+			for id, want := range map[int64]store.IntentState{
+				old.ID: store.IntentCancelled, fresh.ID: store.IntentDone,
+			} {
+				if held, _, err := h.store.GetIntent(t.Context(), id); err != nil || held.State != want {
+					t.Errorf("intent %d is %s, %v; want %s", id, held.State, err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAFailureOfAnotherSourceIsWithdrawn(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(*grab.Intent){
+		"placement": func(i *grab.Intent) {
+			i.LibraryPlacement = grab.PlacementKey{Provider: providerName, AccountID: account, ProviderTorrentID: "old"}
+		},
+		"manifest": func(i *grab.Intent) { i.NZBMetaID = "old" },
+	} {
+		h := newHarness(t)
+		h.publish(itemID, episode("f1", "e01.mkv"))
+		h.arr.imports = []arr.ImportedFile{imported(1, 31, 1, "/dl/e01.mkv")}
+		intent := reacquireOf("f1")
+		edit(&intent)
+		h.enqueue(intent)
+		h.drain(h.executor())
+		h.expectState(grab.IntentArrReacquire, store.IntentCancelled)
+		if got := h.arr.reacquisitions(); len(got) != 0 {
+			t.Errorf("another %s: reacquired %+v", name, got)
+		}
+	}
+}
+
+func TestReacquireCancelsIfOnlyItsFileRecoversDuringLookup(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.publish(itemID, episode("f1", "e01.mkv"), episode("f2", "e02.mkv"))
+	h.enqueue(reacquireOf("f2"))
+	remote := &library{}
+	recovering := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/episode" {
+			item := h.item()
+			h.clock.Advance(time.Second)
+			if _, err := h.store.RecordLibraryHealth(t.Context(), store.LibraryHealth{
+				ItemID: itemID, Bad: true, Healthy: []string{"f2"}, ExpectedUpdatedAt: item.UpdatedAt,
+				UpdatedAt: h.clock.Now(),
+			}); err != nil {
+				t.Error(err)
+			}
+		}
+		remote.ServeHTTP(w, r)
+	})
+	h.drain(h.executor(func(c *outbox.Config) {
+		c.Arrs = map[string]outbox.ArrClient{sonarr: arrClient(t, "http://sonarr", inProcess{recovering})}
+	}))
+	h.expectState(grab.IntentArrReacquire, store.IntentCancelled)
+	for _, request := range remote.requests() {
+		if strings.HasPrefix(request, http.MethodDelete) {
+			t.Errorf("sent %q after the file recovered", request)
+		}
+	}
+}
+
+func (h *harness) item() store.LibraryItemSnapshot {
+	h.tb.Helper()
+	item, found, err := h.store.GetLibraryItem(h.tb.Context(), itemID)
+	if err != nil || !found {
+		h.tb.Fatalf("item %s: %v, %v", itemID, found, err)
+	}
+	return item
 }

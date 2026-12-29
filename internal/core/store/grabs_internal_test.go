@@ -177,10 +177,10 @@ func TestPlacementReferenceCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	want(3, "two grabs and an item")
+	rejected(t, s, "c")
+	want(3, "a rejected grab more")
 	commit(t, s, first, grab.DeleteRequested{At: clockAt(9)})
 	want(2, "one grab and an item")
-	rejected(t, s, "c")
-	want(2, "a rejected grab more")
 	for _, other := range [][3]string{
 		{"torbox", "main", torrent}, {"realdebrid", "spare", torrent}, {"realdebrid", "main", "abc"},
 	} {

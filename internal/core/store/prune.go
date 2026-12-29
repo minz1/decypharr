@@ -25,7 +25,6 @@ func (s *Store) MarkUnreferenced(ctx context.Context, itemID string, seenAt time
 		if _, err := tx.ExecContext(ctx, `INSERT INTO prune_ledger (item_id, unreferenced_since_ns, last_seen_scan_ns)
 			VALUES (:item, :seen_at, :seen_at)
 			ON CONFLICT (item_id) DO UPDATE SET
-				unreferenced_since_ns = min(unreferenced_since_ns, excluded.unreferenced_since_ns),
 				last_seen_scan_ns = max(last_seen_scan_ns, excluded.last_seen_scan_ns)`,
 			sql.Named("item", itemID), sql.Named("seen_at", nanos(seenAt))); err != nil {
 			return PruneLedgerEntry{}, err
@@ -38,13 +37,17 @@ func (s *Store) MarkUnreferenced(ctx context.Context, itemID string, seenAt time
 
 func (s *Store) ClearUnreferenced(ctx context.Context, itemID string) (bool, error) {
 	return writing(ctx, s, "clear library item "+itemID, func(tx *sql.Tx) (bool, error) {
-		cleared, err := tx.ExecContext(ctx, "DELETE FROM prune_ledger WHERE item_id = :item", sql.Named("item", itemID))
-		if err != nil {
-			return false, err
-		}
-		n, err := cleared.RowsAffected()
-		return n > 0, err
+		return clearUnreferenced(ctx, tx, itemID)
 	})
+}
+
+func clearUnreferenced(ctx context.Context, tx *sql.Tx, itemID string) (bool, error) {
+	cleared, err := tx.ExecContext(ctx, "DELETE FROM prune_ledger WHERE item_id = :item", sql.Named("item", itemID))
+	if err != nil {
+		return false, err
+	}
+	n, err := cleared.RowsAffected()
+	return n > 0, err
 }
 
 func (s *Store) ListPruneLedger(ctx context.Context) ([]PruneLedgerEntry, error) {

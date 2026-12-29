@@ -208,6 +208,10 @@ func (c *Client) deleteActive(ctx context.Context, torrentID int) provider.Fault
 	return c.control(ctx, "/api/torrents/controltorrent", operation)
 }
 
+func (c *Client) QueuedAdd(infoHash string) string {
+	return queuedHashPrefix + strings.ToLower(infoHash)
+}
+
 func (c *Client) QueuedHash(providerTorrentID string) (string, bool) {
 	hash, ok := strings.CutPrefix(providerTorrentID, queuedHashPrefix)
 	return hash, ok && hash != ""

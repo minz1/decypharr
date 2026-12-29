@@ -92,7 +92,7 @@ func (e *Executor) reacquire(ctx context.Context, held store.OutboxIntent) decis
 func (e *Executor) confirmReacquire(
 	ctx context.Context, client ArrClient, held store.OutboxIntent, progress arr.ReacquireProgress,
 ) arr.DeliveryResult {
-	_, _, stale, err := e.libraryFileState(ctx, held.Intent)
+	_, _, stale, err := e.libraryFileState(ctx, held)
 	if err != nil {
 		return arr.DeliveryResult{Kind: arr.Retryable, Reason: fmt.Sprintf("read the library item: %v", err)}
 	}
@@ -106,9 +106,14 @@ func (e *Executor) confirmReacquire(
 }
 
 func (e *Executor) libraryFileState(
-	ctx context.Context, intent grab.Intent,
+	ctx context.Context, held store.OutboxIntent,
 ) (store.LibraryItemSnapshot, int, string, error) {
+	intent := held.Intent
 	item, found, err := e.store.GetLibraryItem(ctx, intent.ItemID)
+	if err != nil {
+		return store.LibraryItemSnapshot{}, -1, "", err
+	}
+	current, _, err := e.store.GetIntent(ctx, held.ID)
 	if err != nil {
 		return store.LibraryItemSnapshot{}, -1, "", err
 	}
@@ -120,15 +125,24 @@ func (e *Executor) libraryFileState(
 		return item, at, "the library file was deleted", nil
 	case !item.Bad:
 		return item, at, "the library item recovered", nil
+	case current.Intent.Recovered:
+		return item, at, "the library file recovered from this failure", nil
+	case !servedAs(item, intent):
+		return item, at, "the library item has another source than the one that failed", nil
 	}
 	return item, at, "", nil
+}
+
+func servedAs(item store.LibraryItemSnapshot, intent grab.Intent) bool {
+	samePlacement := !intent.LibraryPlacement.Named() || intent.LibraryPlacement == item.Active
+	return samePlacement && (intent.NZBMetaID == "" || intent.NZBMetaID == item.NZBMetaID)
 }
 
 func (e *Executor) beforeDelete(
 	ctx context.Context, client ArrClient, held store.OutboxIntent, progress arr.ReacquireProgress,
 ) (arr.ReacquireProgress, decision, bool) {
 	intent := held.Intent
-	item, at, stale, err := e.libraryFileState(ctx, intent)
+	item, at, stale, err := e.libraryFileState(ctx, held)
 	if err != nil {
 		return progress, retry(fmt.Sprintf("read the library item: %v", err)), true
 	}
