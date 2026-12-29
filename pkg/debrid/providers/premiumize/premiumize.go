@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -273,8 +272,8 @@ func (pm *Premiumize) applySubmittedTorrent(t *types.Torrent, data transferCreat
 	t.Debrid = pm.config.Name
 	t.Status = types.TorrentStatusRemoteQueued
 	if data.Name != "" {
-		t.Name = data.Name
-		t.Filename = data.Name
+		t.Name = types.SafeName(data.Name, data.ID)
+		t.Filename = types.SafeName(data.Name, data.ID)
 	}
 	if t.OriginalFilename == "" {
 		t.OriginalFilename = cmp.Or(t.Magnet.Name, t.Name)
@@ -521,7 +520,7 @@ func (pm *Premiumize) transferState(
 	for _, file := range files {
 		size += file.Size
 	}
-	name := cmp.Or(tr.Name, tr.ID)
+	name := types.SafeName(cmp.Or(tr.Name, tr.ID), tr.ID)
 	added := time.Unix(tr.Created.Unix, 0)
 	if tr.Created.Unix == 0 {
 		added = time.Time{}
@@ -682,10 +681,11 @@ func (pm *Premiumize) addFile(
 	if itemPath == "" {
 		itemPath = name
 	}
+	itemPath = types.SafeFilePath(itemPath, id)
 	if pm.options.FileAllowed(itemPath, size) != nil {
 		return
 	}
-	fileName := filepath.Base(itemPath)
+	fileName := path.Base(itemPath)
 	if _, exists := files[fileName]; exists {
 		fileName = itemPath
 	}

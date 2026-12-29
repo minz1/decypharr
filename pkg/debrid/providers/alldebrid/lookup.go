@@ -26,11 +26,11 @@ func (ad *AllDebrid) Lookup(ctx context.Context, infohash string) (types.LookupR
 func (ad *AllDebrid) lookupTorrent(magnet magnetInfo) *types.Torrent {
 	return &types.Torrent{
 		ID:               strconv.Itoa(magnet.ID),
-		Name:             magnet.Filename,
+		Name:             types.SafeName(magnet.Filename, strconv.Itoa(magnet.ID)),
 		Bytes:            magnet.Size,
 		Status:           getAlldebridStatus(magnet.StatusCode),
-		Filename:         magnet.Filename,
-		OriginalFilename: magnet.Filename,
+		Filename:         types.SafeName(magnet.Filename, strconv.Itoa(magnet.ID)),
+		OriginalFilename: types.SafeName(magnet.Filename, strconv.Itoa(magnet.ID)),
 		Files:            make(map[string]types.File),
 		InfoHash:         magnet.Hash,
 		Debrid:           ad.config.Name,

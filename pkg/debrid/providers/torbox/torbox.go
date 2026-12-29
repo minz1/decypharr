@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
@@ -333,14 +332,14 @@ func (tb *Torbox) GetTorrent(ctx context.Context, torrentID string) (*types.Torr
 	t := &types.Torrent{
 		ID:               strconv.Itoa(data.ID),
 		InfoHash:         data.Hash,
-		Name:             data.Name,
+		Name:             types.SafeName(data.Name, strconv.Itoa(data.ID)),
 		Bytes:            data.Size,
 		Progress:         data.Progress * percent,
 		Status:           tb.getTorboxStatus(data.DownloadState, data.DownloadFinished),
 		Speed:            data.DownloadSpeed,
 		Seeders:          data.Seeds,
-		Filename:         data.Name,
-		OriginalFilename: data.Name,
+		Filename:         types.SafeName(data.Name, strconv.Itoa(data.ID)),
+		OriginalFilename: types.SafeName(data.Name, strconv.Itoa(data.ID)),
 		Debrid:           tb.config.Name,
 		Files:            make(map[string]types.File),
 		Added:            data.CreatedAt,
@@ -420,7 +419,7 @@ func (tb *Torbox) updateTorrentWithClient(
 		}
 		return nil, fmt.Errorf("torbox API error: no data for torrent %s: %v %s", t.ID, res.Error, res.Detail)
 	}
-	name := data.Name
+	name := types.SafeName(data.Name, strconv.Itoa(data.ID))
 
 	t.Name = name
 	t.Bytes = data.Size
@@ -589,14 +588,14 @@ func (tb *Torbox) getTorrents(ctx context.Context, offset int) ([]*types.Torrent
 	for _, data := range *res.Data {
 		t := &types.Torrent{
 			ID:               strconv.Itoa(data.ID),
-			Name:             data.Name,
+			Name:             types.SafeName(data.Name, strconv.Itoa(data.ID)),
 			Bytes:            data.Size,
 			Progress:         data.Progress * percent,
 			Status:           tb.getTorboxStatus(data.DownloadState, data.DownloadFinished),
 			Speed:            data.DownloadSpeed,
 			Seeders:          data.Seeds,
-			Filename:         data.Name,
-			OriginalFilename: data.Name,
+			Filename:         types.SafeName(data.Name, strconv.Itoa(data.ID)),
+			OriginalFilename: types.SafeName(data.Name, strconv.Itoa(data.ID)),
 			Debrid:           tb.config.Name,
 			Files:            make(map[string]types.File),
 			Added:            data.CreatedAt,
@@ -800,7 +799,8 @@ func (tb *Torbox) SupportsCheck() bool {
 func (tb *Torbox) fillFiles(t *types.Torrent, data *torboxInfo, flatPath bool) {
 	t.Files = make(map[string]types.File)
 	for _, f := range data.Files {
-		fileName := filepath.Base(f.Name)
+		filePath := types.SafeFilePath(f.Name, strconv.Itoa(f.ID))
+		fileName := path.Base(filePath)
 		if validateFileAllowedErr := tb.options.FileAllowed(f.AbsolutePath, f.Size); validateFileAllowedErr != nil {
 			continue
 		}
@@ -809,7 +809,7 @@ func (tb *Torbox) fillFiles(t *types.Torrent, data *torboxInfo, flatPath bool) {
 			ID:        strconv.Itoa(f.ID),
 			Name:      fileName,
 			Size:      f.Size,
-			Path:      f.Name,
+			Path:      filePath,
 		}
 		if flatPath {
 			file.Path = fileName
@@ -819,11 +819,11 @@ func (tb *Torbox) fillFiles(t *types.Torrent, data *torboxInfo, flatPath bool) {
 		}
 		t.Files[fileName] = file
 	}
-	cleanPath := path.Clean(data.Name)
+	rootPath := data.Name
 	if len(t.Files) > 0 {
-		cleanPath = path.Clean(data.Files[0].Name)
+		rootPath = data.Files[0].Name
 	}
-	t.OriginalFilename = strings.Split(cleanPath, "/")[0]
+	t.OriginalFilename = strings.Split(types.SafeFilePath(rootPath, strconv.Itoa(data.ID)), "/")[0]
 }
 
 func (tb *Torbox) Poll(

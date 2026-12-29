@@ -25,7 +25,7 @@ func (pm *Premiumize) Lookup(ctx context.Context, infohash string) (types.Lookup
 }
 
 func (pm *Premiumize) lookupTorrent(tr premiumizeTransfer, hash string) *types.Torrent {
-	name := cmp.Or(tr.Name, tr.ID)
+	name := types.SafeName(cmp.Or(tr.Name, tr.ID), tr.ID)
 	added := time.Time{}
 	if tr.Created.Unix != 0 {
 		added = time.Unix(tr.Created.Unix, 0)

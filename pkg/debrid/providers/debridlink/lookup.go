@@ -47,11 +47,11 @@ func (dl *DebridLink) Lookup(ctx context.Context, infohash string) (types.Lookup
 func (dl *DebridLink) lookupTorrent(e _torrentInfo) *types.Torrent {
 	return &types.Torrent{
 		ID:               e.ID,
-		Name:             e.Name,
+		Name:             types.SafeName(e.Name, e.ID),
 		Bytes:            e.TotalSize,
 		Status:           torrentStatus(observe(&e)),
-		Filename:         e.Name,
-		OriginalFilename: e.Name,
+		Filename:         types.SafeName(e.Name, e.ID),
+		OriginalFilename: types.SafeName(e.Name, e.ID),
 		InfoHash:         e.HashString,
 		Files:            make(map[string]types.File),
 		Debrid:           dl.config.Name,

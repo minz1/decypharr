@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"time"
 
@@ -163,25 +164,30 @@ func (dl *DebridLink) torrentFiles(torrentID string, data *_torrentInfo) map[str
 	files := make(map[string]types.File, len(data.Files))
 	now := time.Now()
 	for _, f := range data.Files {
-		if validateFileAllowedErr := dl.options.FileAllowed(f.Name, f.Size); validateFileAllowedErr != nil {
+		filePath := types.SafeFilePath(f.Name, f.ID)
+		if validateFileAllowedErr := dl.options.FileAllowed(filePath, f.Size); validateFileAllowedErr != nil {
 			continue
+		}
+		name := path.Base(filePath)
+		if _, exists := files[name]; exists {
+			name = filePath
 		}
 		link := types.DownloadLink{
 			Debrid:       dl.config.Name,
 			Token:        dl.APIKey,
-			Filename:     f.Name,
+			Filename:     name,
 			Size:         f.Size,
 			Link:         f.DownloadURL,
 			DownloadLink: f.DownloadURL,
 			Generated:    now,
 			ExpiresAt:    now.Add(dl.autoExpiresLinksAfter),
 		}
-		files[f.Name] = types.File{
+		files[name] = types.File{
 			TorrentID:    torrentID,
 			ID:           f.ID,
-			Name:         f.Name,
+			Name:         name,
 			Size:         f.Size,
-			Path:         f.Name,
+			Path:         filePath,
 			Link:         f.DownloadURL,
 			Generated:    now,
 			DownloadLink: link,
@@ -193,7 +199,7 @@ func (dl *DebridLink) torrentFiles(torrentID string, data *_torrentInfo) map[str
 
 func (dl *DebridLink) applyTorrent(t *types.Torrent, data *_torrentInfo) types.Observation {
 	obs := observe(data)
-	name := utils.RemoveInvalidChars(data.Name)
+	name := types.SafeName(utils.RemoveInvalidChars(data.Name), data.ID)
 	t.ID = data.ID
 	t.Name = name
 	t.Bytes = data.TotalSize

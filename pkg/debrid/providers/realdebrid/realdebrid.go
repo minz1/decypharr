@@ -9,7 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"path/filepath"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -275,10 +275,11 @@ func (r *RealDebrid) getSelectedFiles(
 
 	for _, f := range data.Files {
 		if f.Selected == 1 {
+			filePath := types.SafeFilePath(f.Path, strconv.Itoa(f.ID))
 			selectedFiles = append(selectedFiles, types.File{
 				TorrentID: t.ID,
-				Name:      filepath.Base(f.Path),
-				Path:      filepath.Base(f.Path),
+				Name:      path.Base(filePath),
+				Path:      path.Base(filePath),
 				Size:      f.Bytes,
 				ID:        strconv.Itoa(f.ID),
 			})
@@ -314,11 +315,11 @@ func (r *RealDebrid) handleRarFallback(t *types.Torrent, data torrentInfo) map[s
 	file := types.File{
 		TorrentID: t.ID,
 		ID:        "0",
-		Name:      t.Name + ".rar",
+		Name:      types.SafeName(t.Name, t.ID) + ".rar",
 		Size:      data.Bytes,
 		IsRar:     true,
 		ByteRange: nil,
-		Path:      t.Name + ".rar",
+		Path:      types.SafeName(t.Name, t.ID) + ".rar",
 		Link:      data.Links[0],
 		Generated: time.Now(),
 	}
@@ -426,7 +427,7 @@ func (r *RealDebrid) getTorrentFiles(t *types.Torrent, data torrentInfo) map[str
 	idx := 0
 
 	for _, f := range data.Files {
-		name := filepath.Base(f.Path)
+		name := path.Base(types.SafeFilePath(f.Path, strconv.Itoa(f.ID)))
 		if err := r.options.FileAllowed(name, f.Bytes); err != nil {
 			continue
 		}
@@ -547,15 +548,15 @@ func (r *RealDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.T
 		}
 		t := &types.Torrent{
 			ID:               data.ID,
-			Name:             data.Filename,
+			Name:             types.SafeName(data.Filename, data.ID),
 			Bytes:            data.Bytes,
 			Progress:         data.Progress,
 			Speed:            data.Speed,
 			Seeders:          data.Seeders,
 			Added:            addedOn,
 			Status:           types.TorrentStatus(data.Status),
-			Filename:         data.Filename,
-			OriginalFilename: data.OriginalFilename,
+			Filename:         types.SafeName(data.Filename, data.ID),
+			OriginalFilename: types.SafeName(data.OriginalFilename, data.ID),
 			Links:            data.Links,
 			Debrid:           r.config.Name,
 		}
@@ -600,15 +601,15 @@ func (r *RealDebrid) UpdateTorrent(ctx context.Context, t *types.Torrent) error 
 
 	switch status {
 	case http.StatusOK:
-		t.Name = data.Filename
+		t.Name = types.SafeName(data.Filename, data.ID)
 		t.Bytes = data.Bytes
 		t.Progress = data.Progress
 		t.Status = types.TorrentStatus(data.Status)
 		t.Speed = data.Speed
 		t.Seeders = data.Seeders
 		t.Status = getStatus(data.Status)
-		t.Filename = data.Filename
-		t.OriginalFilename = data.OriginalFilename
+		t.Filename = types.SafeName(data.Filename, data.ID)
+		t.OriginalFilename = types.SafeName(data.OriginalFilename, data.ID)
 		t.Links = data.Links
 		t.Debrid = r.config.Name
 		files, filesErr := r.getSelectedFiles(ctx, t, data)
@@ -719,9 +720,9 @@ func (r *RealDebrid) finishDownloaded(ctx context.Context, t *types.Torrent, dat
 
 // applyStatus copies polled torrent state onto t.
 func (r *RealDebrid) applyStatus(t *types.Torrent, data torrentInfo) {
-	t.Name = data.Filename
-	t.Filename = data.Filename
-	t.OriginalFilename = data.OriginalFilename
+	t.Name = types.SafeName(data.Filename, data.ID)
+	t.Filename = types.SafeName(data.Filename, data.ID)
+	t.OriginalFilename = types.SafeName(data.OriginalFilename, data.ID)
 	t.Bytes = data.Bytes
 	t.Progress = data.Progress
 	t.Speed = data.Speed
@@ -912,7 +913,7 @@ func (r *RealDebrid) fetchDownloadLink(
 	dl := types.DownloadLink{
 		Debrid:       r.config.Name,
 		Token:        account.Token,
-		Filename:     data.Filename,
+		Filename:     types.SafeName(data.Filename, data.ID),
 		Size:         data.Filesize,
 		Link:         data.Link,
 		DownloadLink: data.Download,
@@ -956,12 +957,12 @@ func (r *RealDebrid) getTorrents(ctx context.Context, offset int, limit int) (in
 		}
 		t := &types.Torrent{
 			ID:               t.ID,
-			Name:             t.Filename,
+			Name:             types.SafeName(t.Filename, t.ID),
 			Bytes:            t.Bytes,
 			Progress:         t.Progress,
 			Status:           types.TorrentStatusDownloaded,
-			Filename:         t.Filename,
-			OriginalFilename: t.Filename,
+			Filename:         types.SafeName(t.Filename, t.ID),
+			OriginalFilename: types.SafeName(t.Filename, t.ID),
 			Links:            t.Links,
 			Files:            make(map[string]types.File),
 			InfoHash:         t.Hash,

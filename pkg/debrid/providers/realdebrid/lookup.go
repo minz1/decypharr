@@ -98,12 +98,12 @@ func (r *RealDebrid) Lookup(ctx context.Context, infohash string) (types.LookupR
 func (r *RealDebrid) lookupTorrent(e TorrentsResponse) *types.Torrent {
 	return &types.Torrent{
 		ID:               e.ID,
-		Name:             e.Filename,
+		Name:             types.SafeName(e.Filename, e.ID),
 		Bytes:            e.Bytes,
 		Progress:         e.Progress,
 		Status:           getStatus(e.Status),
-		Filename:         e.Filename,
-		OriginalFilename: e.Filename,
+		Filename:         types.SafeName(e.Filename, e.ID),
+		OriginalFilename: types.SafeName(e.Filename, e.ID),
 		Links:            e.Links,
 		Files:            make(map[string]types.File),
 		InfoHash:         e.Hash,

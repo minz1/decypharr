@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -266,9 +267,10 @@ func (ad *AllDebrid) flattenFiles(
 	result := make(map[string]types.File)
 
 	for _, f := range files {
-		currentPath := f.Name
+		name := types.SafeFilePath(f.Name, strconv.Itoa(*index+1))
+		currentPath := name
 		if parentPath != "" {
-			currentPath = filepath.Join(parentPath, f.Name)
+			currentPath = filepath.Join(parentPath, name)
 		}
 
 		if f.Elements != nil {
@@ -281,7 +283,7 @@ func (ad *AllDebrid) flattenFiles(
 				}
 			}
 		} else {
-			fileName := filepath.Base(f.Name)
+			fileName := path.Base(name)
 
 			if err := ad.options.FileAllowed(f.Name, f.Size); err != nil {
 				continue
@@ -329,7 +331,7 @@ func (ad *AllDebrid) GetTorrent(ctx context.Context, torrentID string) (*types.T
 		return nil, err
 	}
 	status := magnetStatus(data)
-	name := data.Filename
+	name := types.SafeName(data.Filename, strconv.Itoa(data.ID))
 	t := &types.Torrent{
 		ID:               strconv.Itoa(data.ID),
 		Name:             name,
@@ -386,7 +388,7 @@ func (ad *AllDebrid) updateTorrent(ctx context.Context, t *types.Torrent) (magne
 		return magnetInfo{}, err
 	}
 	status := magnetStatus(data)
-	name := data.Filename
+	name := types.SafeName(data.Filename, strconv.Itoa(data.ID))
 	t.Name = name
 	t.Status = status
 	t.Filename = name
@@ -670,11 +672,11 @@ func (ad *AllDebrid) GetTorrents(ctx context.Context) ([]*types.Torrent, error) 
 	for _, magnet := range res.Data.Magnets {
 		t := &types.Torrent{
 			ID:               strconv.Itoa(magnet.ID),
-			Name:             magnet.Filename,
+			Name:             types.SafeName(magnet.Filename, strconv.Itoa(magnet.ID)),
 			Bytes:            magnet.Size,
 			Status:           getAlldebridStatus(magnet.StatusCode),
-			Filename:         magnet.Filename,
-			OriginalFilename: magnet.Filename,
+			Filename:         types.SafeName(magnet.Filename, strconv.Itoa(magnet.ID)),
+			OriginalFilename: types.SafeName(magnet.Filename, strconv.Itoa(magnet.ID)),
 			InfoHash:         magnet.Hash,
 			Debrid:           ad.config.Name,
 			Added:            magnetAdded(magnet),
