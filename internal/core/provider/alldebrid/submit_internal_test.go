@@ -385,3 +385,16 @@ func TestFresh404PreservesRestartBudget(t *testing.T) {
 type doFunc func(*http.Request) (*http.Response, error)
 
 func (f doFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestTheListingSaysWhenAMagnetWasAdded(t *testing.T) {
+	t.Parallel()
+	_, c := client(t, providertest.Routes{listRoute: {
+		providertest.OK(
+			`{"status":"success","data":{"magnets":[{"id":1,"hash":"aa","uploadDate":1700000000},{"id":2,"hash":"bb"}]}}`,
+		),
+	}})
+	got := c.List(t.Context()).Torrents
+	if len(got) != 2 || !got[0].AddedAt.Equal(time.Unix(1_700_000_000, 0)) || !got[1].AddedAt.IsZero() {
+		t.Errorf("listed %+v", got)
+	}
+}
