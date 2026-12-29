@@ -28,6 +28,8 @@ type Config struct {
 	// 0 means unlimited.
 	Bandwidth int64
 	Reply     func(command, messageID string) string
+	// OnReply runs after Reply's response line is flushed to the connection without error.
+	OnReply func(command, messageID, line string)
 }
 
 // Server listens on a loopback port until Close.
@@ -192,7 +194,11 @@ func (s *Server) handleCommand(writer *bufio.Writer, fields []string) (bool, err
 	command := strings.ToUpper(fields[0])
 	if s.cfg.Reply != nil && command != "QUIT" {
 		if line := s.cfg.Reply(command, arg); line != "" {
-			return false, writeResponse(writer, line)
+			err := writeResponse(writer, line)
+			if err == nil && s.cfg.OnReply != nil {
+				s.cfg.OnReply(command, arg, line)
+			}
+			return false, err
 		}
 	}
 	switch command {

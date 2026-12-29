@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -62,19 +63,26 @@ const (
 	simDirPerm        = 0o750
 	simFilePerm       = 0o600
 
-	abruptHelperEnv    = "DECYPHARR_ABRUPT_HELPER"
-	abruptDirEnv       = "DECYPHARR_ABRUPT_DIR"
-	abruptRDEnv        = "DECYPHARR_ABRUPT_RD"
-	abruptArrEnv       = "DECYPHARR_ABRUPT_ARR"
-	abruptDeadHashEnv  = "DECYPHARR_ABRUPT_DEAD_HASH"
-	abruptLiveHashEnv  = "DECYPHARR_ABRUPT_LIVE_HASH"
-	abruptDeadHashSeq  = 9001
-	abruptLiveHashSeq  = 9002
-	abruptWaitTimeout  = 15 * time.Second
-	abruptPollTick     = 25 * time.Millisecond
-	abruptClockAdvance = 5 * time.Minute
-	abruptChildTimeout = 30 * time.Second
-	abruptFastTiming   = 50 * time.Millisecond
+	abruptHelperEnv       = "DECYPHARR_ABRUPT_HELPER"
+	abruptDirEnv          = "DECYPHARR_ABRUPT_DIR"
+	abruptRDEnv           = "DECYPHARR_ABRUPT_RD"
+	abruptArrEnv          = "DECYPHARR_ABRUPT_ARR"
+	abruptCDNEnv          = "DECYPHARR_ABRUPT_CDN"
+	abruptDeadHashEnv     = "DECYPHARR_ABRUPT_DEAD_HASH"
+	abruptLiveHashEnv     = "DECYPHARR_ABRUPT_LIVE_HASH"
+	abruptDLHashEnv       = "DECYPHARR_ABRUPT_DL_HASH"
+	abruptDeadHashSeq     = 9001
+	abruptLiveHashSeq     = 9002
+	abruptDLHashSeq       = 9003
+	abruptPartialPrefix   = "abrupt-partial-prefix-"
+	abruptCompleteSuffix  = "abrupt-complete-suffix"
+	abruptDownloadPayload = abruptPartialPrefix + abruptCompleteSuffix
+	abruptBookRelPath     = "Book.Release/Book.Release.epub"
+	abruptWaitTimeout     = 15 * time.Second
+	abruptPollTick        = 25 * time.Millisecond
+	abruptClockAdvance    = 5 * time.Minute
+	abruptChildTimeout    = 30 * time.Second
+	abruptFastTiming      = 50 * time.Millisecond
 )
 
 type simOpKind uint8
@@ -1120,11 +1128,15 @@ func (r *simRunner) verifyGrabsAndArr(
 	grabs []store.GrabSnapshot, items []store.LibraryItemSnapshot, intents []store.OutboxIntent,
 ) map[string]*simGrab {
 	admitted := make(map[string]*simGrab, len(r.grabs))
+	admittedHealthy := map[string]*simGrab{}
 	expectedLive := 0
 	for _, g := range r.grabs {
 		admitted[g.id] = g
 		if !g.deleted {
 			expectedLive++
+		}
+		if !g.terminalExpected {
+			admittedHealthy[strings.ToLower(g.hash)] = g
 		}
 	}
 	byID := make(map[string]store.GrabSnapshot, len(grabs))
@@ -1141,11 +1153,9 @@ func (r *simRunner) verifyGrabsAndArr(
 	if len(grabs) != expectedLive {
 		r.failf("SQLite grab row count = %d, want %d live admitted grabs", len(grabs), expectedLive)
 	}
-	itemsByID := make(map[string]store.LibraryItemSnapshot, len(items))
-	for _, item := range items {
-		itemsByID[item.ID] = item
-	}
+	itemsByID := r.verifyLibraryOwnership(items, admittedHealthy)
 	deletedIDs := r.rd.deleted()
+	expectedDirs := map[string]bool{}
 	for _, g := range r.grabs {
 		held, found := byID[g.id]
 		switch {
@@ -1156,10 +1166,96 @@ func (r *simRunner) verifyGrabsAndArr(
 		case g.terminalExpected:
 			r.verifyTerminalGrab(g, held, intents)
 		default:
+			expectedDirs[filepath.Clean(held.State.Admission.DownloadDir)] = true
 			r.verifyHealthyGrab(g, held, itemsByID, deletedIDs)
 		}
 	}
+	r.verifyDownloadTree(expectedDirs)
 	return admitted
+}
+
+func (r *simRunner) verifyLibraryOwnership(
+	items []store.LibraryItemSnapshot, admittedHealthy map[string]*simGrab,
+) map[string]store.LibraryItemSnapshot {
+	itemsByID := make(map[string]store.LibraryItemSnapshot, len(items))
+	for _, item := range items {
+		key := strings.ToLower(item.ID)
+		if _, dup := itemsByID[key]; dup {
+			r.failf("duplicate library item row in SQLite: %s", item.ID)
+		}
+		if _, allowed := admittedHealthy[key]; !allowed {
+			r.failf("unexpected extra library item in SQLite: %s (bad=%t, files=%d)",
+				item.ID, item.Bad, len(item.Files))
+		}
+		for _, p := range item.Placements {
+			if gotHash := r.rd.hashOf(p.Key.ProviderTorrentID); gotHash != key {
+				r.failf("library item %s references RD placement %s with wrong infohash %q",
+					item.ID, p.Key.ProviderTorrentID, gotHash)
+			}
+		}
+		itemsByID[key] = item
+	}
+	return itemsByID
+}
+
+func (r *simRunner) verifyDownloadTree(expectedDirs map[string]bool) {
+	root := filepath.Clean(r.downloads)
+	if _, err := os.Lstat(root); os.IsNotExist(err) {
+		if len(expectedDirs) > 0 {
+			r.failf("downloads root %s missing with %d expected grab dirs", root, len(expectedDirs))
+		}
+		return
+	}
+	categoryDir := filepath.Join(root, tvCategory)
+	seenExpected := map[string]bool{}
+	walkErr := filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			r.failf("walk downloads root at %s: %v", p, err)
+			return nil
+		}
+		return r.checkDownloadPath(root, categoryDir, p, entry, expectedDirs, seenExpected)
+	})
+	if walkErr != nil {
+		r.failf("walk downloads root %s: %v", root, walkErr)
+	}
+	for dir := range expectedDirs {
+		if !seenExpected[dir] {
+			r.failf("expected grab output dir missing under downloads root: %s", dir)
+		}
+	}
+}
+
+func (r *simRunner) checkDownloadPath(
+	root, categoryDir, p string, entry fs.DirEntry, expectedDirs, seenExpected map[string]bool,
+) error {
+	clean := filepath.Clean(p)
+	if clean == root || (entry.IsDir() && clean == categoryDir) {
+		return nil
+	}
+	if expectedDirs[clean] {
+		seenExpected[clean] = true
+		return nil
+	}
+	if ownedByAnyDir(clean, expectedDirs) {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".partial") {
+			r.failf("leftover partial file under downloads root: %s", clean)
+		}
+		return nil
+	}
+	r.failf("unexpected leftover path under downloads root: %s", clean)
+	if entry.IsDir() {
+		return filepath.SkipDir
+	}
+	return nil
+}
+
+func ownedByAnyDir(path string, dirs map[string]bool) bool {
+	for dir := range dirs {
+		if strings.HasPrefix(path, dir+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *simRunner) verifyDeletedGrab(g *simGrab, held store.GrabSnapshot, found bool) {
@@ -1204,6 +1300,7 @@ func (r *simRunner) verifyHealthyGrab(
 	if got := r.arr.failed(g.hash); got != 0 {
 		r.failf("unconfirmed blocklist: healthy grab %s (%s) reported %d fails to Arr", g.id, g.hash, got)
 	}
+	wantHash := strings.ToLower(g.hash)
 	if !held.State.Active.Named() {
 		r.failf("healthy complete grab %s has no active placement", g.id)
 	} else {
@@ -1211,8 +1308,12 @@ func (r *simRunner) verifyHealthyGrab(
 		if !r.rd.live(pid) || slices.Contains(deletedIDs, pid) {
 			r.failf("unconfirmed provider delete: healthy grab %s placement %s was deleted", g.id, pid)
 		}
+		if gotHash := r.rd.hashOf(pid); gotHash != wantHash {
+			r.failf("placement infohash mismatch: grab %s (%s) points at RD torrent %s (%s)",
+				g.id, wantHash, pid, gotHash)
+		}
 	}
-	item, found := itemsByID[g.hash]
+	item, found := itemsByID[wantHash]
 	if !found || item.Bad || len(item.Files) == 0 {
 		r.failf("healthy complete grab %s missing library item (found=%t, bad=%t, files=%d)",
 			g.id, found, item.Bad, len(item.Files))
@@ -1230,6 +1331,28 @@ func (r *simRunner) verifyHealthyGrab(
 	}
 }
 
+func (r *simRunner) collectOwnerHashes(
+	grabs []store.GrabSnapshot, items []store.LibraryItemSnapshot,
+) map[string]string {
+	ownerHash := map[string]string{}
+	for _, g := range grabs {
+		if g.State.Active.Named() {
+			ownerHash[g.State.Active.ProviderTorrentID()] = strings.ToLower(g.State.LookupKey)
+		}
+	}
+	for _, item := range items {
+		want := strings.ToLower(item.ID)
+		for _, p := range item.Placements {
+			pid := p.Key.ProviderTorrentID
+			if prev, exists := ownerHash[pid]; exists && prev != want {
+				r.failf("RD placement %s claimed by conflicting infohashes %q and %q", pid, prev, want)
+			}
+			ownerHash[pid] = want
+		}
+	}
+	return ownerHash
+}
+
 func (r *simRunner) verifySQLiteInvariants(
 	grabs []store.GrabSnapshot,
 	items []store.LibraryItemSnapshot,
@@ -1238,9 +1361,13 @@ func (r *simRunner) verifySQLiteInvariants(
 ) {
 	ctx := r.tb.Context()
 	refCounts := r.collectPlacementRefs(grabs, items)
+	ownerHash := r.collectOwnerHashes(grabs, items)
 	for _, pid := range r.rd.liveIDs() {
 		if refCounts[pid] == 0 {
 			r.failf("orphaned provider torrent: RD placement %s is live with 0 SQLite references", pid)
+		}
+		if gotHash := r.rd.hashOf(pid); gotHash == "" || gotHash != ownerHash[pid] {
+			r.failf("live RD torrent %s has infohash %q, want SQLite owner hash %q", pid, gotHash, ownerHash[pid])
 		}
 	}
 	for pid, want := range refCounts {
@@ -1428,25 +1555,102 @@ type abruptStack struct {
 	stop    func()
 }
 
+type abruptEndpoints struct {
+	dir        string
+	rdBaseURL  string
+	arrBaseURL string
+	cdnBaseURL string
+}
+
+type abruptHashes struct {
+	dead     string
+	live     string
+	download string
+}
+
+type abruptWALState struct {
+	deadID             string
+	liveID             string
+	dlID               string
+	abandonedArrFailID int64
+	beginAddGuardID    int64
+}
+
+type abruptCDNDownloader struct {
+	client  *http.Client
+	baseURL string
+}
+
+func (d abruptCDNDownloader) Download(ctx context.Context, req runtime.DownloadRequest, into io.Writer) error {
+	parsed, err := url.Parse(req.Link)
+	if err != nil {
+		return err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, d.baseURL+parsed.RequestURI(), http.NoBody)
+	if err != nil {
+		return err
+	}
+	resp, err := d.client.Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("abrupt CDN download status %d", resp.StatusCode)
+	}
+	_, err = io.Copy(into, resp.Body)
+	return err
+}
+
+func startAbruptCDN(t *testing.T) (string, func()) {
+	t.Helper()
+	hold := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() {
+		releaseOnce.Do(func() { close(hold) })
+	}
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		if calls.Add(1) == 1 {
+			_, _ = w.Write([]byte(abruptPartialPrefix))
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			select {
+			case <-hold:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = w.Write([]byte(abruptDownloadPayload))
+	}))
+	t.Cleanup(func() {
+		release()
+		srv.Close()
+	})
+	return srv.URL, release
+}
+
 func startAbruptStack(
-	t *testing.T, dir, rdBaseURL, arrBaseURL string, now func() time.Time, submitTimeout time.Duration,
+	t *testing.T, ep abruptEndpoints, now func() time.Time, submitTimeout time.Duration,
 ) *abruptStack {
 	t.Helper()
-	dbPath := filepath.Join(dir, "decypharr.db")
+	dbPath := filepath.Join(ep.dir, "decypharr.db")
 	held, err := store.Open(t.Context(), dbPath)
 	if err != nil {
 		t.Fatalf("open abrupt SQLite store: %v", err)
 	}
 	httpClient := &http.Client{}
 	rdClient, err := realdebrid.New(provider.Config{
-		Name: rdName, AccountID: rdAccount, APIKey: rdKey, BaseURL: rdBaseURL, HTTP: httpClient,
+		Name: rdName, AccountID: rdAccount, APIKey: rdKey, BaseURL: ep.rdBaseURL, HTTP: httpClient,
 	})
 	if err != nil {
 		_ = held.Close()
 		t.Fatalf("build abrupt realdebrid client: %v", err)
 	}
 	arrClient, err := arr.NewClient(arr.Config{
-		Name: sonarrProfile, Type: profile.ArrSonarr, Host: arrBaseURL, APIKey: arrKey, HTTP: httpClient,
+		Name: sonarrProfile, Type: profile.ArrSonarr, Host: ep.arrBaseURL, APIKey: arrKey, HTTP: httpClient,
 		Logger: zerolog.Nop(),
 	})
 	if err != nil {
@@ -1458,19 +1662,20 @@ func startAbruptStack(
 		_ = held.Close()
 		t.Fatalf("build abrupt prober: %v", err)
 	}
-	profiles := simProfiles(t, arrBaseURL, profile.ActionSymlink)
-	downloads := filepath.Join(dir, "downloads")
+	profiles := simProfiles(t, ep.arrBaseURL, profile.ActionSymlink)
+	downloads := filepath.Join(ep.dir, "downloads")
 	var seq atomic.Int64
 	built, err := runtime.New(runtime.Config{
 		Store: held, Profiles: profiles, DownloadRoot: downloads,
-		MountRoot: filepath.Join(dir, "mount", "__all__"),
-		Stager:    api.NewFileStager(filepath.Join(dir, "staging")),
+		MountRoot: filepath.Join(ep.dir, "mount", "__all__"),
+		Stager:    api.NewFileStager(filepath.Join(ep.dir, "staging")),
 		Providers: []provider.Client{rdClient},
 		Arrs:      map[string]outbox.ArrClient{sonarrProfile: arrClient},
 		StreamURL: func(itemID string, file store.LibraryFile) string {
 			return "http://decypharr.test/strm/" + itemID + "/" + file.ID
 		},
-		Prober: prober,
+		LinkDownloader: abruptCDNDownloader{client: httpClient, baseURL: ep.cdnBaseURL},
+		Prober:         prober,
 		Outbox: runtime.OutboxConfig{
 			PollInterval:   abruptFastTiming,
 			HandlerTimeout: submitTimeout,
@@ -1547,17 +1752,21 @@ func TestAbruptKillCrashRecoveryHelper(t *testing.T) {
 	if os.Getenv(abruptHelperEnv) != "1" {
 		t.Skip("subprocess helper for TestAbruptKillCrashRecovery")
 	}
-	dir := os.Getenv(abruptDirEnv)
-	rdURL := os.Getenv(abruptRDEnv)
-	arrBaseURL := os.Getenv(abruptArrEnv)
+	ep := abruptEndpoints{
+		dir:        os.Getenv(abruptDirEnv),
+		rdBaseURL:  os.Getenv(abruptRDEnv),
+		arrBaseURL: os.Getenv(abruptArrEnv),
+		cdnBaseURL: os.Getenv(abruptCDNEnv),
+	}
 	deadHash := os.Getenv(abruptDeadHashEnv)
 	liveHash := os.Getenv(abruptLiveHashEnv)
+	dlHash := os.Getenv(abruptDLHashEnv)
 
-	stack := startAbruptStack(t, dir, rdURL, arrBaseURL, time.Now, abruptChildTimeout)
+	stack := startAbruptStack(t, ep, time.Now, abruptChildTimeout)
 	defer stack.stop()
 
-	submit := func(hash, name string) {
-		form := url.Values{"urls": {magnet(hash, name)}, "category": {tvCategory}}
+	submit := func(hash, name, category string) {
+		form := url.Values{"urls": {magnet(hash, name)}, "category": {category}}
 		req := httptest.NewRequestWithContext(
 			t.Context(), http.MethodPost, "/api/v2/torrents/add", strings.NewReader(form.Encode()),
 		)
@@ -1569,8 +1778,9 @@ func TestAbruptKillCrashRecoveryHelper(t *testing.T) {
 			t.Fatalf("helper qbit add %s returned %d: %s", hash, rec.Code, rec.Body)
 		}
 	}
-	submit(deadHash, "Dead.Release.S01E01")
-	submit(liveHash, "Live.Release.S01E02")
+	submit(deadHash, "Dead.Release.S01E01", tvCategory)
+	submit(liveHash, "Live.Release.S01E02", tvCategory)
+	submit(dlHash, "Book.Release", booksCategory)
 
 	// Wait until the parent sends SIGKILL with zero graceful drain.
 	<-t.Context().Done()
@@ -1580,53 +1790,61 @@ func TestAbruptKillCrashRecovery(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "decypharr.db")
-	deadHash := infohash(abruptDeadHashSeq)
-	liveHash := infohash(abruptLiveHashSeq)
+	downloads := filepath.Join(dir, "downloads")
+	hashes := abruptHashes{
+		dead:     infohash(abruptDeadHashSeq),
+		live:     infohash(abruptLiveHashSeq),
+		download: infohash(abruptDLHashSeq),
+	}
 
 	rd := newDebrid()
-	rd.script(deadHash, release{reject: true})
-	rd.script(liveHash, release{})
+	rd.script(hashes.dead, release{reject: true})
+	rd.script(hashes.live, release{})
+	rd.script(hashes.download, release{
+		files: []releaseFile{{path: abruptBookRelPath, size: int64(len(abruptDownloadPayload))}},
+	})
 	rdHTTP := httptest.NewServer(rd)
 	t.Cleanup(rdHTTP.Close)
 
 	arrSrv := newSonarr()
-	arrSrv.grabbed(deadHash)
-	arrSrv.grabbed(liveHash)
+	arrSrv.grabbed(hashes.dead)
+	arrSrv.grabbed(hashes.live)
 	arrHTTP := httptest.NewServer(arrSrv)
 	t.Cleanup(arrHTTP.Close)
 
+	cdnURL, releaseCDN := startAbruptCDN(t)
 	arrHeld := arrSrv.hold(failedRoute)
-	rdAddHeld := rd.holdAdd()
+	rdAddHeld := rd.holdAddFor(hashes.live)
 
-	child, out := startAbruptChild(t, dir, rdHTTP.URL+rdPrefix, arrHTTP.URL, deadHash, liveHash)
+	ep := abruptEndpoints{dir: dir, rdBaseURL: rdHTTP.URL + rdPrefix, arrBaseURL: arrHTTP.URL, cdnBaseURL: cdnURL}
+	child, out := startAbruptChild(t, ep, hashes)
 	waitAbruptSignal(t, arrHeld, "child outbox holds running arr_fail intent", out)
 	waitAbruptSignal(t, rdAddHeld, "child runtime holds in-flight provider add", out)
+	waitAbruptPartial(t, downloads, out)
 
-	verifyPreKillState(t, dbPath, rd, arrSrv, deadHash)
-	orphanedID := rd.liveIDs()[0]
+	orphanedID, dlPreKillID := verifyPreKillState(t, dbPath, rd, arrSrv, hashes)
 
-	// SIGKILL with zero graceful drain so SQLite WAL and the leased running outbox intent stay uncheckpointed.
+	// SIGKILL with zero graceful drain so WAL, leased running outbox intent, and .partial file stay untouched.
 	if err := child.Process.Kill(); err != nil {
 		t.Fatalf("SIGKILL child helper: %v", err)
 	}
 	_ = child.Wait()
 	arrSrv.release()
 	rd.releaseAdd()
+	releaseCDN()
 
-	deadID, liveID := verifyPostKillWALState(t, dbPath, deadHash, liveHash)
+	walState := verifyPostKillWALState(t, dbPath, hashes)
 
-	recovered := startAbruptStack(t, dir, rdHTTP.URL+rdPrefix, arrHTTP.URL, func() time.Time {
+	recovered := startAbruptStack(t, ep, func() time.Time {
 		return time.Now().Add(abruptClockAdvance)
 	}, simSubmitTimeout)
 	defer recovered.stop()
 
-	waitAbruptQuiescent(t, recovered.store, deadID, liveID)
-	verifyAbruptRecovery(t, recovered.store, rd, arrSrv, deadID, liveID, deadHash, liveHash, orphanedID)
+	waitAbruptQuiescent(t, recovered.store, walState)
+	verifyAbruptRecovery(t, recovered.store, rd, arrSrv, walState, hashes, orphanedID, dlPreKillID)
 }
 
-func startAbruptChild(
-	t *testing.T, dir, rdURL, arrBaseURL, deadHash, liveHash string,
-) (*exec.Cmd, *syncBuffer) {
+func startAbruptChild(t *testing.T, ep abruptEndpoints, hashes abruptHashes) (*exec.Cmd, *syncBuffer) {
 	t.Helper()
 	out := &syncBuffer{}
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestAbruptKillCrashRecoveryHelper$")
@@ -1634,11 +1852,13 @@ func startAbruptChild(
 	cmd.Stderr = out
 	cmd.Env = append(os.Environ(),
 		abruptHelperEnv+"=1",
-		abruptDirEnv+"="+dir,
-		abruptRDEnv+"="+rdURL,
-		abruptArrEnv+"="+arrBaseURL,
-		abruptDeadHashEnv+"="+deadHash,
-		abruptLiveHashEnv+"="+liveHash,
+		abruptDirEnv+"="+ep.dir,
+		abruptRDEnv+"="+ep.rdBaseURL,
+		abruptArrEnv+"="+ep.arrBaseURL,
+		abruptCDNEnv+"="+ep.cdnBaseURL,
+		abruptDeadHashEnv+"="+hashes.dead,
+		abruptLiveHashEnv+"="+hashes.live,
+		abruptDLHashEnv+"="+hashes.download,
 	)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start abrupt crash helper: %v", err)
@@ -1665,21 +1885,77 @@ func waitAbruptSignal(t *testing.T, ch <-chan struct{}, desc string, out *syncBu
 	}
 }
 
-func verifyPreKillState(t *testing.T, dbPath string, rd *debrid, arrSrv *sonarr, deadHash string) {
+func findPartialFiles(root string) []string {
+	var found []string
+	_ = filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		name := entry.Name()
+		if strings.HasPrefix(name, ".decypharr-") && strings.HasSuffix(name, ".partial") {
+			found = append(found, p)
+		}
+		return nil
+	})
+	return found
+}
+
+func waitAbruptPartial(t *testing.T, downloads string, out *syncBuffer) {
+	t.Helper()
+	ticker := time.NewTicker(abruptPollTick)
+	defer ticker.Stop()
+	timer := time.NewTimer(abruptWaitTimeout)
+	defer timer.Stop()
+	for {
+		for _, p := range findPartialFiles(downloads) {
+			if raw, err := os.ReadFile(p); err == nil && string(raw) == abruptPartialPrefix {
+				return
+			}
+		}
+		select {
+		case <-ticker.C:
+		case <-timer.C:
+			t.Fatalf("timed out waiting for non-empty .partial file under %s; child output:\n%s",
+				downloads, out.String())
+		case <-t.Context().Done():
+			t.Fatalf("context cancelled waiting for .partial file under %s; child output:\n%s",
+				downloads, out.String())
+		}
+	}
+}
+
+func verifyPreKillState(
+	t *testing.T, dbPath string, rd *debrid, arrSrv *sonarr, hashes abruptHashes,
+) (string, string) {
 	t.Helper()
 	walInfo, err := os.Stat(dbPath + "-wal")
 	if err != nil || walInfo.Size() == 0 {
 		t.Fatalf("expected non-empty SQLite WAL before SIGKILL (err=%v, info=%v)", err, walInfo)
 	}
-	if got := arrSrv.failed(deadHash); got != 1 {
-		t.Fatalf("pre-SIGKILL Arr failure count for %s = %d, want 1", deadHash, got)
+	if got := arrSrv.failed(hashes.dead); got != 1 {
+		t.Fatalf("pre-SIGKILL Arr failure count for %s = %d, want 1", hashes.dead, got)
 	}
-	if live := rd.liveIDs(); len(live) != 1 {
-		t.Fatalf("pre-SIGKILL live RD torrents = %v, want exactly 1 in-flight torrent", live)
+	live := rd.liveIDs()
+	var orphanedID, dlPreKillID string
+	for _, id := range live {
+		switch rd.hashOf(id) {
+		case strings.ToLower(hashes.live):
+			orphanedID = id
+		case strings.ToLower(hashes.download):
+			dlPreKillID = id
+		}
 	}
+	if len(live) != 2 || orphanedID == "" || dlPreKillID == "" {
+		t.Fatalf("pre-SIGKILL live RD torrents = %v (live=%q, dl=%q), want exactly 1 live + 1 download torrent",
+			live, orphanedID, dlPreKillID)
+	}
+	return orphanedID, dlPreKillID
 }
 
-func verifyPostKillWALState(t *testing.T, dbPath, deadHash, liveHash string) (string, string) {
+func verifyPostKillWALState(t *testing.T, dbPath string, hashes abruptHashes) abruptWALState {
 	t.Helper()
 	held, err := store.Open(t.Context(), dbPath)
 	if err != nil {
@@ -1691,16 +1967,29 @@ func verifyPostKillWALState(t *testing.T, dbPath, deadHash, liveHash string) (st
 		}
 	}()
 
-	deadGrabs, err := held.FindGrabsByLookupKey(t.Context(), deadHash)
+	deadGrabs, err := held.FindGrabsByLookupKey(t.Context(), hashes.dead)
 	if err != nil || len(deadGrabs) != 1 || deadGrabs[0].State.Phase != grab.PhaseFailed {
 		t.Fatalf("post-SIGKILL dead grab = %+v (err=%v), want 1 failed grab", deadGrabs, err)
 	}
-	liveGrabs, err := held.FindGrabsByLookupKey(t.Context(), liveHash)
+	liveGrabs, err := held.FindGrabsByLookupKey(t.Context(), hashes.live)
 	if err != nil || len(liveGrabs) != 1 || liveGrabs[0].State.Phase != grab.PhaseSubmitting {
 		t.Fatalf("post-SIGKILL live grab = %+v (err=%v), want 1 submitting grab", liveGrabs, err)
 	}
-	deadID, liveID := deadGrabs[0].State.ID, liveGrabs[0].State.ID
+	dlGrabs, err := held.FindGrabsByLookupKey(t.Context(), hashes.download)
+	if err != nil || len(dlGrabs) != 1 || dlGrabs[0].State.Phase != grab.PhaseActing {
+		t.Fatalf("post-SIGKILL download grab = %+v (err=%v), want 1 acting grab", dlGrabs, err)
+	}
+	partials := findPartialFiles(dlGrabs[0].State.Admission.DownloadDir)
+	if len(partials) != 1 {
+		t.Fatalf("post-SIGKILL partial files in %s = %v, want 1 surviving .partial file",
+			dlGrabs[0].State.Admission.DownloadDir, partials)
+	}
+	if raw, readErr := os.ReadFile(partials[0]); readErr != nil || string(raw) != abruptPartialPrefix {
+		t.Fatalf("post-SIGKILL partial file %s = %q (err=%v), want %q",
+			partials[0], string(raw), readErr, abruptPartialPrefix)
+	}
 
+	deadID, liveID, dlID := deadGrabs[0].State.ID, liveGrabs[0].State.ID, dlGrabs[0].State.ID
 	running, err := held.ListIntents(t.Context(), store.OutboxFilter{
 		GrabID: deadID,
 		Kinds:  []grab.IntentKind{grab.IntentArrFail},
@@ -1713,23 +2002,29 @@ func verifyPostKillWALState(t *testing.T, dbPath, deadHash, liveHash string) (st
 		GrabID: liveID,
 		Kinds:  []grab.IntentKind{grab.IntentProviderDelete},
 	})
-	hasGuard := err == nil && slices.ContainsFunc(guards, func(i store.OutboxIntent) bool {
+	guardIdx := slices.IndexFunc(guards, func(i store.OutboxIntent) bool {
 		return i.Intent.InfoHash != "" && i.State == store.IntentPending
 	})
-	if !hasGuard {
+	if err != nil || guardIdx < 0 {
 		t.Fatalf("post-SIGKILL BeginAdd guard for %s missing (err=%v, guards=%+v)", liveID, err, guards)
 	}
-	return deadID, liveID
+	return abruptWALState{
+		deadID:             deadID,
+		liveID:             liveID,
+		dlID:               dlID,
+		abandonedArrFailID: running[0].ID,
+		beginAddGuardID:    guards[guardIdx].ID,
+	}
 }
 
-func waitAbruptQuiescent(t *testing.T, held *store.Store, deadID, liveID string) {
+func waitAbruptQuiescent(t *testing.T, held *store.Store, state abruptWALState) {
 	t.Helper()
 	ticker := time.NewTicker(abruptPollTick)
 	defer ticker.Stop()
 	timer := time.NewTimer(abruptWaitTimeout)
 	defer timer.Stop()
 	for {
-		if abruptQuiescent(t.Context(), held, deadID, liveID) {
+		if abruptQuiescent(t.Context(), held, state) {
 			return
 		}
 		select {
@@ -1742,13 +2037,16 @@ func waitAbruptQuiescent(t *testing.T, held *store.Store, deadID, liveID string)
 	}
 }
 
-func abruptQuiescent(ctx context.Context, held *store.Store, deadID, liveID string) bool {
-	deadSnap, deadOK, deadErr := held.GetGrab(ctx, deadID)
-	liveSnap, liveOK, liveErr := held.GetGrab(ctx, liveID)
-	if deadErr != nil || liveErr != nil || !deadOK || !liveOK {
+func abruptQuiescent(ctx context.Context, held *store.Store, state abruptWALState) bool {
+	deadSnap, deadOK, deadErr := held.GetGrab(ctx, state.deadID)
+	liveSnap, liveOK, liveErr := held.GetGrab(ctx, state.liveID)
+	dlSnap, dlOK, dlErr := held.GetGrab(ctx, state.dlID)
+	if deadErr != nil || liveErr != nil || dlErr != nil || !deadOK || !liveOK || !dlOK {
 		return false
 	}
-	if deadSnap.State.Phase != grab.PhaseFailed || liveSnap.State.Phase != grab.PhaseComplete {
+	if deadSnap.State.Phase != grab.PhaseFailed ||
+		liveSnap.State.Phase != grab.PhaseComplete ||
+		dlSnap.State.Phase != grab.PhaseComplete {
 		return false
 	}
 	unsettled, err := held.ListIntents(ctx, store.OutboxFilter{
@@ -1762,15 +2060,35 @@ func verifyAbruptRecovery(
 	held *store.Store,
 	rd *debrid,
 	arrSrv *sonarr,
-	deadID, liveID, deadHash, liveHash, orphanedID string,
+	state abruptWALState,
+	hashes abruptHashes,
+	orphanedID, dlPreKillID string,
 ) {
 	t.Helper()
-	if got := arrSrv.failed(deadHash); got != 1 {
-		t.Errorf("post-SIGKILL Arr failure count for %s = %d, want 1", deadHash, got)
+	if got := arrSrv.failed(hashes.dead); got != 1 {
+		t.Errorf("post-SIGKILL Arr failure count for %s = %d, want 1", hashes.dead, got)
 	}
-	if got := arrSrv.failed(liveHash); got != 0 {
-		t.Errorf("post-SIGKILL Arr failure count for healthy %s = %d, want 0", liveHash, got)
+	if got := arrSrv.failed(hashes.live); got != 0 {
+		t.Errorf("post-SIGKILL Arr failure count for healthy %s = %d, want 0", hashes.live, got)
 	}
+	if got := arrSrv.failed(hashes.download); got != 0 {
+		t.Errorf("post-SIGKILL Arr failure count for download %s = %d, want 0", hashes.download, got)
+	}
+	liveActiveID := verifyAbruptLiveGrab(t, held, rd, state.liveID, hashes.live, orphanedID)
+	dlActiveID := verifyAbruptDownloadGrab(t, held, rd, state.dlID, hashes.download, dlPreKillID)
+
+	wantLive := []string{liveActiveID, dlActiveID}
+	slices.Sort(wantLive)
+	if gotLive := rd.liveIDs(); !slices.Equal(gotLive, wantLive) {
+		t.Errorf("post-SIGKILL live RD torrents = %v, want %v", gotLive, wantLive)
+	}
+	verifyAbruptIntents(t, held, state)
+}
+
+func verifyAbruptLiveGrab(
+	t *testing.T, held *store.Store, rd *debrid, liveID, liveHash, orphanedID string,
+) string {
+	t.Helper()
 	liveSnap, ok, err := held.GetGrab(t.Context(), liveID)
 	if err != nil || !ok || !liveSnap.State.Active.Named() {
 		t.Fatalf("recovered live grab %s = %+v (ok=%t, err=%v)", liveID, liveSnap, ok, err)
@@ -1779,27 +2097,87 @@ func verifyAbruptRecovery(
 	if activeID == orphanedID {
 		t.Errorf("recovered live grab %s unexpectedly kept orphaned placement %s", liveID, orphanedID)
 	}
+	if gotHash := rd.hashOf(activeID); gotHash != strings.ToLower(liveHash) {
+		t.Errorf("recovered live grab %s placement %s hash = %q, want %q", liveID, activeID, gotHash, liveHash)
+	}
 	if !slices.Contains(rd.deleted(), orphanedID) {
 		t.Errorf("orphaned pre-SIGKILL RD torrent %s was not deleted (deleted=%v)", orphanedID, rd.deleted())
-	}
-	if gotLive := rd.liveIDs(); !slices.Equal(gotLive, []string{activeID}) {
-		t.Errorf("post-SIGKILL live RD torrents = %v, want [%s]", gotLive, activeID)
 	}
 	if written := files(t, liveSnap.State.Admission.DownloadDir); len(written) == 0 {
 		t.Errorf("recovered live grab %s output dir %s is empty", liveID, liveSnap.State.Admission.DownloadDir)
 	}
+	return activeID
+}
+
+func verifyAbruptDownloadGrab(
+	t *testing.T, held *store.Store, rd *debrid, dlID, dlHash, dlPreKillID string,
+) string {
+	t.Helper()
+	dlSnap, ok, err := held.GetGrab(t.Context(), dlID)
+	if err != nil || !ok || !dlSnap.State.Active.Named() {
+		t.Fatalf("recovered download grab %s = %+v (ok=%t, err=%v)", dlID, dlSnap, ok, err)
+	}
+	activeID := dlSnap.State.Active.ProviderTorrentID()
+	if activeID != dlPreKillID {
+		t.Errorf("recovered download grab %s active placement = %s, want pre-kill %s", dlID, activeID, dlPreKillID)
+	}
+	if gotHash := rd.hashOf(activeID); gotHash != strings.ToLower(dlHash) {
+		t.Errorf("recovered download grab %s placement %s hash = %q, want %q", dlID, activeID, gotHash, dlHash)
+	}
+	if slices.Contains(rd.deleted(), activeID) {
+		t.Errorf("recovered download grab %s placement %s was unexpectedly deleted", dlID, activeID)
+	}
+	dlDir := dlSnap.State.Admission.DownloadDir
+	if partials := findPartialFiles(dlDir); len(partials) > 0 {
+		t.Errorf("recovered download grab %s left partial files in %s: %v", dlID, dlDir, partials)
+	}
+	written := files(t, dlDir)
+	if len(written) != 1 {
+		t.Fatalf("recovered download grab %s files in %s = %v, want 1 completed file", dlID, dlDir, written)
+	}
+	raw, readErr := os.ReadFile(filepath.Join(dlDir, written[0]))
+	if readErr != nil || string(raw) != abruptDownloadPayload {
+		t.Errorf("recovered download file %s = %q (err=%v), want %q",
+			written[0], string(raw), readErr, abruptDownloadPayload)
+	}
+	return activeID
+}
+
+func verifyAbruptIntents(t *testing.T, held *store.Store, state abruptWALState) {
+	t.Helper()
 	intents, err := held.ListIntents(t.Context(), store.OutboxFilter{})
 	if err != nil {
 		t.Fatalf("list post-SIGKILL intents: %v", err)
 	}
 	var unused bytes.Buffer
+	foundArrFail := false
+	foundGuard := false
 	for _, intent := range intents {
 		if intent.State != store.IntentDone {
 			fmt.Fprintf(&unused, "%+v\n", intent)
+		}
+		if intent.ID == state.abandonedArrFailID &&
+			intent.Intent.GrabID == state.deadID &&
+			intent.Intent.Kind == grab.IntentArrFail &&
+			intent.State == store.IntentDone {
+			foundArrFail = true
+		}
+		if intent.ID == state.beginAddGuardID &&
+			intent.Intent.GrabID == state.liveID &&
+			intent.Intent.Kind == grab.IntentProviderDelete &&
+			intent.State == store.IntentDone {
+			foundGuard = true
 		}
 	}
 	if unused.Len() > 0 {
 		t.Errorf("expected all post-SIGKILL intents to be done, found:\n%s", unused.String())
 	}
-	_ = deadID
+	if !foundArrFail {
+		t.Errorf("abandoned arr_fail intent id=%d for %s missing or not done in %+v",
+			state.abandonedArrFailID, state.deadID, intents)
+	}
+	if !foundGuard {
+		t.Errorf("BeginAdd guard intent id=%d for %s missing or not done in %+v",
+			state.beginAddGuardID, state.liveID, intents)
+	}
 }

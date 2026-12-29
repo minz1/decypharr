@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,19 +38,20 @@ import (
 )
 
 const (
-	nzbPartSize             = 8 << 10
-	nzbWaitLimit            = 15 * time.Second
-	nzbBudget               = 400 * time.Millisecond
-	outboxPollStep          = 10 * time.Millisecond
-	sabArticlesMissingLabel = "Download failed - Not on your server(s) - "
-	sabMissingFragment      = "not on your server(s)"
-	sabCompletedStatus      = "Completed"
-	sabFailedStatus         = "Failed"
-	reasonAmbiguousSegments = "the release content was rejected: Show.S01E01.mkv (the NZB numbers its segments ambiguously)"
-	mobiMagicOffset         = 60
-	yencOverheadDivisor     = 32
-	yencOverheadFixed       = 128
-	nntpConnsPerProvider    = 4
+	nzbPartSize              = 8 << 10
+	nzbWaitLimit             = 15 * time.Second
+	nzbBudget                = 400 * time.Millisecond
+	outboxPollStep           = 10 * time.Millisecond
+	sabArticlesMissingLabel  = "Download failed - Not on your server(s) - "
+	sabMissingFragment       = "not on your server(s)"
+	sabCompletedStatus       = "Completed"
+	sabFailedStatus          = "Failed"
+	reasonAmbiguousSegments  = "the release content was rejected: Show.S01E01.mkv (the NZB numbers its segments ambiguously)"
+	reasonNoVerdictBlocklist = "no verdict authorizes a blocklist"
+	mobiMagicOffset          = 60
+	yencOverheadDivisor      = 32
+	yencOverheadFixed        = 128
+	nntpConnsPerProvider     = 4
 )
 
 type sabHistorySlot struct {
@@ -126,6 +126,7 @@ func (s *stack) waitOutbox(what string, done func() bool) {
 type nntpProviderSpec struct {
 	backbone string
 	reply    func(command, messageID string) string
+	onReply  func(command, messageID, line string)
 }
 
 type nntpRig struct {
@@ -161,7 +162,7 @@ func newNNTPRig(tb testing.TB, budget time.Duration, specs ...nntpProviderSpec) 
 	servers := make([]*nntpd.Server, 0, len(specs))
 	providers := make([]config.UsenetProvider, 0, len(specs))
 	for _, spec := range specs {
-		srv, srvErr := nntpd.New(nntpd.Config{Reply: spec.reply})
+		srv, srvErr := nntpd.New(nntpd.Config{Reply: spec.reply, OnReply: spec.onReply})
 		if srvErr != nil {
 			tb.Fatal(srvErr)
 		}
@@ -712,6 +713,9 @@ func assertArrFailSuppressed(t *testing.T, s *stack, nzoID string) {
 	})
 	if len(settled) != 1 || settled[0].State != store.IntentCancelled {
 		t.Errorf("arr_fail intents for %s = %+v, want 1 cancelled intent", nzoID, settled)
+	} else if settled[0].LastError != reasonNoVerdictBlocklist {
+		t.Errorf("arr_fail cancel reason for %s = %q, want %q",
+			nzoID, settled[0].LastError, reasonNoVerdictBlocklist)
 	}
 	if failed := s.arr.allFailed(); len(failed) > 0 {
 		t.Errorf("Sonarr was told %v failed on a plain NZB failure", failed)
@@ -727,14 +731,57 @@ func containsAnyID(msgID string, ids []string) bool {
 	return false
 }
 
-func countWireReply(ids []string, reply string, counter *atomic.Int64) func(command, msgID string) string {
+func fixedWireReply(ids []string, reply string) func(command, msgID string) string {
 	return func(command, msgID string) string {
 		if (command == "STAT" || command == "BODY") && containsAnyID(msgID, ids) {
-			counter.Add(1)
 			return reply
 		}
 		return ""
 	}
+}
+
+type wireReplyLog struct {
+	mu      sync.Mutex
+	replies map[string][]string
+}
+
+func newWireReplyLog() *wireReplyLog {
+	return &wireReplyLog{replies: map[string][]string{}}
+}
+
+func (l *wireReplyLog) record(command, msgID, line string) {
+	if command != "STAT" && command != "BODY" {
+		return
+	}
+	id := strings.Trim(msgID, "<>")
+	l.mu.Lock()
+	l.replies[id] = append(l.replies[id], line)
+	l.mu.Unlock()
+}
+
+func (l *wireReplyLog) has(id, want string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Contains(l.replies[strings.Trim(id, "<>")], want)
+}
+
+func (l *wireReplyLog) snapshot() map[string][]string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(map[string][]string, len(l.replies))
+	for k, v := range l.replies {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+func hasSharedArticleReplies(ids []string, a *wireReplyLog, wantA string, b *wireReplyLog, wantB string) bool {
+	for _, id := range ids {
+		if a.has(id, wantA) && b.has(id, wantB) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestDeadNZBOnAllProvidersEmitsArticlesMissingBlocklistPrefix(t *testing.T) {
@@ -750,17 +797,20 @@ func runDeadNZBAllBackbones430(t *testing.T) {
 	nfo := builder.add("Show.S01E01.nfo", []byte("release notes"), nil)
 	video := builder.add("Show.S01E01.mkv", headerFixture("\x1a\x45\xdf\xa3", 2*nzbPartSize), nil)
 
-	var backboneA430, backboneB430 atomic.Int64
+	const reply430 = "430 no such article"
+	logA, logB := newWireReplyLog(), newWireReplyLog()
 	rig := newNNTPRig(
 		t,
 		0,
 		nntpProviderSpec{
 			backbone: "backbone-a",
-			reply:    countWireReply(video.ids, "430 no such article", &backboneA430),
+			reply:    fixedWireReply(video.ids, reply430),
+			onReply:  logA.record,
 		},
 		nntpProviderSpec{
 			backbone: "backbone-b",
-			reply:    countWireReply(video.ids, "430 no such article", &backboneB430),
+			reply:    fixedWireReply(video.ids, reply430),
+			onReply:  logB.record,
 		},
 	)
 	s := rig.stack
@@ -773,9 +823,9 @@ func runDeadNZBAllBackbones430(t *testing.T) {
 		return found && held.State.Phase == grab.PhaseFailed
 	})
 
-	if backboneA430.Load() == 0 || backboneB430.Load() == 0 {
-		t.Errorf("video article 430 counts = (backbone-a: %d, backbone-b: %d), want >0 on both backbones",
-			backboneA430.Load(), backboneB430.Load())
+	if !hasSharedArticleReplies(video.ids, logA, reply430, logB, reply430) {
+		t.Errorf("no shared video article flushed %q on both backbones (a=%v, b=%v)",
+			reply430, logA.snapshot(), logB.snapshot())
 	}
 	held, found := s.grab(nzoID)
 	if !found || held.State.FailureVerdict.Kind() != outcome.VerdictArticlesMissing {
@@ -803,17 +853,23 @@ func runDeadNZBOneBackboneTransient(t *testing.T) {
 	nfo := builder.add("Show.S01E02.nfo", []byte("release notes"), nil)
 	video := builder.add("Show.S01E02.mkv", headerFixture("\x1a\x45\xdf\xa3", 2*nzbPartSize), nil)
 
-	var backboneA430, backboneB503 atomic.Int64
+	const (
+		reply430 = "430 no such article"
+		reply503 = "503 temporary maintenance"
+	)
+	logA, logB := newWireReplyLog(), newWireReplyLog()
 	rig := newNNTPRig(
 		t,
 		0,
 		nntpProviderSpec{
 			backbone: "backbone-a",
-			reply:    countWireReply(video.ids, "430 no such article", &backboneA430),
+			reply:    fixedWireReply(video.ids, reply430),
+			onReply:  logA.record,
 		},
 		nntpProviderSpec{
 			backbone: "backbone-b",
-			reply:    countWireReply(video.ids, "503 temporary maintenance", &backboneB503),
+			reply:    fixedWireReply(video.ids, reply503),
+			onReply:  logB.record,
 		},
 	)
 	s := rig.stack
@@ -832,9 +888,9 @@ func runDeadNZBOneBackboneTransient(t *testing.T) {
 		return found && held.State.Phase == grab.PhaseFailed
 	})
 
-	if backboneA430.Load() == 0 || backboneB503.Load() == 0 {
-		t.Errorf("provider reply counts = (backbone-a 430: %d, backbone-b 503: %d), want >0 on both",
-			backboneA430.Load(), backboneB503.Load())
+	if !hasSharedArticleReplies(video.ids, logA, reply430, logB, reply503) {
+		t.Errorf("no shared video article flushed %q on backbone-a and %q on backbone-b (a=%v, b=%v)",
+			reply430, reply503, logA.snapshot(), logB.snapshot())
 	}
 	assertPlainSABFailure(t, rig, nzoID, "")
 }

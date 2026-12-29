@@ -108,18 +108,19 @@ type rdRow struct {
 
 // debrid is a fake Real-Debrid REST API and the CDN its unrestricted links point at.
 type debrid struct {
-	mu         sync.Mutex
-	next       int
-	releases   map[string]release
-	torrents   []*rdTorrent
-	outages    []outage
-	faults     map[string]int
-	names      []string
-	seen       []string
-	deletes    []string
-	rejected   []string
-	addHeld    chan struct{}
-	addWaiting chan struct{}
+	mu          sync.Mutex
+	next        int
+	releases    map[string]release
+	torrents    []*rdTorrent
+	outages     []outage
+	faults      map[string]int
+	names       []string
+	seen        []string
+	deletes     []string
+	rejected    []string
+	addHoldHash string
+	addHeld     chan struct{}
+	addWaiting  chan struct{}
 }
 
 func newDebrid() *debrid { return &debrid{releases: map[string]release{}, faults: map[string]int{}} }
@@ -217,6 +218,17 @@ func (d *debrid) liveIDs() []string {
 	return out
 }
 
+// hashOf returns the lowercase infohash of torrent id, or "" if unknown.
+func (d *debrid) hashOf(id string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	held := d.find(id)
+	if held == nil {
+		return ""
+	}
+	return strings.ToLower(held.hash)
+}
+
 // consumedFaults returns the number of times each injected outage route:status fired.
 func (d *debrid) consumedFaults() map[string]int {
 	d.mu.Lock()
@@ -226,8 +238,14 @@ func (d *debrid) consumedFaults() map[string]int {
 
 // holdAdd pauses POST /torrents/addMagnet after creating the torrent and before replying.
 func (d *debrid) holdAdd() <-chan struct{} {
+	return d.holdAddFor("")
+}
+
+// holdAddFor pauses POST /torrents/addMagnet only for hash (or any hash when empty).
+func (d *debrid) holdAddFor(hash string) <-chan struct{} {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.addHoldHash = strings.ToLower(hash)
 	d.addHeld = make(chan struct{})
 	d.addWaiting = make(chan struct{})
 	return d.addWaiting
@@ -236,6 +254,7 @@ func (d *debrid) holdAdd() <-chan struct{} {
 func (d *debrid) releaseAdd() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.addHoldHash = ""
 	if d.addHeld != nil {
 		close(d.addHeld)
 		d.addHeld = nil
@@ -358,7 +377,7 @@ func (d *debrid) add(magnet string) (int, string, chan struct{}) {
 	}
 	d.torrents = append(d.torrents, held)
 	var wait chan struct{}
-	if d.addHeld != nil {
+	if d.addHeld != nil && (d.addHoldHash == "" || d.addHoldHash == hash) {
 		wait = d.addHeld
 		if d.addWaiting != nil {
 			close(d.addWaiting)

@@ -242,17 +242,17 @@ func (s *stack) start() {
 	if err != nil {
 		s.tb.Fatal(err)
 	}
+	s.store = held
+	s.tb.Cleanup(s.stop)
 	config := s.config(held)
 	if s.adjust != nil {
 		s.adjust(&config)
 	}
-	s.tb.Cleanup(s.stop)
 	built, err := runtime.New(config)
 	if err != nil {
-		_ = held.Close()
 		s.tb.Fatal(err)
 	}
-	s.store, s.runtime = held, built
+	s.runtime = built
 	s.serveAPIs()
 	ctx, cancel := context.WithCancel(s.tb.Context())
 	var running sync.WaitGroup

@@ -177,7 +177,7 @@ func TestEverySightingThatTripsTheBreakerIsTraced(t *testing.T) {
 
 		runs, bucket := triggerBreakerThroughEntryPoints(t, s, observer, hashes)
 		sightings := loadAndVerifySightings(t, s, bucket, since, hashes, runs)
-		verifyBreakerTripLog(t, s, bucket, sightings)
+		verifyBreakerTripLog(t, s, bucket, hashes, sightings)
 	})
 }
 
@@ -232,24 +232,27 @@ func loadAndVerifySightings(
 	if err != nil {
 		t.Fatal(err)
 	}
-	seenItems := map[string]bool{}
-	seenSources := make(map[store.SightingSource]bool)
+	seenBySource := make(map[store.SightingSource]map[string]bool)
 	for _, sighting := range sightings {
 		placement := s.rd.idsOf(sighting.ItemID)
 		if runs[sighting.RunID] != sighting.Source || sighting.Provider != rdName ||
 			len(placement) != 1 || sighting.PlacementID != placement[0] {
 			t.Errorf("the sighting %+v lost its provenance (runs %v, placements %q)", sighting, runs, placement)
 		}
-		seenItems[sighting.ItemID] = true
-		seenSources[sighting.Source] = true
+		if seenBySource[sighting.Source] == nil {
+			seenBySource[sighting.Source] = map[string]bool{}
+		}
+		seenBySource[sighting.Source][sighting.ItemID] = true
 	}
-	for _, hash := range hashes {
-		if !seenItems[hash] {
-			t.Errorf("item %s has no breaker sighting in %+v", hash, sightings)
+	for _, hash := range hashes[:2] {
+		if !seenBySource[store.SightingManual][hash] {
+			t.Errorf("manual item %s has no manual breaker sighting in %+v", hash, sightings)
 		}
 	}
-	if !seenSources[store.SightingManual] || !seenSources[store.SightingSweep] {
-		t.Errorf("stored sighting sources = %v, want both manual and sweep", seenSources)
+	for _, hash := range hashes[2:] {
+		if !seenBySource[store.SightingSweep][hash] {
+			t.Errorf("sweep item %s has no sweep breaker sighting in %+v", hash, sightings)
+		}
 	}
 	return sightings
 }
@@ -262,7 +265,9 @@ type sightingIdentity struct {
 	placementID string
 }
 
-func verifyBreakerTripLog(t *testing.T, s *stack, bucket string, sightings []store.BreakerSighting) {
+func verifyBreakerTripLog(
+	t *testing.T, s *stack, bucket string, hashes []string, sightings []store.BreakerSighting,
+) {
 	t.Helper()
 	trips := s.trips()
 	if len(trips) == 0 {
@@ -281,8 +286,8 @@ func verifyBreakerTripLog(t *testing.T, s *stack, bucket string, sightings []sto
 		storedByIdentity[key] = held.ID
 	}
 	matchedIDs := map[int64]bool{}
-	distinctItems := map[string]bool{}
-	sources := map[string]bool{}
+	loggedBySource := map[string]map[string]bool{}
+	var maxLoggedID int64
 	for _, logged := range first.Sightings {
 		key := sightingIdentity{
 			source:      logged.Source,
@@ -301,12 +306,25 @@ func verifyBreakerTripLog(t *testing.T, s *stack, bucket string, sightings []sto
 			continue
 		}
 		matchedIDs[id] = true
-		distinctItems[logged.ItemID] = true
-		sources[logged.Source] = true
+		maxLoggedID = max(maxLoggedID, id)
+		if loggedBySource[logged.Source] == nil {
+			loggedBySource[logged.Source] = map[string]bool{}
+		}
+		loggedBySource[logged.Source][logged.ItemID] = true
 	}
-	if first.Bucket != bucket || len(distinctItems) < tripThreshold ||
-		!sources[string(store.SightingManual)] || !sources[string(store.SightingSweep)] {
-		t.Errorf("the trip log = %+v (distinct items %d, sources %v), want >=%d items across manual and sweep in %s",
-			first, len(distinctItems), sources, tripThreshold, bucket)
+	for _, held := range sightings {
+		if held.ID <= maxLoggedID && !matchedIDs[held.ID] {
+			t.Errorf("the trip log omitted sighting %+v that existed when the breaker opened", held)
+		}
+	}
+	for _, hash := range hashes[:2] {
+		if !loggedBySource[string(store.SightingManual)][hash] {
+			t.Errorf("the trip log omitted manual sighting for %s: %+v", hash, first.Sightings)
+		}
+	}
+	if first.Bucket != bucket || len(loggedBySource[string(store.SightingSweep)]) == 0 ||
+		len(matchedIDs) < tripThreshold {
+		t.Errorf("the trip log = %+v (matched %d, bySource %v), want complete trip set in %s",
+			first, len(matchedIDs), loggedBySource, bucket)
 	}
 }
