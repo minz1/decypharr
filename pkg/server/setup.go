@@ -210,7 +210,7 @@ func applySetupDebrid(cfg *config.Config, req *SetupCompleteRequest, hasDebrid b
 		APIKey:           req.Debrid.APIKey,
 		DownloadAPIKeys:  []string{req.Debrid.APIKey},
 		DownloadUncached: false,
-		RateLimit:        config.DefaultRateLimit,
+		RateLimit:        config.ProviderRateLimit(req.Debrid.Provider),
 	}
 	if len(cfg.Debrids) == 0 {
 		cfg.Debrids = []config.Debrid{debrid}

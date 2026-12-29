@@ -94,7 +94,12 @@ func TestOpenFileFollowsTheReadAheadInItsContext(t *testing.T) {
 	}
 }
 
-func newReadAheadUsenet(t *testing.T, srv *nntpd.Server, file storage.NZBFile) *Usenet {
+func newReadAheadUsenet(
+	t *testing.T,
+	srv *nntpd.Server,
+	file storage.NZBFile,
+	opts ...nntp.ClientOption,
+) *Usenet {
 	t.Helper()
 	g := task.NewRoot(t.Context(), "test", zerolog.Nop())
 	t.Cleanup(func() {
@@ -105,7 +110,7 @@ func newReadAheadUsenet(t *testing.T, srv *nntpd.Server, file storage.NZBFile) *
 	host, port := srv.Addr()
 	client, err := nntp.NewClient(g.Child("nntp"), &config.Config{Usenet: config.Usenet{
 		Providers: []config.UsenetProvider{{Host: host, Port: port, MaxConnections: 4}},
-	}}, zerolog.Nop())
+	}}, zerolog.Nop(), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

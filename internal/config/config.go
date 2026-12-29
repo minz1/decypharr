@@ -615,7 +615,7 @@ func parseDownloadSpeed(value string) (int64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("invalid max download speed %q: %w", value, err)
 	}
-	if speed < 0 {
+	if speed < 0 || strings.HasPrefix(strings.TrimSpace(value), "-") {
 		return 0, fmt.Errorf("invalid max download speed %q: it is negative or too large", value)
 	}
 	return speed, nil

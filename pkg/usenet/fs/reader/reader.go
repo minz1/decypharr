@@ -82,6 +82,9 @@ type ReadCursor interface {
 type Cursor struct {
 	sr *StreamingReader
 
+	queue    *prefetchQueue
+	position atomic.Int64
+
 	// lastEndSeg is the final segment of this cursor's most recent read
 	// (-1 until the first); only a jump relative to this cursor cancels
 	// prefetch.
@@ -205,9 +208,9 @@ func (sr *StreamingReader) OpenCursor() ReadCursor {
 }
 
 func (sr *StreamingReader) newCursor() *Cursor {
-	sr.cache.ActivateDelivery()
 	sr.cursorMu.Lock()
 	defer sr.cursorMu.Unlock()
+	sr.cache.ActivateDelivery()
 	return sr.registerCursorLocked()
 }
 
@@ -225,6 +228,8 @@ func (sr *StreamingReader) getDefaultCursor() *Cursor {
 
 func (sr *StreamingReader) registerCursorLocked() *Cursor {
 	c := &Cursor{sr: sr}
+	c.queue = sr.fetcher.newQueue(c.lead)
+	c.position.Store(-1)
 	c.lastEndSeg.Store(-1)
 	c.consumed.Store(-1)
 	c.queuedThrough.Store(-1)
@@ -238,12 +243,21 @@ func (c *Cursor) ReadAtContext(ctx context.Context, p []byte, off int64) (int, e
 }
 
 func (c *Cursor) Prefetch(ctx context.Context, off, length int64) {
-	c.sr.Prefetch(ctx, off, min(length, c.sr.firstWindow(c, off)))
+	c.position.CompareAndSwap(-1, off)
+	c.sr.prefetch(ctx, c.queue, off, min(length, c.sr.firstWindow(c, off)))
 }
 
-func (c *Cursor) FollowReadAhead(r *ReadAhead) {
-	c.readAhead.Store(r)
-	c.sr.cache.playback.Store(r)
+func (c *Cursor) FollowReadAhead(r *ReadAhead) { c.readAhead.Store(r) }
+
+func (c *Cursor) lead(segIdx int) time.Duration {
+	var pos, rate int64
+	if r := c.readAhead.Load(); r != nil {
+		pos, rate = r.pos.Load(), r.rate.Load()
+	}
+	if pos <= 0 {
+		pos = c.position.Load()
+	}
+	return c.sr.fetcher.lead(segIdx, pos, rate)
 }
 
 func (c *Cursor) readAheadEnd() int64 {
@@ -260,7 +274,9 @@ func (c *Cursor) ReleaseCachedRange(off, length int64) {
 }
 
 // Close unregisters the cursor so its consume mark stops holding the
-// eviction floor back.
+// eviction floor back, and drops its queued read-ahead. The last close also
+// aborts the batches in flight; it holds cursorMu until then, so a cursor
+// opened meanwhile registers after the abort and keeps its own work.
 func (c *Cursor) Close() {
 	if !c.closed.CompareAndSwap(false, true) {
 		return
@@ -268,26 +284,30 @@ func (c *Cursor) Close() {
 	sr := c.sr
 	sr.cursorMu.Lock()
 	delete(sr.cursors, c)
-	remaining := len(sr.cursors)
-	if sr.defaultCursor != nil {
-		remaining--
-	}
-	sr.cursorMu.Unlock()
-	if r := c.readAhead.Load(); r != nil {
-		sr.cache.playback.CompareAndSwap(r, nil)
-	}
-	if remaining <= 0 {
+	sr.fetcher.removeQueue(c.queue)
+	if sr.openCursorsLocked() == 0 {
 		sr.fetcher.StopPrefetch()
-	} else {
-		sr.fetcher.CancelPendingPrefetch()
 	}
-	sr.forgetQueuedHints()
+	sr.forgetQueuedHintsLocked()
+	sr.cursorMu.Unlock()
 	sr.publishConsumedFloor()
 }
 
-func (sr *StreamingReader) forgetQueuedHints() {
-	sr.cursorMu.Lock()
-	defer sr.cursorMu.Unlock()
+func (sr *StreamingReader) openCursorsLocked() int {
+	if sr.defaultCursor != nil {
+		return len(sr.cursors) - 1
+	}
+	return len(sr.cursors)
+}
+
+func (c *Cursor) dropReadAhead() {
+	c.sr.fetcher.scheduler.clearQueue(c.queue)
+	c.sr.cursorMu.Lock()
+	defer c.sr.cursorMu.Unlock()
+	c.sr.forgetQueuedHintsLocked()
+}
+
+func (sr *StreamingReader) forgetQueuedHintsLocked() {
 	for c := range sr.cursors {
 		c.queuedThrough.Store(-1)
 	}
@@ -433,19 +453,24 @@ func (sr *StreamingReader) readAtPlain(ctx context.Context, cur *Cursor, p []byt
 	// for the old position BEFORE queueing the new window — the prefetch
 	// workers would otherwise keep downloading data the consumer jumped away
 	// from while this read waits for connection slots.
+	cur.position.Store(off)
 	prevEnd := cur.lastEndSeg.Swap(int64(endSeg))
 	if prevEnd < 0 || int64(startSeg) > prevEnd+1 || int64(endSeg) < prevEnd {
 		cur.runStart.Store(int64(startSeg))
 	}
 	if seekAbandonedWindow(prevEnd, startSeg, endSeg, sr.config.PrefetchAhead) {
-		sr.fetcher.CancelPendingPrefetch()
-		sr.forgetQueuedHints()
-	}
-	if prevEnd < 0 && startSeg == 0 && endSeg < sr.segCount-1 {
-		sr.fetcher.QueueProbeRange(max(sr.segCount-tailProbeSegments, 0), sr.segCount-1)
+		cur.dropReadAhead()
 	}
 
 	waitRequired := sr.fetcher.PrepareSegments(ctx, startSeg, endSeg)
+	if prevEnd < 0 && startSeg == 0 && endSeg < sr.segCount-1 {
+		sr.fetcher.queueSpeculativeRange(
+			cur.queue,
+			max(sr.segCount-tailProbeSegments, 0),
+			sr.segCount-1,
+			priorityProbe,
+		)
+	}
 
 	// Queue read-ahead hints for the part of the window this cursor hasn't
 	// already hinted (non-blocking).
@@ -453,7 +478,7 @@ func (sr *StreamingReader) readAtPlain(ctx context.Context, cur *Cursor, p []byt
 	if prefetchEnd > endSeg {
 		qStart := max(endSeg+1, int(cur.queuedThrough.Load())+1)
 		if qStart <= prefetchEnd {
-			sr.fetcher.QueuePrefetchRange(qStart, prefetchEnd)
+			sr.fetcher.queueSpeculativeRange(cur.queue, qStart, prefetchEnd, priorityPrefetch)
 			cur.queuedThrough.Store(int64(prefetchEnd))
 		}
 	}
@@ -709,6 +734,10 @@ func (sr *StreamingReader) computeIVForOffset(ctx context.Context, offset int64)
 
 // Prefetch triggers segment downloads for the given byte range without blocking.
 func (sr *StreamingReader) Prefetch(ctx context.Context, off, length int64) {
+	sr.prefetch(ctx, sr.fetcher.queue, off, length)
+}
+
+func (sr *StreamingReader) prefetch(ctx context.Context, q *prefetchQueue, off, length int64) {
 	if sr.closed.Load() {
 		return
 	}
@@ -725,17 +754,26 @@ func (sr *StreamingReader) Prefetch(ctx context.Context, off, length int64) {
 	}
 
 	startSeg, endSeg := sr.cache.SegmentsForRange(off, length)
-	sr.fetcher.QueuePrefetchRange(startSeg, endSeg)
+	sr.fetcher.queueSpeculativeRange(q, startSeg, endSeg, priorityPrefetch)
 }
 
 // ReleaseIdleDelivery sheds duplicate downstream extents while retaining the
-// reader metadata and shared NNTP connection pool for a fast reopen.
+// reader metadata and shared NNTP connection pool for a fast reopen. It does
+// nothing while a cursor is open.
 func (sr *StreamingReader) ReleaseIdleDelivery() {
-	if sr.closed.Load() {
+	sr.cursorMu.Lock()
+	defer sr.cursorMu.Unlock()
+	if sr.closed.Load() || sr.openCursorsLocked() > 0 {
 		return
 	}
 	sr.cache.ReleaseIdleDelivery()
 	sr.fetcher.CancelPendingPrefetch()
+}
+
+func (sr *StreamingReader) ForgetFailedSegments() {
+	for segIdx := range sr.segCount {
+		sr.cache.ResetFailed(segIdx)
+	}
 }
 
 // Read implements [io.Reader] using ReadAt with tracked position.

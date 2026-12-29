@@ -17,6 +17,7 @@ type fetchPriority uint8
 const (
 	priorityPrefetch fetchPriority = iota
 	priorityProbe
+	priorityBulk
 	priorityDemand
 )
 
@@ -39,6 +40,7 @@ var errFetchClosurePanicked = errors.New("scheduled fetch closure panicked")
 
 type prefetchQueue struct {
 	tasks      []scheduledFetch
+	probes     []scheduledFetch
 	lead       func(seg int) time.Duration
 	lastServed uint64
 	removed    bool
@@ -52,6 +54,7 @@ type FetchScheduler struct {
 	demandWake sync.Cond
 	anyWake    sync.Cond
 	demand     []scheduledFetch
+	bulk       []scheduledFetch
 	queues     []*prefetchQueue
 	served     uint64
 	closed     bool
@@ -85,11 +88,10 @@ func (s *FetchScheduler) closeWhenStopped(ctx context.Context) error {
 	<-ctx.Done()
 	s.mu.Lock()
 	s.closed = true
-	pending := s.demand
-	s.demand = nil
+	pending := slices.Concat(s.demand, s.bulk)
+	s.demand, s.bulk = nil, nil
 	for _, q := range s.queues {
-		pending = append(pending, q.tasks...)
-		q.tasks = nil
+		pending = append(pending, q.takeAll()...)
 	}
 	s.demandWake.Broadcast()
 	s.anyWake.Broadcast()
@@ -119,6 +121,12 @@ func (s *FetchScheduler) next(allowPrefetch bool) (scheduledFetch, bool) {
 			s.demandWake.Wait()
 			continue
 		}
+		if len(s.bulk) > 0 {
+			return popFront(&s.bulk), true
+		}
+		if q := s.probingLocked(); q != nil {
+			return popFront(&q.probes), true
+		}
 		if q := s.mostUrgentLocked(); q != nil {
 			s.served++
 			q.lastServed = s.served
@@ -129,11 +137,26 @@ func (s *FetchScheduler) next(allowPrefetch bool) (scheduledFetch, bool) {
 	return scheduledFetch{}, false
 }
 
+func (q *prefetchQueue) takeAll() []scheduledFetch {
+	pending := slices.Concat(q.probes, q.tasks)
+	q.probes, q.tasks = nil, nil
+	return pending
+}
+
 func popFront(tasks *[]scheduledFetch) scheduledFetch {
 	f := (*tasks)[0]
 	(*tasks)[0] = scheduledFetch{}
 	*tasks = (*tasks)[1:]
 	return f
+}
+
+func (s *FetchScheduler) probingLocked() *prefetchQueue {
+	for _, q := range s.queues {
+		if len(q.probes) > 0 {
+			return q
+		}
+	}
+	return nil
 }
 
 func (s *FetchScheduler) mostUrgentLocked() *prefetchQueue {
@@ -189,25 +212,23 @@ func settleAll(tasks []scheduledFetch) {
 	}
 }
 
-func (s *FetchScheduler) submitDemand(f scheduledFetch) bool {
+func (s *FetchScheduler) submit(q *prefetchQueue, priority fetchPriority, f scheduledFetch) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	if s.closed || (q != nil && q.removed) {
 		return false
 	}
-	s.demand = append(s.demand, f)
-	s.demandWake.Signal()
-	s.anyWake.Signal()
-	return true
-}
-
-func (s *FetchScheduler) submitPrefetch(q *prefetchQueue, f scheduledFetch) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || q.removed {
-		return false
+	switch priority {
+	case priorityDemand:
+		s.demand = append(s.demand, f)
+		s.demandWake.Signal()
+	case priorityBulk:
+		s.bulk = append(s.bulk, f)
+	case priorityProbe:
+		q.probes = append(q.probes, f)
+	case priorityPrefetch:
+		q.tasks = append(q.tasks, f)
 	}
-	q.tasks = append(q.tasks, f)
 	s.anyWake.Signal()
 	return true
 }
@@ -222,8 +243,7 @@ func (s *FetchScheduler) newQueue(lead func(seg int) time.Duration) *prefetchQue
 
 func (s *FetchScheduler) clearQueue(q *prefetchQueue) {
 	s.mu.Lock()
-	pending := q.tasks
-	q.tasks = nil
+	pending := q.takeAll()
 	s.mu.Unlock()
 	settleAll(pending)
 }

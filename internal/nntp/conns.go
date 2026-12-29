@@ -92,7 +92,7 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 }
 
 func (c *Connection) payBandwidth(n int) {
-	if c.paceCtx == nil || c.bandwidth.Limit() == 0 {
+	if c.paceCtx == nil || c.paceCtx.Err() != nil || c.bandwidth.Limit() == 0 {
 		c.bandwidth.Take(n)
 		return
 	}

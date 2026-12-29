@@ -21,6 +21,8 @@ func TestMaxDownloadSpeed(t *testing.T) {
 		{name: "fraction", value: "1.5M", want: 3 << 19},
 		{name: "text", value: "fast", fails: true},
 		{name: "negative", value: "-1MB", fails: true},
+		{name: "negative half a byte", value: "-0.5", fails: true},
+		{name: "negative tenth of a byte", value: " -0.1", fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -10,6 +10,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 	"github.com/sirrobot01/decypharr/pkg/usenet/internal/gate"
 	"github.com/sirrobot01/decypharr/pkg/usenet/parser"
 )
@@ -108,7 +109,7 @@ func (u *Usenet) verifyFileHead(ctx context.Context, file *storage.NZBFile) gate
 	defer cursor.Close()
 
 	head := make([]byte, verifyHeadBytes)
-	n, err := cursor.ReadAtContext(ctx, head, 0)
+	n, err := cursor.ReadAtContext(reader.WithPriority(ctx, reader.NewDownloadPriority()), head, 0)
 	if err != nil && n < minHeadSignatureBytes {
 		return classifyHeadReadError(file.Name, err)
 	}

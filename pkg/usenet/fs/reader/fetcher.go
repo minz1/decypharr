@@ -1,10 +1,11 @@
 package reader
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"math/bits"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,16 +25,19 @@ type SegmentFetcher struct {
 	logger zerolog.Logger
 	stats  *Stats
 
-	// Request deduplication
+	// Request deduplication: inFlight holds the segments a prefetch batch has
+	// claimed, demand the ones a waiting read asked for.
 	inFlight   map[int]*fetchPromise
+	demand     map[int]*demandFetch
 	inFlightMu sync.Mutex
 
 	// Background prefetch
 	scheduler      *FetchScheduler
 	queue          *prefetchQueue
 	prefetchQueued []atomic.Uint64 // one deduplication bit per segment
-	prefetchGen    atomic.Uint64
 	prefetchMu     sync.Mutex
+	queues         []*prefetchQueue
+	queuesClosed   bool
 	prefetchCtx    context.Context
 	prefetchCancel context.CancelFunc
 
@@ -47,20 +51,10 @@ type SegmentFetcher struct {
 	afterMarkFetchingHook func()
 }
 
-// fetchPromise allows multiple goroutines to wait for the same segment download.
-type fetchPromise struct {
-	done chan struct{}
-	err  error
-}
-
 type prefetchClaim struct {
 	segIdx  int
 	promise *fetchPromise
 }
-
-// errFetchAborted is what waiters on a fetch see when it ended without a
-// result (a panic unwound it).
-var errFetchAborted = errors.New("segment fetch aborted")
 
 // NewSegmentFetcher creates a segment fetcher whose work is owned by g. The
 // fetcher's context is g's; stopping g cancels it and waits for the closures
@@ -83,6 +77,7 @@ func NewSegmentFetcher(
 		logger:   logger.With().Str("component", "fetcher").Logger(),
 		stats:    stats,
 		inFlight: make(map[int]*fetchPromise),
+		demand:   make(map[int]*demandFetch),
 		// A packed bitmap avoids per-segment goroutines and large bool arrays.
 		prefetchQueued: make([]atomic.Uint64, (cache.SegmentCount()+bitsPerWord-1)/bitsPerWord),
 		scheduler:      config.Scheduler,
@@ -91,26 +86,54 @@ func NewSegmentFetcher(
 		prefetchCtx:    prefetchCtx,
 		prefetchCancel: prefetchCancel,
 	}
-	sf.queue = sf.scheduler.newQueue(sf.lead)
-	if err := g.Go("prefetch-queue", sf.removeQueueWhenStopped); err != nil {
-		sf.scheduler.removeQueue(sf.queue)
+	sf.queue = sf.newQueue(func(segIdx int) time.Duration { return sf.lead(segIdx, 0, 0) })
+	if err := g.Go("prefetch-queues", sf.closeQueuesWhenStopped); err != nil {
+		sf.closeQueues()
 	}
 	return sf
 }
 
-func (sf *SegmentFetcher) removeQueueWhenStopped(ctx context.Context) error {
+func (sf *SegmentFetcher) closeQueuesWhenStopped(ctx context.Context) error {
 	<-ctx.Done()
-	sf.scheduler.removeQueue(sf.queue)
+	sf.closeQueues()
 	return nil
+}
+
+func (sf *SegmentFetcher) closeQueues() {
+	sf.prefetchMu.Lock()
+	queues := sf.queues
+	sf.queues = nil
+	sf.queuesClosed = true
+	sf.prefetchMu.Unlock()
+	for _, q := range queues {
+		sf.scheduler.removeQueue(q)
+	}
+}
+
+func (sf *SegmentFetcher) newQueue(lead func(segIdx int) time.Duration) *prefetchQueue {
+	q := sf.scheduler.newQueue(lead)
+	sf.prefetchMu.Lock()
+	closed := sf.queuesClosed
+	if !closed {
+		sf.queues = append(sf.queues, q)
+	}
+	sf.prefetchMu.Unlock()
+	if closed {
+		sf.scheduler.removeQueue(q)
+	}
+	return q
+}
+
+func (sf *SegmentFetcher) removeQueue(q *prefetchQueue) {
+	sf.prefetchMu.Lock()
+	sf.queues = slices.DeleteFunc(sf.queues, func(open *prefetchQueue) bool { return open == q })
+	sf.prefetchMu.Unlock()
+	sf.scheduler.removeQueue(q)
 }
 
 const defaultConsumeRate = 2 << 20
 
-func (sf *SegmentFetcher) lead(segIdx int) time.Duration {
-	var pos, rate int64
-	if playback := sf.cache.playback.Load(); playback != nil {
-		pos, rate = playback.pos.Load(), playback.rate.Load()
-	}
+func (sf *SegmentFetcher) lead(segIdx int, pos, rate int64) time.Duration {
 	if pos <= 0 {
 		pos = sf.cache.consumedFloor.Load()
 	}
@@ -124,61 +147,21 @@ func (sf *SegmentFetcher) lead(segIdx int) time.Duration {
 	return time.Duration(float64(ahead) / float64(rate) * float64(time.Second))
 }
 
-// Fetch schedules a foreground download and waits for it. Provider concurrency
-// is shared across readers, so opening more files cannot multiply workers.
+// Fetch downloads one segment for a waiting read and waits for it. Provider
+// concurrency is shared across readers, so opening more files cannot multiply
+// workers.
 func (sf *SegmentFetcher) Fetch(ctx context.Context, segIdx int) error {
-	return sf.scheduleAndWait(ctx, priorityDemand, func() error {
-		return sf.fetchWithRetryDirect(sf.ctx, segIdx, nntp.WorkloadStreamDemand)
-	})
+	return sf.require(ctx, segIdx, segIdx).wait(ctx)
 }
 
-func (sf *SegmentFetcher) scheduleAndWait(ctx context.Context, priority fetchPriority, run func() error) error {
-	return sf.waitScheduled(ctx, sf.schedule(ctx, priority, run))
+func (sf *SegmentFetcher) submit(q *prefetchQueue, priority fetchPriority, seg int, run, drop func()) bool {
+	return sf.scheduler.submit(q, priority, scheduledFetch{owner: sf.g, run: run, drop: drop, seg: seg})
 }
 
-func (sf *SegmentFetcher) schedule(ctx context.Context, priority fetchPriority, run func() error) <-chan error {
-	done := make(chan error, 1)
-	drop := func() {
-		select {
-		case done <- ErrCacheClosed:
-		default:
-		}
-	}
-	if !sf.submit(priority, 0, func() { done <- run() }, drop) {
-		if err := ctx.Err(); err != nil {
-			done <- err
-		} else if ctxErr := sf.ctx.Err(); ctxErr != nil {
-			done <- ctxErr
-		} else {
-			done <- ErrCacheClosed
-		}
-	}
-	return done
-}
-
-func (sf *SegmentFetcher) waitScheduled(ctx context.Context, done <-chan error) error {
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-sf.ctx.Done():
-		return sf.ctx.Err()
-	}
-}
-
-func (sf *SegmentFetcher) submit(priority fetchPriority, seg int, run, drop func()) bool {
-	f := scheduledFetch{owner: sf.g, run: run, drop: drop, seg: seg}
-	if priority == priorityPrefetch {
-		return sf.scheduler.submitPrefetch(sf.queue, f)
-	}
-	return sf.scheduler.submitDemand(f)
-}
-
-// fetchDirect performs one deduplicated fetch inside a scheduler worker.
+// fetchDirect performs one fetch inside a scheduler worker.
 func (sf *SegmentFetcher) fetchDirect(ctx context.Context, segIdx int, workload nntp.Workload) error {
 	// Fast path: already cached, or wait until an extent eviction completes.
-	for ready := false; !ready; {
+	for {
 		switch sf.cache.GetState(segIdx) {
 		case StateEvicting:
 			if err := sf.cache.WaitForEvictionRelease(ctx, segIdx); err != nil {
@@ -190,58 +173,19 @@ func (sf *SegmentFetcher) fetchDirect(ctx context.Context, segIdx int, workload 
 		case StateFailed:
 			return sf.cache.GetError(segIdx)
 		case StateEmpty, StateFetching:
-			ready = true
+			return sf.doFetchAttempt(ctx, segIdx, workload, 0)
 		}
 	}
-
-	// Check if someone else is already fetching
-	sf.inFlightMu.Lock()
-	if promise, ok := sf.inFlight[segIdx]; ok {
-		sf.inFlightMu.Unlock()
-		// Wait for existing fetch
-		select {
-		case <-promise.done:
-			return promise.err
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-sf.ctx.Done():
-			return sf.ctx.Err()
-		}
-	}
-
-	// We're the first - create promise
-	promise := &fetchPromise{done: make(chan struct{})}
-	sf.inFlight[segIdx] = promise
-	sf.inFlightMu.Unlock()
-
-	// Settle the promise and free the slot on every exit, a panic included.
-	err := errFetchAborted
-	defer func() {
-		promise.err = err
-		close(promise.done)
-		sf.inFlightMu.Lock()
-		delete(sf.inFlight, segIdx)
-		sf.inFlightMu.Unlock()
-	}()
-
-	err = sf.doFetch(ctx, segIdx, workload)
-	return err
 }
 
-// doFetch performs the actual NNTP download.
-func (sf *SegmentFetcher) doFetch(ctx context.Context, segIdx int, workload nntp.Workload) error {
-	return sf.doFetchAttempt(ctx, segIdx, workload, 0)
-}
-
-// doFetchRestarts bounds how many times a single doFetch may restart because
+// doFetchRestarts bounds how many times a single fetch may restart because
 // another party held the slot and then lost it (a cancelled fetch, or an
 // eviction landing between the state check and the claim). Each restart does
 // real work, so this only stops a pathological loop.
 const doFetchRestarts = 4
 
 func (sf *SegmentFetcher) doFetchAttempt(ctx context.Context, segIdx int, workload nntp.Workload, restarts int) error {
-	seg := sf.cache.GetSegment(segIdx)
-	if seg == nil {
+	if sf.cache.GetSegment(segIdx) == nil {
 		return ErrSegmentNotFound
 	}
 	if restarts > doFetchRestarts {
@@ -264,26 +208,40 @@ func (sf *SegmentFetcher) doFetchAttempt(ctx context.Context, segIdx int, worklo
 		sf.afterMarkFetchingHook()
 	}
 
-	// ExecuteWithFailover already retries across configured providers.
-	err := sf.client.ExecuteWithFailover(ctx, workload, func(conn *nntp.Connection) error {
-		return sf.downloadSegment(ctx, conn, segIdx, seg.MessageID)
-	})
+	answer, err := sf.fetchArticle(ctx, segIdx, workload)
 	claimed = false
-	if err != nil {
-		sf.stats.DownloadErrors.Add(1)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			sf.cache.ReleaseFetching(segIdx)
-			return err
-		}
-		if sf.fillHole(segIdx, err) {
-			return nil
-		}
-		sf.cache.MarkFailed(segIdx, err)
-		return err
-	}
+	return sf.finishClaim(segIdx, answer, err)
+}
 
-	sf.stats.Downloads.Add(1)
-	return nil
+func (sf *SegmentFetcher) fetchArticle(
+	ctx context.Context,
+	segIdx int,
+	workload nntp.Workload,
+) (nntp.Answer, error) {
+	messageID := sf.cache.GetSegment(segIdx).MessageID
+	return sf.client.ExecuteArticle(ctx, workload, func(conn *nntp.Connection) error {
+		return sf.downloadSegment(ctx, conn, segIdx, messageID)
+	})
+}
+
+func (sf *SegmentFetcher) finishClaim(segIdx int, answer nntp.Answer, err error) error {
+	if err == nil {
+		sf.stats.Downloads.Add(1)
+		return nil
+	}
+	sf.stats.DownloadErrors.Add(1)
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		sf.cache.ReleaseFetching(segIdx)
+		return err
+	case sf.fillHole(segIdx, answer, err):
+		return nil
+	case nntp.IsArticleNotFoundError(err):
+		off := sf.cache.SegmentOffset(segIdx)
+		err = &MissingSegmentError{Offset: off, Length: sf.cache.SegmentOffset(segIdx+1) - off, Err: err}
+	}
+	sf.cache.MarkFailed(segIdx, err)
+	return err
 }
 
 // awaitOtherFetch handles a lost Empty->Fetching claim: the segment is
@@ -352,8 +310,8 @@ func (sf *SegmentFetcher) downloadSegment(
 		writer.Discard()
 		return err
 	}
-	// Treat zero-byte articles as missing — the article exists on the
-	// server but its body is empty/corrupted after yEnc decoding.
+	// Report a zero-byte article as not found, so another provider is asked.
+	// It never proves the article missing: the server does have it.
 	if n == 0 {
 		writer.Discard()
 		return errNoDecodedData()
@@ -392,43 +350,34 @@ func (sf *SegmentFetcher) clearPrefetchQueued(segIdx int) {
 
 // QueuePrefetch submits speculative work without creating a per-file worker.
 func (sf *SegmentFetcher) QueuePrefetch(segIdx int) {
-	sf.queueSpeculativeBatch(segIdx, segIdx, priorityPrefetch)
+	sf.QueuePrefetchRange(segIdx, segIdx)
 }
 
-func (sf *SegmentFetcher) QueueProbe(segIdx int) {
-	if sf.scheduler.workers > 1 {
-		sf.queueSpeculativeBatch(segIdx, segIdx, priorityProbe)
-	}
+// QueuePrefetchRange queues multiple segments for prefetch.
+func (sf *SegmentFetcher) QueuePrefetchRange(startSeg, endSeg int) {
+	sf.queueSpeculativeRange(sf.queue, startSeg, endSeg, priorityPrefetch)
 }
 
-func (sf *SegmentFetcher) QueueProbeRange(startSeg, endSeg int) {
-	if sf.scheduler.workers <= 1 {
+func (sf *SegmentFetcher) queueSpeculativeRange(q *prefetchQueue, startSeg, endSeg int, priority fetchPriority) {
+	if priority == priorityProbe && sf.scheduler.workers <= 1 {
 		return
 	}
-	sf.queueSpeculativeRange(startSeg, endSeg, priorityProbe)
-}
-
-func (sf *SegmentFetcher) queueSpeculativeRange(startSeg, endSeg int, priority fetchPriority) {
-	segmentCount := endSeg - startSeg + 1
-	singleCount := sf.streamBodyPipelineSingleCount(segmentCount, priority)
+	singleCount := sf.streamBodyPipelineSingleCount(endSeg - startSeg + 1)
 	for segIdx := startSeg; segIdx < startSeg+singleCount; segIdx++ {
-		sf.queueSpeculativeBatch(segIdx, segIdx, priority)
+		sf.queueSpeculativeBatch(q, segIdx, segIdx, priority)
 	}
 	depth := sf.config.BodyPipelineDepth
 	for start := startSeg + singleCount; start <= endSeg; start += depth {
-		sf.queueSpeculativeBatch(start, min(start+depth-1, endSeg), priority)
+		sf.queueSpeculativeBatch(q, start, min(start+depth-1, endSeg), priority)
 	}
 }
 
-func (sf *SegmentFetcher) streamBodyPipelineSingleCount(segmentCount int, priority fetchPriority) int {
+func (sf *SegmentFetcher) streamBodyPipelineSingleCount(segmentCount int) int {
 	depth := sf.config.BodyPipelineDepth
 	if segmentCount <= 1 || sf.scheduler.workers <= 1 || depth <= 1 {
 		return max(segmentCount, 0)
 	}
-	availableWorkers := sf.scheduler.workers
-	if priority == priorityPrefetch {
-		availableWorkers-- // one scheduler worker is reserved for demand
-	}
+	availableWorkers := sf.scheduler.workers - 1 // one scheduler worker is reserved for demand
 	if segmentCount >= availableWorkers*depth {
 		return 0 // every worker can start with a pipeline
 	}
@@ -440,28 +389,22 @@ func (sf *SegmentFetcher) streamBodyPipelineSingleCount(segmentCount int, priori
 	return segmentCount
 }
 
-// submitSpeculative queues run for segments whose dedup bits are claimed. A
-// task still queued when CancelPendingPrefetch bumps the generation becomes a
-// no-op; the cancel already cleared its bits.
-func (sf *SegmentFetcher) submitSpeculative(priority fetchPriority, segs []int) {
-	gen := sf.prefetchGen.Load()
+// submitSpeculative queues a batch for segments whose dedup bits are claimed.
+// The task owns those bits until it has run or been dropped.
+func (sf *SegmentFetcher) submitSpeculative(q *prefetchQueue, priority fetchPriority, segs []int) {
 	sf.prefetchMu.Lock()
 	ctx := sf.prefetchCtx
 	sf.prefetchMu.Unlock()
-	release := func() {
-		if gen == sf.prefetchGen.Load() {
-			sf.clearPrefetchQueuedAll(segs)
-		}
-	}
-	accepted := sf.submit(priority, segs[0], func() {
-		if gen != sf.prefetchGen.Load() {
-			return
-		}
+	release := sync.OnceFunc(func() { sf.clearPrefetchQueuedAll(segs) })
+	accepted := sf.submit(q, priority, segs[0], func() {
 		defer release()
 		sf.prefetchBatch(ctx, segs)
-	}, release)
+	}, func() {
+		release()
+		sf.stats.PrefetchCancelled.Add(int64(len(segs)))
+	})
 	if !accepted {
-		sf.clearPrefetchQueuedAll(segs)
+		release()
 		sf.stats.PrefetchMisses.Add(int64(len(segs)))
 	}
 }
@@ -472,7 +415,7 @@ func (sf *SegmentFetcher) clearPrefetchQueuedAll(segs []int) {
 	}
 }
 
-func (sf *SegmentFetcher) queueSpeculativeBatch(startSeg, endSeg int, priority fetchPriority) {
+func (sf *SegmentFetcher) queueSpeculativeBatch(q *prefetchQueue, startSeg, endSeg int, priority fetchPriority) {
 	batch := make([]int, 0, appconfig.MaxBodyPipelineDepth)
 	for segIdx := startSeg; segIdx <= endSeg; segIdx++ {
 		state := sf.cache.GetState(segIdx)
@@ -481,19 +424,14 @@ func (sf *SegmentFetcher) queueSpeculativeBatch(startSeg, endSeg int, priority f
 		}
 	}
 	if len(batch) > 0 {
-		sf.submitSpeculative(priority, batch)
+		sf.submitSpeculative(q, priority, batch)
 	}
 }
 
-// QueuePrefetchRange queues multiple segments for prefetch.
-func (sf *SegmentFetcher) QueuePrefetchRange(startSeg, endSeg int) {
-	sf.queueSpeculativeRange(startSeg, endSeg, priorityPrefetch)
-}
-
-func (sf *SegmentFetcher) claimPrefetch(segIdx int) (prefetchClaim, bool) {
+func (sf *SegmentFetcher) claimPrefetch(segIdx int, lease *fetchLease) (prefetchClaim, bool) {
 	sf.inFlightMu.Lock()
 	defer sf.inFlightMu.Unlock()
-	if _, exists := sf.inFlight[segIdx]; exists {
+	if sf.inFlight[segIdx] != nil || sf.demand[segIdx] != nil {
 		return prefetchClaim{}, false
 	}
 	if sf.cache.GetState(segIdx) == StateFailed {
@@ -502,49 +440,47 @@ func (sf *SegmentFetcher) claimPrefetch(segIdx int) (prefetchClaim, bool) {
 	if !sf.cache.MarkFetching(segIdx) {
 		return prefetchClaim{}, false
 	}
-	promise := &fetchPromise{done: make(chan struct{})}
+	promise := newFetchPromise(lease)
 	sf.inFlight[segIdx] = promise
 	return prefetchClaim{segIdx: segIdx, promise: promise}, true
 }
 
-func (sf *SegmentFetcher) finishPrefetchClaim(claim prefetchClaim, err error) {
-	if err != nil && sf.fillHole(claim.segIdx, err) {
-		err = nil
-	}
-	if err == nil {
-		sf.stats.Downloads.Add(1)
-	} else {
-		sf.stats.DownloadErrors.Add(1)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			sf.cache.ReleaseFetching(claim.segIdx)
-		} else {
-			sf.cache.MarkFailed(claim.segIdx, err)
-		}
-	}
-	claim.promise.err = err
-	close(claim.promise.done)
+func (sf *SegmentFetcher) finishPrefetchClaim(claim prefetchClaim, answer nntp.Answer, err error) error {
+	claim.promise.err = sf.finishClaim(claim.segIdx, answer, err)
 	sf.inFlightMu.Lock()
 	if sf.inFlight[claim.segIdx] == claim.promise {
 		delete(sf.inFlight, claim.segIdx)
 	}
 	sf.inFlightMu.Unlock()
+	close(claim.promise.done)
+	return claim.promise.err
 }
 
 func (sf *SegmentFetcher) fetchPrefetchBatch(ctx context.Context, segIndices []int) error {
-	pipeline := &prefetchPipeline{sf: sf}
-	err := sf.client.ExecuteWithFailover(ctx, nntp.WorkloadStreamPrefetch, func(conn *nntp.Connection) error {
-		if !pipeline.initialized {
-			pipeline.initialized = true
-			if claimErr := pipeline.claim(segIndices); claimErr != nil {
-				return claimErr
+	lease := newFetchLease(ctx)
+	defer func() {
+		sf.inFlightMu.Lock()
+		defer sf.inFlightMu.Unlock()
+		lease.endLocked()
+	}()
+	pipeline := &prefetchPipeline{sf: sf, lease: lease}
+	answer, err := sf.client.ExecuteArticle(
+		lease.ctx,
+		nntp.WorkloadStreamPrefetch,
+		func(conn *nntp.Connection) error {
+			if !pipeline.initialized {
+				pipeline.initialized = true
+				if claimErr := pipeline.claim(segIndices); claimErr != nil {
+					return claimErr
+				}
 			}
-		}
-		if len(pipeline.claims) == 0 {
-			return nil
-		}
-		return pipeline.attempt(ctx, conn)
-	})
-	return pipeline.finish(ctx, err)
+			if len(pipeline.claims) == 0 {
+				return nil
+			}
+			return pipeline.attempt(lease.ctx, conn)
+		},
+	)
+	return pipeline.finish(lease.ctx, answer, err)
 }
 
 // prefetchPipeline is one pipelined BODY batch across provider failover.
@@ -553,6 +489,7 @@ func (sf *SegmentFetcher) fetchPrefetchBatch(ctx context.Context, segIndices []i
 // one, so failover never overwrites accepted storage.
 type prefetchPipeline struct {
 	sf           *SegmentFetcher
+	lease        *fetchLease
 	claims       []prefetchClaim
 	writers      []SegmentWriter
 	messageIDs   []string
@@ -567,7 +504,7 @@ type prefetchPipeline struct {
 func (pp *prefetchPipeline) claim(segIndices []int) error {
 	sf := pp.sf
 	for _, segIdx := range segIndices {
-		claim, ok := sf.claimPrefetch(segIdx)
+		claim, ok := sf.claimPrefetch(segIdx, pp.lease)
 		if !ok {
 			if sf.cache.GetState(segIdx) == StateOnDisk {
 				sf.stats.PrefetchHits.Add(1)
@@ -639,18 +576,34 @@ func (pp *prefetchPipeline) record(i int, result nntp.DecodedBodyResult) {
 }
 
 // finish commits or discards every claimed segment and returns the first
-// failure.
-func (pp *prefetchPipeline) finish(ctx context.Context, err error) error {
-	firstErr := err
+// failure. A pipelined answer cannot prove an article missing, so each article
+// it reports as not found is asked for again on its own before its claim ends.
+func (pp *prefetchPipeline) finish(ctx context.Context, answer nntp.Answer, err error) error {
+	if len(pp.claims) == 0 {
+		return err
+	}
+	var firstErr error
+	settle := func(claim prefetchClaim, answer nntp.Answer, claimErr, cause error) {
+		if claimErr != nil && ctx.Err() != nil {
+			claimErr = endedErr(ctx)
+			cause = claimErr
+		}
+		if pp.sf.finishPrefetchClaim(claim, answer, claimErr) != nil && firstErr == nil {
+			firstErr = cause
+		}
+	}
+	var unproven []prefetchClaim
 	for i, claim := range pp.claims {
 		claimErr := pp.settle(i, err)
-		if claimErr != nil && ctx.Err() != nil {
-			claimErr = ctx.Err()
+		if len(pp.claims) > 1 && ctx.Err() == nil && nntp.IsArticleNotFoundError(claimErr) {
+			unproven = append(unproven, claim)
+			continue
 		}
-		if firstErr == nil {
-			firstErr = claimErr
-		}
-		pp.sf.finishPrefetchClaim(claim, claimErr)
+		settle(claim, answer, claimErr, cmp.Or(err, claimErr))
+	}
+	for _, claim := range unproven {
+		single, claimErr := pp.sf.fetchArticle(ctx, claim.segIdx, nntp.WorkloadStreamPrefetch)
+		settle(claim, single, claimErr, claimErr)
 	}
 	return firstErr
 }
@@ -684,6 +637,8 @@ func (pp *prefetchPipeline) accepted(i int, err error) (int64, error) {
 		return pp.written[i], nil
 	case i < len(pp.decoded) && len(pp.decoded[i]) > 0:
 		return pp.writers[i].Adopt(pp.decoded[i])
+	case len(pp.claims) == 1 && err != nil:
+		return 0, err
 	case i < len(pp.bodyErrors) && pp.bodyErrors[i] != nil:
 		return 0, pp.bodyErrors[i]
 	case err != nil:
@@ -741,7 +696,10 @@ func (sf *SegmentFetcher) backoff(ctx context.Context, attempt int) error {
 // retried per provider — at most one outer pass after all providers failed.
 func retryable(err error, attempt int) bool {
 	switch {
-	case err == nil, nntp.IsArticleNotFoundError(err), nntp.IsYencDecodeError(err):
+	case err == nil,
+		nntp.IsArticleNotFoundError(err),
+		nntp.IsYencDecodeError(err),
+		errors.Is(err, errDemandTimeout):
 		return false
 	case nntp.IsAllProvidersFailed(err):
 		return attempt < 1
@@ -754,33 +712,12 @@ func (sf *SegmentFetcher) EnsureSegments(ctx context.Context, startSeg, endSeg i
 	return sf.PrepareSegments(ctx, startSeg, endSeg)()
 }
 
-// PrepareSegments submits all required downloads before returning a waiter.
-// Callers can enqueue speculative work after demand owns its queue position.
+// PrepareSegments submits all required downloads before returning a waiter,
+// which the caller must run. Callers can enqueue speculative work after demand
+// owns its queue position.
 func (sf *SegmentFetcher) PrepareSegments(ctx context.Context, startSeg, endSeg int) func() error {
-	var missing []int
-	for i := startSeg; i <= endSeg; i++ {
-		if state := sf.cache.GetState(i); state != StateOnDisk && state != StateFetching {
-			missing = append(missing, i)
-		}
-	}
-	if len(missing) == 0 {
-		return func() error { return nil }
-	}
-
-	waits := make([]<-chan error, len(missing))
-	for j, segIdx := range missing {
-		waits[j] = sf.schedule(ctx, priorityDemand, func() error {
-			return sf.fetchWithRetryDirect(sf.ctx, segIdx, nntp.WorkloadStreamDemand)
-		})
-	}
-	return func() error {
-		for _, wait := range waits {
-			if err := sf.waitScheduled(ctx, wait); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
+	required := sf.require(ctx, startSeg, endSeg)
+	return func() error { return required.wait(ctx) }
 }
 
 // StopPrefetch drops the queued read-ahead and aborts the batches in flight.
@@ -792,18 +729,15 @@ func (sf *SegmentFetcher) StopPrefetch() {
 	sf.prefetchCtx, sf.prefetchCancel = context.WithCancel(sf.ctx)
 }
 
-// CancelPendingPrefetch drops this reader's queued read-ahead. Tasks already
-// running finish and remain reusable; stale queued tasks become no-ops.
+// CancelPendingPrefetch drops the queued read-ahead of every cursor. Tasks
+// already running finish and remain reusable.
 func (sf *SegmentFetcher) CancelPendingPrefetch() {
-	sf.prefetchGen.Add(1)
-	var cancelled int64
-	for i := range sf.prefetchQueued {
-		cancelled += int64(bits.OnesCount64(sf.prefetchQueued[i].Swap(0)))
+	sf.prefetchMu.Lock()
+	queues := slices.Clone(sf.queues)
+	sf.prefetchMu.Unlock()
+	for _, q := range queues {
+		sf.scheduler.clearQueue(q)
 	}
-	if cancelled > 0 {
-		sf.stats.PrefetchCancelled.Add(cancelled)
-	}
-	sf.scheduler.clearQueue(sf.queue)
 }
 
 func (sf *SegmentFetcher) fetchWithRetryDirect(ctx context.Context, segIdx int, workload nntp.Workload) error {
@@ -838,8 +772,8 @@ func (sf *SegmentFetcher) retryBackoff(attempt int) time.Duration {
 	return d
 }
 
-// errNoDecodedData treats an article whose body decodes to nothing as
-// missing: it exists on the server but is empty or corrupt.
+// errNoDecodedData reports an article whose body decodes to nothing: it
+// exists on the server but is empty or corrupt.
 func errNoDecodedData() error {
 	return &nntp.Error{
 		Type:    nntp.ErrorTypeArticleNotFound,
@@ -858,6 +792,18 @@ var (
 	ErrSegmentNotFound = &segmentError{msg: "segment not found"}
 	ErrCacheClosed     = &segmentError{msg: "cache closed"}
 )
+
+type MissingSegmentError struct {
+	Offset int64
+	Length int64
+	Err    error
+}
+
+func (e *MissingSegmentError) Error() string {
+	return fmt.Sprintf("segment at offset %d: %v", e.Offset, e.Err)
+}
+
+func (e *MissingSegmentError) Unwrap() error { return e.Err }
 
 type segmentError struct {
 	msg string

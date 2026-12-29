@@ -129,20 +129,18 @@ func TestStreamBodyPipelinePlanPreservesParallelism(t *testing.T) {
 		name         string
 		workers      int
 		segmentCount int
-		priority     fetchPriority
 		depth        int
 		wantSingles  int
 	}{
-		{"depth one disables pipelining", 8, 16, priorityPrefetch, 1, 16},
-		{"single worker", 1, 16, priorityPrefetch, 4, 16},
-		{"short range preserves parallelism", 8, 8, priorityPrefetch, 2, 8},
-		{"pipeline tail after filling workers", 8, 10, priorityPrefetch, 2, 7},
-		{"full multi-worker pipeline", 8, 14, priorityPrefetch, 2, 0},
-		{"two workers pipeline", 2, 2, priorityPrefetch, 2, 0},
-		{"four deep tail after filling workers", 8, 10, priorityPrefetch, 4, 7},
-		{"four deep full pipeline", 8, 28, priorityPrefetch, 4, 0},
-		{"probe may use reserved worker", 8, 9, priorityProbe, 2, 9},
-		{"probe pipeline tail", 8, 12, priorityProbe, 2, 8},
+		{"depth one disables pipelining", 8, 16, 1, 16},
+		{"single worker", 1, 16, 4, 16},
+		{"short range preserves parallelism", 8, 8, 2, 8},
+		{"pipeline tail after filling workers", 8, 10, 2, 7},
+		{"full multi-worker pipeline", 8, 14, 2, 0},
+		{"two workers pipeline", 2, 2, 2, 0},
+		{"four deep tail after filling workers", 8, 10, 4, 7},
+		{"four deep full pipeline", 8, 28, 4, 0},
+		{"longer pipeline tail", 8, 12, 2, 7},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -151,7 +149,7 @@ func TestStreamBodyPipelinePlanPreservesParallelism(t *testing.T) {
 				config:    Config{BodyPipelineDepth: tt.depth},
 				scheduler: &FetchScheduler{workers: tt.workers},
 			}
-			if got := sf.streamBodyPipelineSingleCount(tt.segmentCount, tt.priority); got != tt.wantSingles {
+			if got := sf.streamBodyPipelineSingleCount(tt.segmentCount); got != tt.wantSingles {
 				t.Fatalf("single articles = %d, want %d", got, tt.wantSingles)
 			}
 		})
@@ -317,7 +315,7 @@ func TestFetcherStopDoesNotWaitForQueued(t *testing.T) {
 	release := make(chan struct{})
 	releaseOnce := sync.OnceFunc(func() { close(release) })
 	t.Cleanup(releaseOnce)
-	if !scheduler.submitDemand(scheduledFetch{owner: other, run: func() {
+	if !scheduler.submit(nil, priorityDemand, scheduledFetch{owner: other, run: func() {
 		close(busy)
 		<-release
 		close(busyDone)
@@ -329,7 +327,7 @@ func TestFetcherStopDoesNotWaitForQueued(t *testing.T) {
 	sf, fetcherGroup := newTestFetcherOn(t, 4, scheduler)
 	var ran atomic.Bool
 	dropped := make(chan struct{})
-	if !sf.submit(priorityPrefetch, 0, func() { ran.Store(true) }, func() { close(dropped) }) {
+	if !sf.submit(sf.queue, priorityPrefetch, 0, func() { ran.Store(true) }, func() { close(dropped) }) {
 		t.Fatal("queue a prefetch")
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), time.Second)
@@ -380,7 +378,7 @@ func TestWorkerSurvivesPanickingClosure(t *testing.T) {
 		t.Fatalf("panicked segment state = %s, want %s", state, StateEmpty)
 	}
 	ran := make(chan struct{})
-	if !sf.submit(priorityDemand, 0, func() { close(ran) }, nil) {
+	if !sf.submit(nil, priorityDemand, 0, func() { close(ran) }, nil) {
 		t.Fatal("submit the follow-up closure")
 	}
 	<-ran

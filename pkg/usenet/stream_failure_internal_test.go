@@ -9,25 +9,20 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/nntp"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 type failureRig struct {
-	u    *Usenet
-	file *storage.NZBFile
-	key  string
+	u   *Usenet
+	key string
 }
 
 func newFailureRig() failureRig {
-	file := &storage.NZBFile{
-		NzbID:    "download-1",
-		Name:     "movie.mkv",
-		Segments: []storage.NZBSegment{{MessageID: "segment-1"}},
-	}
 	return failureRig{
-		u:    &Usenet{failedFiles: xsync.NewMap[string, failedFile]()},
-		file: file,
-		key:  fsKey(file.NzbID, file.Name),
+		u: &Usenet{
+			failedFiles: xsync.NewMap[string, failedFile](),
+			fs:          xsync.NewMap[string, *fsEntry](),
+		},
+		key: fsKey("download-1", "movie.mkv"),
 	}
 }
 
@@ -38,20 +33,20 @@ func (r failureRig) fail() {
 func (r failureRig) assertRefusedFor(t *testing.T, wait time.Duration) {
 	t.Helper()
 	<-time.After(wait - time.Second)
-	if err := r.u.preStreamChecks(r.file); !customerror.IsArticleNotFoundError(err) {
+	if err := r.u.checkNotFailed(r.key); !customerror.IsArticleNotFoundError(err) {
 		t.Fatalf("error before the %s wait ended = %v, want typed article-not-found", wait, err)
 	}
 	<-time.After(time.Second)
-	if err := r.u.preStreamChecks(r.file); err != nil {
+	if err := r.u.checkNotFailed(r.key); err != nil {
 		t.Fatalf("error after the %s wait = %v, want a new try", wait, err)
 	}
 }
 
-func TestPreStreamChecksPreservesArticleNotFoundClassification(t *testing.T) {
+func TestFailedFilePreservesArticleNotFoundClassification(t *testing.T) {
 	t.Parallel()
 	r := newFailureRig()
 	r.fail()
-	if err := r.u.preStreamChecks(r.file); !customerror.IsArticleNotFoundError(err) {
+	if err := r.u.checkNotFailed(r.key); !customerror.IsArticleNotFoundError(err) {
 		t.Fatalf("error = %v, want typed article-not-found", err)
 	}
 }
@@ -89,7 +84,7 @@ func TestOldFailureIsForgotten(t *testing.T) {
 		r.assertRefusedFor(t, 30*time.Minute)
 		r.fail()
 		time.Sleep(time.Hour + 24*time.Hour)
-		if err := r.u.preStreamChecks(r.file); err != nil {
+		if err := r.u.checkNotFailed(r.key); err != nil {
 			t.Fatalf("error = %v, want a new try", err)
 		}
 		if _, ok := r.u.failedFiles.Load(r.key); ok {

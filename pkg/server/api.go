@@ -464,9 +464,7 @@ func prepareConfigUpdate(current *config.Config, body []byte) (config.Config, er
 // applyLiveConfig pushes a saved config that needs no restart into the
 // running services. Only a virtual-folder failure is reported.
 func (s *Server) applyLiveConfig(before, updated *config.Config) error {
-	if before.MaxDownloadSpeed != updated.MaxDownloadSpeed {
-		s.manager.Bandwidth().SetLimit(updated.GetMaxDownloadSpeed())
-	}
+	s.manager.Bandwidth().SetLimitFrom(func() int64 { return s.config.Get().GetMaxDownloadSpeed() })
 	if before.AppURL != updated.AppURL || !before.Strm.Equal(updated.Strm) {
 		s.manager.Strm().SweepAsync("config_change")
 	}

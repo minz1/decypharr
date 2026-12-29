@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1341,6 +1342,10 @@ func (item *CacheItem) ReadAt(p []byte, off int64) (int, error) {
 // Respects ctx cancellation so callers (e.g. FUSE handles with a read timeout)
 // are not left blocked indefinitely when the client disconnects.
 func (item *CacheItem) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	return item.readAt(ctx, nil, p, off)
+}
+
+func (item *CacheItem) readAt(ctx context.Context, run *readRun, p []byte, off int64) (int, error) {
 	if off < 0 {
 		return 0, fs.ErrInvalid
 	}
@@ -1359,6 +1364,7 @@ func (item *CacheItem) ReadAtContext(ctx context.Context, p []byte, off int64) (
 	if dls == nil {
 		return 0, errors.New("downloaders closed")
 	}
+	run = cmp.Or(run, dls.run)
 
 	// Publish before reading so a seek-back protects its new working set from
 	// the pool's disk backstop.
@@ -1368,15 +1374,16 @@ func (item *CacheItem) ReadAtContext(ctx context.Context, p []byte, off int64) (
 		// Warm: serve from the buffer without touching the coordinator lock,
 		// and extend the download frontier only every readAheadPokeInterval.
 		item.cache.RecordCacheHit()
-		dls.keepAhead(off, readSize)
+		dls.keepAhead(run, off, readSize)
 	} else {
 		item.cache.RecordCacheMiss()
-		dls.lastPoke.Store(-1)
+		run.lastPoke.Store(-1)
 		// Prioritize media-probe-style near-EOF reads so they don't queue behind
 		// bulk prefetch, and retry transient failures a few times before surfacing
 		// EIO — ffprobe treats a single read error as fatal.
 		priority := isProbeRead(off, readSize, item.info.Size)
-		if _, err := dls.DownloadWithRetry(ctx, ranges.Range{Pos: off, Size: readSize}, priority); err != nil {
+		r := ranges.Range{Pos: off, Size: readSize}
+		if _, err := dls.DownloadWithRetry(ctx, run, r, priority); err != nil {
 			return 0, fmt.Errorf("download failed: %w", err)
 		}
 	}

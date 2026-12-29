@@ -63,11 +63,11 @@ func TestEnsureDownloaderLocked_ExtendsMissByReadAhead(t *testing.T) {
 		chunkSize:     4 * testMiB,
 		readAheadSize: readAhead,
 		dls:           []*downloader{dl},
-		runEnd:        reqPos,
+		run:           &readRun{end: reqPos},
 	}
 
 	req := ranges.Range{Pos: reqPos, Size: reqSize}
-	if err := dls.ensureDownloaderLocked(req, false); err != nil {
+	if err := dls.ensureDownloaderLocked(dls.run, req, false); err != nil {
 		t.Fatalf("ensureDownloaderLocked returned error: %v", err)
 	}
 
@@ -100,10 +100,11 @@ func TestEnsureDownloaderLocked_CachedRequestPrefetchesGap(t *testing.T) {
 		chunkSize:     4 * testMiB,
 		readAheadSize: readAhead,
 		dls:           []*downloader{dl},
+		run:           newReadRun(),
 	}
 
 	req := ranges.Range{Pos: reqPos, Size: reqSize}
-	if err := dls.ensureDownloaderLocked(req, false); err != nil {
+	if err := dls.ensureDownloaderLocked(dls.run, req, false); err != nil {
 		t.Fatalf("ensureDownloaderLocked returned error: %v", err)
 	}
 
@@ -136,10 +137,11 @@ func TestEnsureDownloaderLocked_CachedWindowFullDoesNotExtend(t *testing.T) {
 		chunkSize:     4 * testMiB,
 		readAheadSize: readAhead,
 		dls:           []*downloader{dl},
+		run:           newReadRun(),
 	}
 
 	req := ranges.Range{Pos: reqPos, Size: reqSize}
-	if err := dls.ensureDownloaderLocked(req, false); err != nil {
+	if err := dls.ensureDownloaderLocked(dls.run, req, false); err != nil {
 		t.Fatalf("ensureDownloaderLocked returned error: %v", err)
 	}
 

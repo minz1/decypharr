@@ -57,7 +57,7 @@ func TestReadAheadHoldsTimeAtTheConsumeRate(t *testing.T) {
 	}
 	sr.cache.consumeRate.Store(500)
 	sr.fetcher.CancelPendingPrefetch()
-	sr.forgetQueuedHints()
+	cur.dropReadAhead()
 	readSegment(t, cur, 110)
 	if got := pendingPrefetch(sr.fetcher); got != 30 {
 		t.Fatalf("hints = %d, want 30 segments, 60s at 500 B/s", got)
@@ -78,7 +78,7 @@ func TestDownstreamReadAheadReplacesTheWindow(t *testing.T) {
 	if got := pendingPrefetch(sr.fetcher); got != 30 {
 		t.Fatalf("hints = %d, want the 30 segments up to the downstream end", got)
 	}
-	if got := sr.fetcher.lead(130); got != 15*time.Second {
+	if got := cur.lead(130); got != 15*time.Second {
 		t.Fatalf("lead of segment 130 = %s, want 15s, 30KB at 2KB/s", got)
 	}
 	ahead.Set(100*1000, 141*1000, 2000)
@@ -87,9 +87,6 @@ func TestDownstreamReadAheadReplacesTheWindow(t *testing.T) {
 		t.Fatalf("hints after the downstream end moved = %d, want 40", got)
 	}
 	cur.Close()
-	if sr.cache.playback.Load() != nil {
-		t.Fatal("a closed cursor still reports its playback position")
-	}
 }
 
 func TestCursorPrefetchStaysInsideTheFirstWindow(t *testing.T) {
@@ -127,8 +124,8 @@ func TestClosingACursorDropsItsHints(t *testing.T) {
 	readSegment(t, a, 100)
 	readSegment(t, b, 200)
 	b.Close()
-	if got := pendingPrefetch(sr.fetcher); got != 0 {
-		t.Fatalf("hints after a close = %d, want 0", got)
+	if got := pendingPrefetch(sr.fetcher); got != minReadAheadSegments {
+		t.Fatalf("hints after a close = %d, want the open cursor's %d", got, minReadAheadSegments)
 	}
 	inFlight := sr.fetcher.prefetchCtx
 	if inFlight.Err() != nil {
@@ -171,10 +168,10 @@ func TestLeadUsesConsumeRate(t *testing.T) {
 	slow, fast := newTestFetcher(t, 10), newTestFetcher(t, 10)
 	slow.cache.consumeRate.Store(1000)
 	fast.cache.consumeRate.Store(4000)
-	if got, want := slow.lead(4), 4*time.Second; got != want {
+	if got, want := slow.lead(4, 0, 0), 4*time.Second; got != want {
 		t.Fatalf("slow lead = %s, want %s", got, want)
 	}
-	if got, want := fast.lead(4), time.Second; got != want {
+	if got, want := fast.lead(4, 0, 0), time.Second; got != want {
 		t.Fatalf("fast lead = %s, want %s", got, want)
 	}
 }
@@ -206,7 +203,7 @@ func TestReadRecoversFromAFailedPrefetch(t *testing.T) {
 	_, cache, sf, _, _ := newPipelineStack(t, 2, 1, func(int) bool { return true })
 	sr := &StreamingReader{cache: cache, fetcher: sf}
 	cache.MarkFetching(0)
-	cache.MarkFailed(0, errFetchAborted)
+	cache.MarkFailed(0, ErrCacheClosed)
 	if err := sr.ensureSegmentReady(t.Context(), 0); err != nil {
 		t.Fatalf("read after a failed read-ahead: %v", err)
 	}

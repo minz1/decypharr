@@ -324,7 +324,8 @@ func checkPipelineRecovery(t *testing.T, action string) {
 	defer cancel()
 	finished := make(chan error, 1)
 	if !sr.fetcher.submit(
-		priorityPrefetch,
+		nil,
+		priorityDemand,
 		0,
 		func() { finished <- sr.fetcher.fetchPrefetchBatch(ctx, []int{0, 1}) },
 		nil,

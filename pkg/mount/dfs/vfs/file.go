@@ -22,6 +22,7 @@ type StreamingFile struct {
 	item     *CacheItem
 	fileSize int64
 	closed   atomic.Bool
+	run      *readRun
 	// direct serves this handle's reads once the cache went over budget
 	// under it. GetFile only picks the direct path at open time, and the
 	// kernel never reopens a live handle.
@@ -39,6 +40,7 @@ func NewStreamingFile(item *CacheItem) *StreamingFile {
 	return &StreamingFile{
 		item:     item,
 		fileSize: item.info.Size,
+		run:      newReadRun(),
 	}
 }
 
@@ -75,7 +77,7 @@ func (f *StreamingFile) ReadAtContext(ctx context.Context, p []byte, off int64) 
 	if direct := f.direct.Load(); direct != nil {
 		n, err = direct.ReadAtContext(ctx, p, off)
 	} else {
-		n, err = f.item.ReadAtContext(ctx, p, off)
+		n, err = f.item.readAt(ctx, f.run, p, off)
 		if errors.Is(err, syscall.ENOSPC) {
 			// The cache stopped taking writes (over budget or disk full):
 			// this read and every later one stream directly.
