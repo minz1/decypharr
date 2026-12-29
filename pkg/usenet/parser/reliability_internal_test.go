@@ -256,7 +256,7 @@ func TestExtensionlessObfuscatedMediaProducesLogicalFile(t *testing.T) {
 	if got := p.Metrics().NetworkStats; got != 0 {
 		t.Fatalf("content-classified post made %d redundant STAT requests", got)
 	}
-	files, _, err := p.processFileGroups(t.Context(), groups, "")
+	files, _, err := p.processFileGroups(t.Context(), groups, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,10 +327,10 @@ func TestArchiveRejectsIncompleteVolume(t *testing.T) {
 		},
 	}
 	p := NewParserWithSource(headerSource{}, 1, zerolog.Nop())
-	if _, err := p.processArchive(
+	if _, _, err := p.processArchive(
 		t.Context(),
 		group,
-		"",
+		nil,
 	); err == nil ||
 		!strings.Contains(err.Error(), "not contiguous") {
 		t.Fatalf("err = %v, want the incomplete volume named", err)
@@ -395,7 +395,7 @@ func TestProcessFileGroupsUsesManifestOrderAndSortedGroups(t *testing.T) {
 			Groups: map[string]struct{}{"z": {}, "a": {}},
 		},
 	}
-	files, _, err := p.processFileGroups(t.Context(), groups, "")
+	files, _, err := p.processFileGroups(t.Context(), groups, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

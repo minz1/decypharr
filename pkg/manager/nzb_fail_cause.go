@@ -19,6 +19,12 @@ func (m *Manager) parseFailCause(outcome parser.Outcome, content []byte) string 
 		cause = grab.CauseArticlesMissing
 	case parser.VerdictSegmentsMissing:
 		cause = grab.CauseSegmentsMissing
+	case parser.VerdictArchiveEncrypted:
+		return grab.CauseArchiveEncrypted
+	case parser.VerdictArchiveUnsupported:
+		return grab.CauseArchiveUnsupported
+	case parser.VerdictArchiveBroken:
+		return grab.CauseArchiveBroken
 	case parser.VerdictNone:
 		return ""
 	}

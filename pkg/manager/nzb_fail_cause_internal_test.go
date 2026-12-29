@@ -50,6 +50,8 @@ func missing() parser.Outcome { return parser.Outcome{Verdict: parser.VerdictArt
 
 func holes() parser.Outcome { return parser.Outcome{Verdict: parser.VerdictSegmentsMissing} }
 
+func archiveOutcome(verdict parser.Verdict) parser.Outcome { return parser.Outcome{Verdict: verdict} }
+
 func TestParseFailCause(t *testing.T) {
 	t.Parallel()
 	older := nzbFile(`&quot;old.mkv&quot; yEnc (1/1)`, 48*time.Hour, "o@example")
@@ -84,6 +86,18 @@ func TestParseFailCause(t *testing.T) {
 		{"wrapped id", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "\n a@example \n")), grab.CauseArticlesMissing},
 		{"no files", missing(), nzbDoc(), ""},
 		{"garbage", missing(), []byte("garbage"), ""},
+		{"encrypted archive", archiveOutcome(parser.VerdictArchiveEncrypted), oneFile(0), grab.CauseArchiveEncrypted},
+		{
+			"unsupported archive",
+			archiveOutcome(parser.VerdictArchiveUnsupported),
+			oneFile(0),
+			grab.CauseArchiveUnsupported,
+		},
+		{"broken archive", archiveOutcome(parser.VerdictArchiveBroken), oneFile(0), grab.CauseArchiveBroken},
+		{
+			"archive with an odd id", archiveOutcome(parser.VerdictArchiveBroken),
+			nzbDoc(nzbFile("a", 0, "&lt;x")), grab.CauseArchiveBroken,
+		},
 		{"no verdict", parser.Outcome{Rule: "the header fetch failed"}, oneFile(48 * time.Hour), ""},
 		{"no outcome", parser.Outcome{}, oneFile(48 * time.Hour), ""},
 	}

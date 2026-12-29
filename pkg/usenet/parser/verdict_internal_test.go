@@ -549,7 +549,7 @@ func TestProcessFileGroupsJoin(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			_, verdict, err := p.processFileGroups(t.Context(), tc.groups, "")
+			_, verdict, err := p.processFileGroups(t.Context(), tc.groups, nil)
 			if err == nil || verdict.verdict != tc.want {
 				t.Fatalf("error = %v verdict %v, want verdict %v", err, verdict.verdict, tc.want)
 			}
@@ -691,7 +691,7 @@ func TestArchiveHolesAreUntyped(t *testing.T) {
 		Files:    []manifest.File{{Filename: "movie.rar", Segments: numbered(1, 3)}},
 	}
 	p := NewParserWithSource(headerSource{}, 1, zerolog.Nop())
-	_, err := p.processArchive(t.Context(), group, "")
+	_, _, err := p.processArchive(t.Context(), group, nil)
 	if err == nil || !strings.Contains(err.Error(), "not contiguous") {
 		t.Fatalf("error = %v, want a contiguity failure", err)
 	}

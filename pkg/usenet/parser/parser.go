@@ -140,14 +140,17 @@ func (p *NZBParser) parse(
 		return withheld("unreadable NZB", "nzb"), fmt.Errorf("failed to parse NZB content: %w", err)
 	}
 
+	name, namePassword := manifest.SplitPassword(filename)
+	parsed.passwords = manifest.Passwords(append([]string{namePassword}, raw.Passwords...)...)
+
 	// Create base NZB structure
 	nzb := &storage.NZB{
 		ID:       uuid.New().String(),
 		Files:    []storage.NZBFile{},
 		Status:   "parsed",
-		Name:     determineNZBName(filename, raw.Metadata),
+		Name:     determineNZBName(name, raw.Metadata),
 		Title:    raw.Metadata["title"],
-		Password: raw.Metadata["password"],
+		Password: firstPassword(parsed.passwords),
 	}
 	// Group files by base Name and type
 	fileGroups, found := p.groupFiles(ctx, raw.Files, nzb.Name)
@@ -190,7 +193,7 @@ func (p *NZBParser) Process(
 	verdict := withheld(rulePanic, "nzb")
 	err := p.recoverPanic("process", parsed.NZB.Name, func() error {
 		var processErr error
-		result, verdict, processErr = p.process(ctx, parsed.NZB, parsed.Groups)
+		result, verdict, processErr = p.process(ctx, parsed)
 		return processErr
 	})
 	if err != nil {
@@ -201,10 +204,10 @@ func (p *NZBParser) Process(
 
 func (p *NZBParser) process(
 	ctx context.Context,
-	nzb *storage.NZB,
-	groups map[string]*FileGroup,
+	parsed *Parsed,
 ) (*storage.NZB, proof, error) {
-	files, verdict, err := p.processFileGroups(ctx, groups, nzb.Password)
+	nzb, groups := parsed.NZB, parsed.Groups
+	files, verdict, err := p.processFileGroups(ctx, groups, parsed.passwords)
 	if err != nil {
 		return nil, verdict, err
 	}
@@ -237,7 +240,7 @@ func (p *NZBParser) process(
 			Msg("Some files were skipped due to size or extension restrictions")
 	}
 	if len(nzb.Files) == 0 {
-		return nil, withheld("every output is refused", "nzb"),
+		return nil, verdict,
 			fmt.Errorf("all files were skipped due to size or extension restrictions(error %w)", skippedErr)
 	}
 	return nzb, proof{}, nil
@@ -261,7 +264,7 @@ type groupResult struct {
 func (p *NZBParser) processFileGroups(
 	ctx context.Context,
 	groups map[string]*FileGroup,
-	password string,
+	passwords []string,
 ) ([]storage.NZBFile, proof, error) {
 	fileGroups := make([]*FileGroup, 0, len(groups))
 	for _, group := range groups {
@@ -279,15 +282,19 @@ func (p *NZBParser) processFileGroups(
 
 	mapper := iter.Mapper[*FileGroup, groupResult]{MaxGoroutines: p.maxConcurrent}
 	results := mapper.Map(fileGroups, func(group **FileGroup) groupResult {
-		return p.processJoinedGroup(ctx, *group, password)
+		return p.processJoinedGroup(ctx, *group, passwords)
 	})
 
 	var files []storage.NZBFile
 	var failures []groupResult
+	var lost []proof
 	for _, result := range results {
 		if result.err != nil {
 			failures = append(failures, result)
 			continue
+		}
+		if result.proof.rule != "" {
+			lost = append(lost, result.proof)
 		}
 		for _, file := range result.files {
 			files = append(files, *file)
@@ -297,7 +304,10 @@ func (p *NZBParser) processFileGroups(
 		verdict, err := joinFailures(failures, len(fileGroups))
 		return nil, verdict, err
 	}
-	return files, proof{}, nil
+	if len(lost) == 0 {
+		return files, withheld("every output is refused", "nzb"), nil
+	}
+	return files, fold("every allowed file is in an archive that cannot be streamed", lost...), nil
 }
 
 func joinFailures(failures []groupResult, groups int) (proof, error) {
@@ -321,37 +331,38 @@ func joinFailures(failures []groupResult, groups int) (proof, error) {
 		)
 }
 
-func (p *NZBParser) processJoinedGroup(ctx context.Context, group *FileGroup, password string) groupResult {
-	files, verdict, err := p.processFileGroup(ctx, group, password)
-	if err == nil {
+func (p *NZBParser) processJoinedGroup(ctx context.Context, group *FileGroup, passwords []string) groupResult {
+	files, verdict, err := p.processFileGroup(ctx, group, passwords)
+	if err == nil && verdict.rule == "" {
 		return groupResult{files: files}
 	}
-	p.logger.Warn().Err(err).Str("group", group.BaseName).Msg("Failed to process file group")
+	if err != nil {
+		p.logger.Warn().Err(err).Str("group", group.BaseName).Msg("Failed to process file group")
+	}
 	if group.Type == storage.NZBFileTypeZip && len(group.Files) > 1 {
 		verdict = verdict.unless("a ZIP posted in several files")
 	}
 	doubt := cmp.Or(group.doubt, p.nameDoubt(joinedGroupNames{group}, group.BaseName))
-	return groupResult{proof: verdict.unless(doubt), err: err}
+	return groupResult{files: files, proof: verdict.unless(doubt), err: err}
 }
 
 func (p *NZBParser) processFileGroup(
 	ctx context.Context,
 	group *FileGroup,
-	password string,
+	passwords []string,
 ) ([]*storage.NZBFile, proof, error) {
 	if verdict, err := p.enrichGroupWithFileInfo(ctx, group); err != nil {
 		return nil, verdict, err
 	}
 	switch group.Type {
 	case storage.NZBFileTypeMedia:
-		file, verdict, err := p.processMediaFile(group, password)
+		file, verdict, err := p.processMediaFile(group, firstPassword(passwords))
 		if err != nil {
 			return nil, verdict, err
 		}
 		return []*storage.NZBFile{file}, proof{}, nil
 	case storage.NZBFileTypeRar, storage.NZBFileTypeSevenZip, storage.NZBFileTypeZip:
-		files, err := p.processArchive(ctx, group, password)
-		return files, withheld("the archive cannot be read", group.BaseName), err
+		return p.processArchive(ctx, group, passwords)
 	case storage.NZBFileTypeIgnore, storage.NZBFileTypeUnknown:
 	}
 	return nil, withheld("unsupported file type", group.BaseName),

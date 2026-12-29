@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"sync/atomic"
 
 	"github.com/sourcegraph/conc/pool"
 )
@@ -14,6 +15,15 @@ type articleReaderAt struct {
 	source  ArticleSource
 	layout  *segmentLayout
 	workers int
+	audit   *readAudit
+}
+
+type readAudit struct{ failed atomic.Bool }
+
+func (a *readAudit) fail() {
+	if a != nil {
+		a.failed.Store(true)
+	}
 }
 
 func (r *articleReaderAt) ReadAt(p []byte, off int64) (int, error) {
@@ -28,12 +38,14 @@ func (r *articleReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	}
 	first, bodies, err := r.load(off, min(off+int64(len(p)), r.layout.size))
 	if err != nil {
+		r.audit.fail()
 		return 0, err
 	}
 	read := 0
 	for i, body := range bodies {
 		segment := r.layout.segments[first+i]
 		if int64(len(body)) != segment.Bytes {
+			r.audit.fail()
 			return read, fmt.Errorf(
 				"archive segment %s has %d of %d decoded bytes",
 				segment.MessageID,

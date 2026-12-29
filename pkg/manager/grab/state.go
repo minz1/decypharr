@@ -10,8 +10,11 @@ import (
 )
 
 const (
-	CauseArticlesMissing = "nzb_articles_missing"
-	CauseSegmentsMissing = "nzb_segments_missing"
+	CauseArticlesMissing    = "nzb_articles_missing"
+	CauseSegmentsMissing    = "nzb_segments_missing"
+	CauseArchiveEncrypted   = "nzb_archive_encrypted"
+	CauseArchiveUnsupported = "nzb_archive_unsupported"
+	CauseArchiveBroken      = "nzb_archive_broken"
 )
 
 // Failure says why and when a grab failed.

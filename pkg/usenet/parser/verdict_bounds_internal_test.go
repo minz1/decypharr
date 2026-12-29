@@ -80,7 +80,7 @@ func TestBodySourceVerdictIsNotProof(t *testing.T) {
 	p := NewParserWithSource(newArticleBroker(deadBackend{tb: t}, 2, 1<<20), 2, zerolog.Nop())
 	group := archiveJoinGroup("movie", "movie.rar", storage.NZBFileTypeRar, "a@x")
 	group.metadata = &fileAnalysisResult{fileSize: 15, lastFileSize: 15, segmentSize: 15}
-	_, err := p.processArchive(t.Context(), group, "")
+	_, _, err := p.processArchive(t.Context(), group, nil)
 	if !nntp.IsArticleNotFoundError(err) {
 		t.Fatalf("processArchive error = %v, want the missing body", err)
 	}
@@ -89,7 +89,7 @@ func TestBodySourceVerdictIsNotProof(t *testing.T) {
 	served := NewParserWithSource(source, 2, zerolog.Nop())
 	volume := archiveJoinGroup("movie", "movie.rar", storage.NZBFileTypeRar, "a@x")
 	volume.Files[0].Segments = numbered(1, 2, 3)
-	result := served.processJoinedGroup(t.Context(), volume, "")
+	result := served.processJoinedGroup(t.Context(), volume, nil)
 	if !nntp.IsArticleNotFoundError(result.err) || result.proof.verdict != VerdictNone {
 		t.Fatalf("group result = %v %+v, want the missing body with no verdict", result.err, result.proof)
 	}
@@ -277,7 +277,7 @@ func TestProcessFileGroupsVerdictPerGroup(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			_, verdict, err := p.processFileGroups(t.Context(), row.groups, "")
+			_, verdict, err := p.processFileGroups(t.Context(), row.groups, nil)
 			if err == nil || verdict.verdict != row.want {
 				t.Fatalf("error = %v verdict %v, want %v", err, verdict.verdict, row.want)
 			}

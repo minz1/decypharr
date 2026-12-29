@@ -27,6 +27,7 @@ type archiveSet struct {
 	vols   []archive.Volume
 	layout *segmentLayout
 	depth  int
+	audit  *readAudit
 }
 
 type archiveVolume struct {
@@ -40,6 +41,13 @@ type archiveContents struct {
 	nested     []*nestedArchive
 	compressed int
 	locked     int
+	lost       lostEntries
+}
+
+type archiveListing struct {
+	files []*storage.NZBFile
+	lost  lostEntries
+	proof proof
 }
 
 type nestedArchive struct {
@@ -48,8 +56,8 @@ type nestedArchive struct {
 	volumes []archiveVolume
 }
 
-func newArchiveSet(kind storage.NZBFileType, base string, volumes []archiveVolume, depth int) (*archiveSet, error) {
-	set := &archiveSet{kind: kind, base: base, depth: depth}
+func newArchiveSet(kind storage.NZBFileType, base string, volumes []archiveVolume) (*archiveSet, error) {
+	set := &archiveSet{kind: kind, base: base, audit: &readAudit{}}
 	var segments []storage.NZBSegment
 	for _, volume := range volumes {
 		segments = append(segments, volume.segments...)
@@ -66,55 +74,87 @@ func newArchiveSet(kind storage.NZBFileType, base string, volumes []archiveVolum
 func (p *NZBParser) processArchive(
 	ctx context.Context,
 	group *FileGroup,
-	password string,
-) ([]*storage.NZBFile, error) {
+	passwords []string,
+) ([]*storage.NZBFile, proof, error) {
+	unusable := withheld("unusable archive volumes", group.BaseName)
 	if len(group.Files) == 0 {
-		return nil, fmt.Errorf("archive group %s has no posted files", group.BaseName)
+		return nil, unusable, fmt.Errorf("archive group %s has no posted files", group.BaseName)
 	}
 	volumes := make([]archiveVolume, 0, len(group.Files))
 	for i, file := range group.Files {
 		size, segments, _, err := getNZBSegments(i, file, group)
 		if err != nil {
-			return nil, fmt.Errorf("archive volume: %w", err)
+			return nil, unusable, fmt.Errorf("archive volume: %w", err)
 		}
 		volumes = append(volumes, archiveVolume{name: file.Filename, size: size, segments: segments})
 	}
-	set, err := newArchiveSet(group.Type, group.BaseName, volumes, 0)
+	set, err := newArchiveSet(group.Type, group.BaseName, volumes)
 	if err != nil {
-		return nil, err
+		return nil, unusable, err
 	}
-	files, err := p.listArchive(ctx, set, password)
+	listing, err := p.unlockArchive(ctx, set, passwords)
+	verdict := p.archiveProof(ctx, group, set, listing, err)
 	if err != nil {
-		return nil, err
+		return nil, verdict, err
 	}
 	groups := slices.Sorted(maps.Keys(group.Groups))
-	for _, file := range files {
+	for _, file := range listing.files {
 		file.Groups = groups
 	}
-	return files, nil
+	return listing.files, verdict, nil
 }
 
-func (p *NZBParser) listArchive(ctx context.Context, set *archiveSet, password string) ([]*storage.NZBFile, error) {
-	reader := &articleReaderAt{ctx: ctx, source: p.source, layout: set.layout, workers: p.maxConcurrent}
+func firstPassword(passwords []string) string {
+	if len(passwords) == 0 {
+		return ""
+	}
+	return passwords[0]
+}
+
+func (p *NZBParser) unlockArchive(
+	ctx context.Context,
+	set *archiveSet,
+	passwords []string,
+) (archiveListing, error) {
+	listing, err := p.listArchive(ctx, set, firstPassword(passwords))
+	for _, password := range passwords[min(1, len(passwords)):] {
+		if archive.FaultOf(err) != archive.FaultPassword {
+			break
+		}
+		listing, err = p.listArchive(ctx, set, password)
+	}
+	return listing, err
+}
+
+func (p *NZBParser) listArchive(ctx context.Context, set *archiveSet, password string) (archiveListing, error) {
+	reader := &articleReaderAt{
+		ctx: ctx, source: p.source, layout: set.layout, workers: p.maxConcurrent, audit: set.audit,
+	}
 	entries, err := listEntries(reader, set, password)
 	if err != nil {
-		return nil, fmt.Errorf("list %s archive: %w", set.kind, err)
+		return archiveListing{proof: set.faultProof(err)}, fmt.Errorf("list %s archive: %w", set.kind, err)
 	}
 	contents, err := p.sortEntries(set, entries, password)
 	if err != nil {
-		return nil, err
+		return archiveListing{proof: withheld("an entry cannot be mapped to articles", set.base)}, err
 	}
+	listing := archiveListing{files: contents.files, lost: contents.lost}
 	for _, nested := range contents.nested {
-		files, nestedErr := p.listNested(ctx, nested, password, set.depth+1)
+		inner, nestedErr := p.listNested(ctx, nested, password, set)
 		if nestedErr != nil {
-			return nil, fmt.Errorf("nested archive %q: %w", nested.base, nestedErr)
+			if len(contents.files) > 0 || len(contents.nested) > 1 {
+				inner.proof = inner.proof.unless("the archive holds more than the nested one that failed")
+			}
+			return inner, fmt.Errorf("nested archive %q: %w", nested.base, nestedErr)
 		}
-		contents.files = append(contents.files, files...)
+		listing.files = append(listing.files, inner.files...)
+		listing.lost = listing.lost.plus(inner.lost)
 	}
-	if len(contents.files) == 0 {
-		return nil, contents.nothingStreamable(set.kind)
+	listing.proof = listing.lost.proof(set.base)
+	if len(listing.files) == 0 {
+		return listing, contents.nothingStreamable(set.kind)
 	}
-	return contents.files, nil
+	return listing, nil
 }
 
 func listEntries(reader io.ReaderAt, set *archiveSet, password string) ([]archive.Entry, error) {
@@ -134,14 +174,18 @@ func (p *NZBParser) sortEntries(set *archiveSet, entries []archive.Entry, passwo
 	contents := &archiveContents{}
 	for _, entry := range entries {
 		internal := NormalizeArchivePath(entry.Path)
+		wanted := p.wantsEntry(path.Base(internal), entry.Size)
 		switch {
 		case internal == "" || entry.Size <= 0:
 			continue
 		case !entry.Stored:
 			contents.compressed++
+			contents.lost.compressed = contents.lost.compressed || wanted
 			continue
 		case !entry.Streamable():
 			contents.locked++
+			contents.lost.locked = contents.lost.locked || wanted && password == ""
+			contents.lost.undecryptable = contents.lost.undecryptable || wanted && password != ""
 			continue
 		}
 		volume, err := set.locate(internal, entry)
@@ -231,18 +275,20 @@ func (p *NZBParser) listNested(
 	ctx context.Context,
 	nested *nestedArchive,
 	password string,
-	depth int,
-) ([]*storage.NZBFile, error) {
-	if depth > maxArchiveDepth {
-		return nil, errors.New("archives are nested too deep")
+	outer *archiveSet,
+) (archiveListing, error) {
+	if outer.depth >= maxArchiveDepth {
+		return archiveListing{proof: withheld("archives are nested too deep", nested.base)},
+			errors.New("archives are nested too deep")
 	}
 	slices.SortStableFunc(nested.volumes, func(a, b archiveVolume) int {
 		return cmp.Compare(volumeOrder(a.name), volumeOrder(b.name))
 	})
-	set, err := newArchiveSet(nested.kind, nested.base, nested.volumes, depth)
+	set, err := newArchiveSet(nested.kind, nested.base, nested.volumes)
 	if err != nil {
-		return nil, err
+		return archiveListing{proof: withheld("unusable archive volumes", nested.base)}, err
 	}
+	set.depth, set.audit = outer.depth+1, outer.audit
 	return p.listArchive(ctx, set, password)
 }
 

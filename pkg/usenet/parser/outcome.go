@@ -12,6 +12,9 @@ const (
 	VerdictNone Verdict = iota
 	VerdictArticlesMissing
 	VerdictSegmentsMissing
+	VerdictArchiveEncrypted
+	VerdictArchiveUnsupported
+	VerdictArchiveBroken
 )
 
 func (v Verdict) String() string {
@@ -20,6 +23,12 @@ func (v Verdict) String() string {
 		return "articles_missing"
 	case VerdictSegmentsMissing:
 		return "segments_missing"
+	case VerdictArchiveEncrypted:
+		return "archive_encrypted"
+	case VerdictArchiveUnsupported:
+		return "archive_unsupported"
+	case VerdictArchiveBroken:
+		return "archive_broken"
 	case VerdictNone:
 		return "none"
 	}
@@ -44,10 +53,12 @@ func outcomeOf(p proof) Outcome {
 }
 
 type Parsed struct {
-	NZB      *storage.NZB
-	Groups   map[string]*FileGroup
-	Outcome  Outcome
-	withheld string
+	NZB     *storage.NZB
+	Groups  map[string]*FileGroup
+	Outcome Outcome
+
+	withheld  string
+	passwords []string
 }
 
 func (p *Parsed) WithoutVerdict() *Parsed {
