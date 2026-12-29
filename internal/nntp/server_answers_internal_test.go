@@ -2,6 +2,7 @@ package nntp
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"net"
 	"testing"
@@ -153,5 +154,27 @@ func TestADenialHidesNoFailedDialOfAnotherProvider(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestACancelledPipelineKeepsTheAnswersItGot(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	provider := config.UsenetProvider{
+		Host: "127.0.0.1", Port: scriptedPort(t, cancel, ready, "223 0 <a@example>", "503 busy"), MaxConnections: 1,
+	}
+	results, err := clientOf(t, provider).batchStatOnProvider(
+		ctx, provider, []string{"a@example", "b@example", "c@example", "d@example"})
+	if !errors.Is(err, context.Canceled) || len(results) != 4 {
+		t.Fatalf("got %d results with %v, want 4 with a cancellation", len(results), err)
+	}
+	if !results[0].Available || !errors.Is(results[1].Error, &Error{Type: ErrorTypeServerBusy}) {
+		t.Fatalf("the answers received before the cancel were lost: %+v", results[:2])
+	}
+	for _, unread := range results[2:] {
+		if !errors.Is(unread.Error, context.Canceled) {
+			t.Fatalf("unread result %+v, want a cancellation", unread)
+		}
 	}
 }

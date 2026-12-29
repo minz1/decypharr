@@ -1780,7 +1780,7 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 var errStatBailout = errors.New("not checked: another article is already missing")
 
 func errorUnlessBailedOut(workCtx context.Context, err error) error {
-	if !IsArticleNotFoundError(err) && errors.Is(context.Cause(workCtx), errStatBailout) {
+	if errors.Is(err, context.Canceled) && errors.Is(context.Cause(workCtx), errStatBailout) {
 		return errStatBailout
 	}
 	return err
@@ -1947,6 +1947,7 @@ func (c *Client) batchStatOnProvider(
 			// The callback has started. Wait until it has closed the connection
 			// before returnOrReleaseConn can inspect and potentially pool it.
 			<-cancelFinished
+			statErr = blameCancel(ctx, window, statErr)
 		}
 		results = append(results, window...)
 		if statErr != nil {
@@ -1956,6 +1957,18 @@ func (c *Client) batchStatOnProvider(
 		c.returnOrReleaseConn(conn, providerCfg)
 	}
 	return results, nil
+}
+
+func blameCancel(ctx context.Context, window []StatResult, statErr error) error {
+	if !errors.Is(statErr, net.ErrClosed) {
+		return statErr
+	}
+	for i := range window {
+		if errors.Is(window[i].Error, net.ErrClosed) {
+			window[i].Error = ctx.Err()
+		}
+	}
+	return ctx.Err()
 }
 
 // findProvider resolves a provider by its canonical ID. A bare host is

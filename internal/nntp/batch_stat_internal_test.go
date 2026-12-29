@@ -44,14 +44,25 @@ func untilCancelled(ctx context.Context, _ []string) ([]StatResult, error) {
 	return nil, ctx.Err()
 }
 
-func closedMidPipeline(ctx context.Context, ids []string) ([]StatResult, error) {
+func busyAfterBailout(ctx context.Context, ids []string) ([]StatResult, error) {
+	<-ctx.Done()
+	results, err := foundChunk(ctx, ids)
+	for i := range results {
+		results[i] = StatResult{MessageID: ids[i], Error: classifyNNTPError(codeServiceDown, "busy")}
+	}
+	return results, err
+}
+
+func brokenAfterBailout(ctx context.Context, ids []string) ([]StatResult, error) {
+	<-ctx.Done()
+	return brokenChunk(ctx, ids)
+}
+
+func cancelledMidPipeline(ctx context.Context, ids []string) ([]StatResult, error) {
 	<-ctx.Done()
 	results, err := foundChunk(ctx, ids)
 	for i := range results[1:] {
-		results[i+1] = StatResult{
-			MessageID: ids[i+1],
-			Error:     NewConnectionError(errors.New("use of closed connection")),
-		}
+		results[i+1] = StatResult{MessageID: ids[i+1], Error: ctx.Err()}
 	}
 	return results, err
 }
@@ -75,9 +86,14 @@ func TestBatchStatSeparatesBailoutFromErrors(t *testing.T) {
 			want:    BatchStatResult{FoundCount: 13, CancelledCount: 26},
 		},
 		{
-			name: "a connection closed by the bailout is cancelled", capacity: 4,
-			answers: []chunkAnswer{missingFirstOnceIdle, closedMidPipeline, foundChunk, foundChunk},
+			name: "a pipeline cut short by the bailout is cancelled", capacity: 4,
+			answers: []chunkAnswer{missingFirstOnceIdle, cancelledMidPipeline, foundChunk, foundChunk},
 			want:    BatchStatResult{FoundCount: 30, CancelledCount: 9},
+		},
+		{
+			name: "an answered error merged after the bailout is an error", capacity: 4,
+			answers: []chunkAnswer{missingFirstOnceIdle, busyAfterBailout, brokenAfterBailout, untilCancelled},
+			want:    BatchStatResult{FoundCount: 9, ErrorCount: 20, CancelledCount: 10},
 		},
 		{
 			name: "an error before the bailout is an error", capacity: 4,
