@@ -825,6 +825,9 @@ func (m *Manager) openSession(
 	offset int64,
 	owner RewindOwner,
 ) (*session, string, string, error) {
+	if entry.Protocol != config.ProtocolNZB {
+		entry = m.currentEntry(entry, filename)
+	}
 	file, ok := entry.Files[filename]
 	if !ok {
 		return nil, "", "", customerror.NewError(
@@ -868,10 +871,14 @@ func (m *Manager) openSession(
 		ht := &httpTransport{
 			client: m.streamClient,
 			getLink: func(ctx context.Context) (types.DownloadLink, error) {
-				return m.linkService.GetLink(ctx, entry, filename)
+				return m.streamLink(entry, filename, file, func(current *storage.Entry) (types.DownloadLink, error) {
+					return m.linkService.GetLink(ctx, current, filename)
+				})
 			},
 			refresh: func(ctx context.Context, bad types.DownloadLink) (types.DownloadLink, error) {
-				return m.linkService.Refresh(ctx, entry, bad)
+				return m.streamLink(entry, filename, file, func(current *storage.Entry) (types.DownloadLink, error) {
+					return m.linkService.Refresh(ctx, current, bad)
+				})
 			},
 		}
 		if br := file.ByteRange; br != nil {
@@ -885,6 +892,41 @@ func (m *Manager) openSession(
 	}
 
 	return newSession(ctx, t, file.Size, offset), source, debrid, nil
+}
+
+func (m *Manager) currentEntry(held *storage.Entry, filename string) *storage.Entry {
+	if m.storage == nil {
+		return held
+	}
+	stored, err := m.storage.Get(held.InfoHash)
+	if err != nil || stored.Files[filename] == nil {
+		return held
+	}
+	return stored
+}
+
+func (m *Manager) streamLink(
+	held *storage.Entry,
+	filename string,
+	opened *storage.File,
+	fetch func(*storage.Entry) (types.DownloadLink, error),
+) (types.DownloadLink, error) {
+	dl, err := fetch(m.currentEntry(held, filename))
+	if err != nil {
+		return dl, err
+	}
+	if !sameLayout(opened, m.currentEntry(held, filename).Files[filename]) {
+		return types.DownloadLink{}, link.NewPermanentError(
+			fmt.Errorf("file %s moved within its torrent since the stream opened", filename), "file_moved")
+	}
+	return dl, nil
+}
+
+func sameLayout(opened, stored *storage.File) bool {
+	if opened.Size != stored.Size || (opened.ByteRange == nil) != (stored.ByteRange == nil) {
+		return false
+	}
+	return opened.ByteRange == nil || *opened.ByteRange == *stored.ByteRange
 }
 
 func (m *Manager) billsRequestedRange(provider string) bool {
