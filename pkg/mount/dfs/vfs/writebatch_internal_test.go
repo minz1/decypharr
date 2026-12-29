@@ -106,7 +106,7 @@ func TestCopyBatchedLimitsSourceReadBeforeWaiting(t *testing.T) {
 	buf := make([]byte, downloadBatchSize)
 
 	err := copyBatched(dst, src, total, buf, func() int64 {
-		return dls.waiterReadLimit(dst.offset)
+		return dl.nextReadLimit(dst.offset)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -129,19 +129,28 @@ func TestCopyBatchedLimitsSourceReadBeforeWaiting(t *testing.T) {
 
 func TestWaiterReadLimitUsesEarliestFrontier(t *testing.T) {
 	t.Parallel()
-	var dls Downloaders
-	dls.minWaiterEnd.Store(384 << 10)
-	dls.waiterCount.Store(1)
-
-	if got := dls.waiterReadLimit(256 << 10); got != 128<<10 {
-		t.Fatalf("waiterReadLimit=%d, want %d", got, 128<<10)
+	dls := &Downloaders{waiters: []waiter{
+		{r: ranges.Range{Pos: 300 << 10, Size: 256 << 10}},
+		{r: ranges.Range{Pos: 256 << 10, Size: 128 << 10}},
+		{r: ranges.Range{Pos: 0, Size: 64 << 10}},
+	}}
+	limits := []struct{ off, want int64 }{
+		{256 << 10, 128 << 10},
+		{384 << 10, 172 << 10},
+		{556 << 10, 0},
 	}
-	if got := dls.waiterReadLimit(384 << 10); got != 0 {
-		t.Fatalf("limit at completed frontier=%d, want 0", got)
+	for _, tt := range limits {
+		if got := dls.waiterReadLimitLocked(tt.off); got != tt.want {
+			t.Fatalf("limit at %d = %d, want %d", tt.off, got, tt.want)
+		}
 	}
-	dls.waiterCount.Store(0)
-	if got := dls.waiterReadLimit(0); got != 0 {
-		t.Fatalf("limit without waiters=%d, want 0", got)
+	dls.waiters = []waiter{{r: ranges.Range{Pos: 100 << 20, Size: 128 << 10}}}
+	if got := dls.waiterReadLimitLocked(0); got != 0 {
+		t.Fatalf("limit for a reader far ahead = %d, want 0", got)
+	}
+	dls.waiters = nil
+	if got := dls.waiterReadLimitLocked(0); got != 0 {
+		t.Fatalf("limit without waiters = %d, want 0", got)
 	}
 }
 

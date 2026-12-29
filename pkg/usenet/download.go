@@ -11,6 +11,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
 // segmentResult holds a fetched segment and its index for ordered writing.
@@ -270,6 +271,7 @@ func (u *Usenet) downloadDecrypted(
 	cursor := readerAt.OpenCursor()
 	defer cursor.Close()
 
+	ctx = reader.WithPriority(ctx, reader.NewDownloadPriority())
 	dst := &progressWriter{w: writer, callback: progressCallback, start: time.Now()}
 	return safeCopyBuffer(ctx, dst, newContextSectionReader(ctx, cursor, 0, size), nil)
 }

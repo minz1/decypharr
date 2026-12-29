@@ -9,6 +9,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/nntp"
+	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
 )
 
@@ -85,13 +86,13 @@ func TestFillHoleLimits(t *testing.T) {
 	notFound := &nntp.Error{Type: nntp.ErrorTypeArticleNotFound}
 	fill := func(seg int) bool {
 		sf.cache.MarkFetching(seg)
-		return sf.fillHole(seg, notFound)
+		return sf.fillHole(seg, answertest.Missing(t), notFound)
 	}
 
 	if fill(10) || fill(390) {
 		t.Fatal("filled a segment in the head or tail")
 	}
-	if sf.fillHole(200, errors.New("connection reset")) {
+	if sf.fillHole(200, nntp.Failed(), errors.New("connection reset")) {
 		t.Fatal("filled a segment that failed for another reason")
 	}
 	for seg := 150; seg < 154; seg++ {

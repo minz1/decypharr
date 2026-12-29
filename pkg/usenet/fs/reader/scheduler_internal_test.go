@@ -41,7 +41,7 @@ func parkWorker(t testing.TB, scheduler *FetchScheduler, owner *task.Group) func
 	t.Helper()
 	parked := make(chan struct{})
 	release := make(chan struct{})
-	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {
+	if !scheduler.submit(nil, priorityDemand, scheduledFetch{owner: owner, run: func() {
 		close(parked)
 		<-release
 	}}) {
@@ -75,10 +75,10 @@ func TestFetchSchedulerRunsDemandBeforeQueuedPrefetch(t *testing.T) {
 	q := scheduler.newQueue(zeroLead)
 	release := parkWorker(t, scheduler, owner)
 	order := make(chan string, 2)
-	if !scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: func() { order <- "prefetch" }}) {
+	if !scheduler.submit(q, priorityPrefetch, scheduledFetch{owner: owner, run: func() { order <- "prefetch" }}) {
 		t.Fatal("submit prefetch")
 	}
-	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() { order <- "demand" }}) {
+	if !scheduler.submit(nil, priorityDemand, scheduledFetch{owner: owner, run: func() { order <- "demand" }}) {
 		t.Fatal("submit demand")
 	}
 	release()
@@ -95,10 +95,12 @@ func TestFetchSchedulerServesTheReaderNearestAStallFirst(t *testing.T) {
 	release := parkWorker(t, scheduler, owner)
 	order := make(chan string, 4)
 	for seg := range 2 {
-		scheduler.submitPrefetch(full, scheduledFetch{owner: owner, run: func() { order <- "full" }, seg: seg})
+		run := func() { order <- "full" }
+		scheduler.submit(full, priorityPrefetch, scheduledFetch{owner: owner, run: run, seg: seg})
 	}
 	for seg := range 2 {
-		scheduler.submitPrefetch(starving, scheduledFetch{owner: owner, run: func() { order <- "starving" }, seg: seg})
+		run := func() { order <- "starving" }
+		scheduler.submit(starving, priorityPrefetch, scheduledFetch{owner: owner, run: run, seg: seg})
 	}
 	release()
 	got := []string{<-order, <-order, <-order, <-order}
@@ -114,8 +116,8 @@ func TestFetchSchedulerAlternatesEqualLeads(t *testing.T) {
 	release := parkWorker(t, scheduler, owner)
 	order := make(chan string, 6)
 	for range 3 {
-		scheduler.submitPrefetch(a, scheduledFetch{owner: owner, run: func() { order <- "a" }})
-		scheduler.submitPrefetch(b, scheduledFetch{owner: owner, run: func() { order <- "b" }})
+		scheduler.submit(a, priorityPrefetch, scheduledFetch{owner: owner, run: func() { order <- "a" }})
+		scheduler.submit(b, priorityPrefetch, scheduledFetch{owner: owner, run: func() { order <- "b" }})
 	}
 	release()
 	got := make([]string, 6)
@@ -140,7 +142,7 @@ func TestFetchSchedulerBoundsConcurrency(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 12 {
 		wg.Add(1)
-		if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {
+		if !scheduler.submit(nil, priorityDemand, scheduledFetch{owner: owner, run: func() {
 			n := active.Add(1)
 			for old := peak.Load(); n > old; old = peak.Load() {
 				if peak.CompareAndSwap(old, n) {
@@ -173,14 +175,14 @@ func TestFetchSchedulerKeepsOneWorkerForDemand(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	for range 2 {
-		scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: func() {
+		scheduler.submit(q, priorityPrefetch, scheduledFetch{owner: owner, run: func() {
 			started <- struct{}{}
 			<-release
 		}})
 	}
 	<-started
 	ran := make(chan struct{})
-	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() { close(ran) }}) {
+	if !scheduler.submit(nil, priorityDemand, scheduledFetch{owner: owner, run: func() { close(ran) }}) {
 		t.Fatal("submit demand")
 	}
 	<-ran
@@ -197,7 +199,7 @@ func TestFetchSchedulerKeepsAllQueuedPrefetch(t *testing.T) {
 	var ran sync.WaitGroup
 	for seg := range 4096 {
 		ran.Add(1)
-		if !scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: ran.Done, seg: seg}) {
+		if !scheduler.submit(q, priorityPrefetch, scheduledFetch{owner: owner, run: ran.Done, seg: seg}) {
 			t.Fatalf("prefetch %d rejected", seg)
 		}
 	}
@@ -213,7 +215,7 @@ func TestFetchSchedulerRemoveQueueDropsPending(t *testing.T) {
 	defer release()
 	var dropped atomic.Int32
 	for range 3 {
-		scheduler.submitPrefetch(q, scheduledFetch{
+		scheduler.submit(q, priorityPrefetch, scheduledFetch{
 			owner: owner,
 			run:   func() { t.Error("a removed closure ran") },
 			drop:  func() { dropped.Add(1) },
@@ -223,7 +225,7 @@ func TestFetchSchedulerRemoveQueueDropsPending(t *testing.T) {
 	if got := dropped.Load(); got != 3 {
 		t.Fatalf("dropped = %d, want 3", got)
 	}
-	if scheduler.submitPrefetch(q, scheduledFetch{owner: owner, run: func() {}}) {
+	if scheduler.submit(q, priorityPrefetch, scheduledFetch{owner: owner, run: func() {}}) {
 		t.Fatal("a removed queue accepted a closure")
 	}
 }
@@ -262,9 +264,9 @@ func TestFetchSchedulerStopSettlesAcceptedTasks(t *testing.T) {
 
 func submitEither(s *FetchScheduler, q *prefetchQueue, demand bool, f scheduledFetch) bool {
 	if demand {
-		return s.submitDemand(f)
+		return s.submit(nil, priorityDemand, f)
 	}
-	return s.submitPrefetch(q, f)
+	return s.submit(q, priorityPrefetch, f)
 }
 
 // TestSchedulerRushedStopDropsQueued proves a stop whose budget is already
@@ -276,7 +278,7 @@ func TestSchedulerRushedStopDropsQueued(t *testing.T) {
 	q := scheduler.newQueue(zeroLead)
 
 	started := make(chan struct{})
-	if !scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {
+	if !scheduler.submit(nil, priorityDemand, scheduledFetch{owner: owner, run: func() {
 		close(started)
 		<-schedGroup.Context().Done()
 	}}) {
@@ -346,7 +348,7 @@ func TestCloseWhileSubmittingRace(t *testing.T) {
 	if got, want := settled.Load(), accepted.Load(); got != want {
 		t.Fatalf("settled = %d, accepted = %d", got, want)
 	}
-	if scheduler.submitDemand(scheduledFetch{owner: owner, run: func() {}}) {
+	if scheduler.submit(nil, priorityDemand, scheduledFetch{owner: owner, run: func() {}}) {
 		t.Error("submit after stop was accepted")
 	}
 	if snap := root.Snapshot(); len(snap) != 0 {

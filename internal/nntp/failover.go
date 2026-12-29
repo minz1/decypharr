@@ -217,7 +217,7 @@ func (c *Client) executeState(
 		if err := ctx.Err(); err != nil {
 			return st.answer(c.providers, lastEvent{kind: eventCtx}), st, err
 		}
-		conn, provider, err := c.acquireForFailover(ctx, workload, &st)
+		conn, provider, err := c.acquirePaced(ctx, workload, &st)
 		if err != nil {
 			lastErr = err
 			ev = lastEvent{kind: eventAcquireBreak, outcome: classifyAttempt(err)}
@@ -260,9 +260,7 @@ func (c *Client) runAttempt(
 	fn func(conn *Connection) error,
 ) (attemptOutcome, commandResult, error) {
 	conn.commandResult = commandResult{}
-	if workload != WorkloadStreamDemand {
-		conn.paceCtx = ctx
-	}
+	conn.paceCtx = paceOf(ctx, workload)
 	err := c.safeExecute(conn, fn)
 	conn.paceCtx = nil
 	cmd := conn.commandResult

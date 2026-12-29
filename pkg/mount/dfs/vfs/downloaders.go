@@ -1,6 +1,7 @@
 package vfs
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -102,11 +103,7 @@ type Downloaders struct {
 	lastErr    error
 	closed     bool
 
-	runStart int64
-	runEnd   int64
-	rate     int64
-	rateOff  int64
-	rateAt   time.Time
+	run *readRun
 
 	// stopping is true while StopAll() is tearing down the current session.
 	// It blocks the idle-restart path from spinning up a fresh kicker before
@@ -137,10 +134,6 @@ type Downloaders struct {
 	// it. Fills this gate misses are rescued by the active-waiter ticker.
 	// Recomputed under dls.mu whenever the waiter set changes.
 	minWaiterEnd atomic.Int64
-
-	// lastPoke is the read offset keepAhead last extended the frontier from;
-	// -1 means "poke on the next read".
-	lastPoke atomic.Int64
 
 	// Idle timeout tracking
 	lastActivity atomic.Int64  // Unix nano timestamp of last download activity
@@ -181,9 +174,9 @@ func NewDownloaders(g *task.Group, mgr Backend, item *CacheItem, cfg *fuseconfig
 		client:        cfg.Client,
 		// streamID is populated lazily when the first read occurs.
 		streamID: "",
+		run:      newReadRun(),
 	}
 	dls.minWaiterEnd.Store(math.MaxInt64)
-	dls.lastPoke.Store(-1)
 	dls.touchActivity() // Initialize activity timestamp
 
 	// Background kicker to handle stalled waiters and idle detection
@@ -231,6 +224,7 @@ func (dls *Downloaders) untrackStreamLocked() {
 // waiter represents a caller waiting for a range to be downloaded.
 type waiter struct {
 	r       ranges.Range
+	run     *readRun
 	errChan chan<- error
 	// priority marks a latency-sensitive read (e.g. ffprobe's near-EOF moov
 	// seek). Priority waiters spawn a dedicated small-chunk downloader with no
@@ -267,6 +261,7 @@ type downloader struct {
 	session manager.StreamReader
 
 	readAhead *reader.ReadAhead
+	urgency   *reader.Priority
 
 	wg sync.WaitGroup
 
@@ -394,30 +389,43 @@ func (c *batchCopier) step() error {
 	return rerr
 }
 
-// waiterReadLimit returns how many bytes this downloader may request before it
-// reaches the earliest parked reader's end offset. Zero means this downloader
-// cannot currently advance that waiter and may use throughput-sized batches.
-func (dls *Downloaders) waiterReadLimit(off int64) int64 {
-	if dls.waiterCount.Load() <= 0 {
-		return 0
+// waiterReadLimitLocked returns how many bytes a downloader at off may request
+// before it reaches the earliest parked reader it is about to serve. Zero
+// means it serves none and may use throughput-sized batches. Caller holds
+// dls.mu.
+func (dls *Downloaders) waiterReadLimitLocked(off int64) int64 {
+	window := dls.downloaderMatchWindowLocked()
+	var limit int64
+	for _, w := range dls.waiters {
+		end := w.r.End()
+		if end <= off || w.r.Pos >= off+window {
+			continue
+		}
+		if limit == 0 || end-off < limit {
+			limit = end - off
+		}
 	}
-	end := dls.minWaiterEnd.Load()
-	if end == math.MaxInt64 || end <= off {
-		return 0
+	return limit
+}
+
+func (dls *Downloaders) raiseServingLocked() {
+	for _, dl := range dls.dls {
+		if _, off := dl.getRange(); dls.waiterReadLimitLocked(off) > 0 {
+			dl.urgency.SetWaiting(true)
+		}
 	}
-	return end - off
 }
 
 // keepAhead extends the download frontier past a read that was served from
 // cache. Warm sequential playback calls this on every read, so it is gated on
 // read position: only a seek or readAheadPokeInterval of progress takes the
 // coordinator lock.
-func (dls *Downloaders) keepAhead(off, length int64) {
-	last := dls.lastPoke.Load()
+func (dls *Downloaders) keepAhead(run *readRun, off, length int64) {
+	last := run.lastPoke.Load()
 	if last >= 0 && off >= last && off-last < readAheadPokeInterval {
 		return
 	}
-	if !dls.lastPoke.CompareAndSwap(last, off) {
+	if !run.lastPoke.CompareAndSwap(last, off) {
 		return
 	}
 
@@ -430,12 +438,14 @@ func (dls *Downloaders) keepAhead(off, length int64) {
 		return
 	}
 	dls.restartKickerIfIdleLocked()
-	_ = dls.ensureDownloaderLocked(ranges.Range{Pos: off, Size: length}, false)
+	r := ranges.Range{Pos: off, Size: length}
+	run.trackLocked(r)
+	_ = dls.ensureDownloaderLocked(run, r, false)
 }
 
 // Download blocks until the range r is on disk, or until ctx is canceled.
 func (dls *Downloaders) Download(ctx context.Context, r ranges.Range) error {
-	_, err := dls.DownloadWithPriority(ctx, r, false)
+	_, err := dls.downloadFor(ctx, dls.run, r, false)
 	return err
 }
 
@@ -447,6 +457,15 @@ func (dls *Downloaders) Download(ctx context.Context, r ranges.Range) error {
 // The bool reports whether r was already fully cached when the call was
 // made, checked under dls.mu.
 func (dls *Downloaders) DownloadWithPriority(ctx context.Context, r ranges.Range, priority bool) (bool, error) {
+	return dls.downloadFor(ctx, dls.run, r, priority)
+}
+
+func (dls *Downloaders) downloadFor(
+	ctx context.Context,
+	run *readRun,
+	r ranges.Range,
+	priority bool,
+) (bool, error) {
 	// Circuit breaker: reject immediately if circuit is open
 	if dls.isCircuitOpen() {
 		lastErr := dls.getLastErr()
@@ -478,10 +497,13 @@ func (dls *Downloaders) DownloadWithPriority(ctx context.Context, r ranges.Range
 
 	dls.restartKickerIfIdleLocked()
 	dls.ensureStreamTrackedLocked()
+	if !priority {
+		run.trackLocked(r)
+	}
 
 	// Fast path: already have it
 	if dls.item.HasRange(r) {
-		if ensureDownloaderLockedErr := dls.ensureDownloaderLocked(r, priority); ensureDownloaderLockedErr != nil {
+		if ensureDownloaderLockedErr := dls.ensureDownloaderLocked(run, r, priority); ensureDownloaderLockedErr != nil {
 			dls.mu.Unlock()
 			return true, ensureDownloaderLockedErr
 		}
@@ -490,19 +512,20 @@ func (dls *Downloaders) DownloadWithPriority(ctx context.Context, r ranges.Range
 	}
 	// Create waiter channel
 	errChan := make(chan error, 1)
-	dls.waiters = append(dls.waiters, waiter{r: r, errChan: errChan, priority: priority})
+	dls.waiters = append(dls.waiters, waiter{r: r, run: run, errChan: errChan, priority: priority})
 	dls.waiterCount.Add(1)
 	if end := r.End(); end < dls.minWaiterEnd.Load() {
 		dls.minWaiterEnd.Store(end)
 	}
 
 	// Ensure downloader running
-	if ensureDownloaderLockedErr := dls.ensureDownloaderLocked(r, priority); ensureDownloaderLockedErr != nil {
+	if ensureDownloaderLockedErr := dls.ensureDownloaderLocked(run, r, priority); ensureDownloaderLockedErr != nil {
 		// Remove our waiter on error
 		dls.removeWaiterLocked(errChan)
 		dls.mu.Unlock()
 		return false, ensureDownloaderLockedErr
 	}
+	dls.raiseServingLocked()
 
 	dls.mu.Unlock()
 
@@ -550,11 +573,16 @@ func isProbeRead(off, length, fileSize int64) bool {
 // under high load does not surface as a hard read error to ffprobe. It fails
 // fast (no retry) on cancellation, an open circuit breaker, or a non-transient
 // error — retrying those would only spin.
-func (dls *Downloaders) DownloadWithRetry(ctx context.Context, r ranges.Range, priority bool) (bool, error) {
+func (dls *Downloaders) DownloadWithRetry(
+	ctx context.Context,
+	run *readRun,
+	r ranges.Range,
+	priority bool,
+) (bool, error) {
 	var hit bool
 	var err error
 	for attempt := range downloadRetryAttempts {
-		if hit, err = dls.DownloadWithPriority(ctx, r, priority); err == nil {
+		if hit, err = dls.downloadFor(ctx, run, r, priority); err == nil {
 			return hit, nil
 		}
 		if ctx.Err() != nil || dls.isCircuitOpen() || !customerror.IsRetriableError(err) {
@@ -606,20 +634,20 @@ func (dls *Downloaders) getLastErr() error {
 // It extends the requested range by readAheadSize before clipping to missing
 // data, so the downloader's target always stays ahead of the read position.
 // The downloader idle timeout naturally limits waste on probes/seeks.
-func (dls *Downloaders) ensureDownloaderLocked(r ranges.Range, priority bool) error {
+func (dls *Downloaders) ensureDownloaderLocked(run *readRun, r ranges.Range, priority bool) error {
 	// Priority reads fetch only the missing bytes they actually need (no
 	// read-ahead extension) so they complete and release the connection fast.
 	// Bulk reads extend by read-ahead then clip to actual missing bytes.
 	if priority {
 		r = dls.item.FindMissing(r)
 	} else {
-		r = dls.extendAndFindMissingRangeLocked(r)
+		r = dls.extendAndFindMissingRangeLocked(run, r)
 	}
 
 	// If the requested range + read-ahead is already present, we just need
 	// to kick an existing downloader to prevent idle timeout. No new download needed.
 	if r.IsEmpty() {
-		dls.kickExistingDownloaderLocked(r.Pos)
+		dls.kickExistingDownloaderLocked(run, r.Pos)
 		return nil
 	}
 
@@ -639,6 +667,7 @@ func (dls *Downloaders) ensureDownloaderLocked(r ranges.Range, priority bool) er
 	if dl := dls.findDownloaderForPosLocked(r.Pos); dl != nil {
 		// Extend existing downloader
 		dl.setMaxOffset(targetEnd)
+		dl.followLocked(run)
 		return nil
 	}
 
@@ -655,7 +684,7 @@ func (dls *Downloaders) ensureDownloaderLocked(r ranges.Range, priority bool) er
 		dls.retireAbandonedLocked(r.Pos)
 	}
 
-	return dls.newDownloaderLocked(r, targetEnd, priority)
+	return dls.newDownloaderLocked(run, r, targetEnd, priority)
 }
 
 // retireAbandonedLocked stops downloaders that no longer serve the read
@@ -692,47 +721,16 @@ func (dls *Downloaders) retireAbandonedLocked(pos int64) {
 
 // extendAndFindMissingRangeLocked expands a request by read-ahead and returns
 // only the missing tail that must be downloaded.
-func (dls *Downloaders) extendAndFindMissingRangeLocked(r ranges.Range) ranges.Range {
+func (dls *Downloaders) extendAndFindMissingRangeLocked(run *readRun, r ranges.Range) ranges.Range {
 	bufferWindow := dls.readAheadSize
 	if bufferWindow <= 0 {
 		bufferWindow = dls.chunkSize * defaultReadAheadChunks
 	}
-	dls.trackReadLocked(r)
-
-	r.Size += min(bufferWindow, dls.readAheadWindowLocked())
+	r.Size += min(bufferWindow, run.windowLocked())
 	if r.Pos+r.Size > dls.item.info.Size {
 		r.Size = dls.item.info.Size - r.Pos
 	}
 	return dls.item.FindMissing(r)
-}
-
-func (dls *Downloaders) trackReadLocked(r ranges.Range) {
-	now := time.Now()
-	if r.Pos < dls.runStart || r.Pos > dls.runEnd+downloaderWindow {
-		dls.runStart, dls.runEnd = r.Pos, r.End()
-		dls.rateOff, dls.rateAt = dls.runEnd, now
-	}
-	if dls.rateAt.IsZero() {
-		dls.rateOff, dls.rateAt = dls.runEnd, now
-	}
-	dls.runEnd = max(dls.runEnd, r.End())
-	elapsed := now.Sub(dls.rateAt)
-	if elapsed < readRatePeriod {
-		return
-	}
-	rate := int64(float64(dls.runEnd-dls.rateOff) / elapsed.Seconds())
-	if dls.rate > 0 {
-		rate = (rateHistoryWeight*dls.rate + rate) / rateSmoothingTotal
-	}
-	dls.rate, dls.rateOff, dls.rateAt = rate, dls.runEnd, now
-}
-
-func (dls *Downloaders) readAheadWindowLocked() int64 {
-	window := max(readAheadRampFactor*(dls.runEnd-dls.runStart), minReadAhead)
-	if dls.rate > 0 {
-		window = min(window, max(dls.rate*int64(readAheadTime/time.Second), minReadAhead))
-	}
-	return window
 }
 
 func (dls *Downloaders) downloaderMatchWindowLocked() int64 {
@@ -756,17 +754,18 @@ func (dls *Downloaders) findDownloaderForPosLocked(pos int64) *downloader {
 
 // kickExistingDownloaderLocked kicks a nearby downloader to prevent idle timeout.
 // Caller must hold dls.mu.
-func (dls *Downloaders) kickExistingDownloaderLocked(pos int64) {
+func (dls *Downloaders) kickExistingDownloaderLocked(run *readRun, pos int64) {
 	dl := dls.findDownloaderForPosLocked(pos)
 	if dl == nil {
 		return
 	}
 	_, offset := dl.getRange()
 	dl.setMaxOffset(offset) // kick without extending
+	dl.followLocked(run)
 }
 
 // newDownloaderLocked creates and starts a new downloader.
-func (dls *Downloaders) newDownloaderLocked(r ranges.Range, targetEnd int64, priority bool) error {
+func (dls *Downloaders) newDownloaderLocked(run *readRun, r ranges.Range, targetEnd int64, priority bool) error {
 	baseChunk := dls.chunkSize
 	if baseChunk <= 0 {
 		baseChunk = defaultChunkSize
@@ -782,15 +781,18 @@ func (dls *Downloaders) newDownloaderLocked(r ranges.Range, targetEnd int64, pri
 	// without having to cancel the shared dls.ctx.
 	dlCtx, dlCancel := context.WithCancel(dls.ctx)
 	readAhead := &reader.ReadAhead{}
-	readAhead.Set(dls.runEnd, targetEnd, dls.rate)
+	readAhead.Set(run.end, targetEnd, run.rate)
+	urgency := reader.NewReadAheadPriority()
+	urgency.SetWaiting(dls.waiterReadLimitLocked(r.Pos) > 0)
 
 	dl := &downloader{
 		dls:              dls,
 		quit:             make(chan struct{}),
 		kick:             make(chan struct{}, 1),
-		ctx:              reader.WithReadAhead(dlCtx, readAhead),
+		ctx:              reader.WithPriority(reader.WithReadAhead(dlCtx, readAhead), urgency),
 		cancel:           dlCancel,
 		readAhead:        readAhead,
+		urgency:          urgency,
 		start:            r.Pos,
 		offset:           r.Pos,
 		maxOffset:        targetEnd,
@@ -945,11 +947,12 @@ func (dls *Downloaders) kickWaiters() {
 
 	dls.removeClosed()
 	for _, w := range remaining {
+		run := cmp.Or(w.run, dls.run)
 		var missing ranges.Range
 		if w.priority {
 			missing = dls.item.FindMissing(w.r)
 		} else {
-			missing = dls.extendAndFindMissingRangeLocked(w.r)
+			missing = dls.extendAndFindMissingRangeLocked(run, w.r)
 		}
 		if missing.IsEmpty() {
 			continue
@@ -957,7 +960,7 @@ func (dls *Downloaders) kickWaiters() {
 		if dls.findDownloaderForPosLocked(missing.Pos) != nil {
 			continue
 		}
-		_ = dls.ensureDownloaderLocked(w.r, w.priority)
+		_ = dls.ensureDownloaderLocked(run, w.r, w.priority)
 		break
 	}
 }
@@ -1516,7 +1519,7 @@ func (dl *downloader) streamChunk(start, end int64) (int64, error) {
 	// it. Checking only after Read is too late for Usenet: ReadAtContext waits
 	// for every segment covering the supplied slice.
 	err = copyBatched(writer, stream, missingRange.Size, dl.batchBuf(missingRange.Size), func() int64 {
-		return dl.dls.waiterReadLimit(writer.offset)
+		return dl.nextReadLimit(writer.offset)
 	})
 	// io.EOF is successful only when the session delivered the whole missing
 	// range, or when cacheWriter deliberately stopped after skipping cached
@@ -1590,11 +1593,7 @@ func (dl *downloader) setMaxOffset(target int64) {
 	if advanced {
 		dl.maxOffset = target
 	}
-	end := dl.maxOffset
 	dl.mu.Unlock()
-	if dl.readAhead != nil {
-		dl.readAhead.Set(dl.dls.runEnd, end, dl.dls.rate)
-	}
 
 	// A no-advance call is just a keepalive; rate-limit those kicks so
 	// cached reads don't wake the downloader each time. One per second still
@@ -1610,6 +1609,27 @@ func (dl *downloader) setMaxOffset(target int64) {
 	case dl.kick <- struct{}{}:
 	default:
 	}
+}
+
+func (dl *downloader) followLocked(run *readRun) {
+	if dl.readAhead == nil {
+		return
+	}
+	dl.mu.Lock()
+	end := dl.maxOffset
+	dl.mu.Unlock()
+	dl.readAhead.Set(run.end, end, run.rate)
+}
+
+func (dl *downloader) nextReadLimit(off int64) int64 {
+	if dl.dls.waiterCount.Load() <= 0 && !dl.urgency.Waiting() {
+		return 0
+	}
+	dl.dls.mu.Lock()
+	defer dl.dls.mu.Unlock()
+	limit := dl.dls.waiterReadLimitLocked(off)
+	dl.urgency.SetWaiting(limit > 0)
+	return limit
 }
 
 func (dl *downloader) adjustChunkSize(chunkLen, _ int64, success bool) {

@@ -615,7 +615,10 @@ func (u *Usenet) buildEntry(
 
 // entryKey is the cache key of one file at one retention tier.
 func entryKey(nzoID, filename string, retention Retention) string {
-	baseKey := fsKey(nzoID, filename)
+	return retentionKey(fsKey(nzoID, filename), retention)
+}
+
+func retentionKey(baseKey string, retention Retention) string {
 	switch retention {
 	case RetentionRewind:
 		return baseKey + "::rewind"
@@ -647,6 +650,10 @@ func (u *Usenet) getOrCreateEntry(
 	}
 	defer leave()
 
+	if failedErr := u.checkNotFailed(fsKey(nzoID, filename)); failedErr != nil {
+		return nil, failedErr
+	}
+
 	// Fast path: entry already exists and isn't being torn down. acquire() (a
 	// CAS, not a blind Add) is what closes the race against cleanupIdleFS:
 	// once the janitor claims an idle entry no new reference can be taken, so
@@ -662,7 +669,7 @@ func (u *Usenet) getOrCreateEntry(
 	}
 
 	// Pre-checks
-	if preStreamChecksErr := u.preStreamChecks(file); preStreamChecksErr != nil {
+	if preStreamChecksErr := preStreamChecks(file); preStreamChecksErr != nil {
 		return nil, preStreamChecksErr
 	}
 
@@ -1069,61 +1076,30 @@ func (u *Usenet) getFile(nzoID, filename string) (*storage.NZBFile, error) {
 	return file, nil
 }
 
-const (
-	failedFileRetry    = 30 * time.Minute
-	failedFileMaxRetry = 24 * time.Hour
-)
-
-type failedFile struct {
-	err   error
-	wait  time.Duration
-	until time.Time
-}
-
-func (f failedFile) expired(now time.Time) bool {
-	return !now.Before(f.until.Add(failedFileMaxRetry))
-}
-
-func (u *Usenet) markFailed(key string, err error) {
-	now := time.Now()
-	u.failedFiles.Compute(key, func(old failedFile, loaded bool) (failedFile, xsync.ComputeOp) {
-		wait := failedFileRetry
-		switch {
-		case !loaded || old.expired(now):
-		case now.Before(old.until):
-			return old, xsync.CancelOp
-		default:
-			wait = min(old.wait+old.wait, failedFileMaxRetry)
-		}
-		return failedFile{err: err, wait: wait, until: now.Add(wait)}, xsync.UpdateOp
-	})
-}
-
-func (u *Usenet) preStreamChecks(file *storage.NZBFile) error {
-	// Check if we have Segments
+func preStreamChecks(file *storage.NZBFile) error {
 	if len(file.Segments) == 0 {
 		return fmt.Errorf("file has no Segments: %s", file.Name)
 	}
-
-	// Check if file was marked as failed previously
-	key := fsKey(file.NzbID, file.Name)
-	if failed, ok := u.failedFiles.Load(key); ok {
-		now := time.Now()
-		if failed.expired(now) {
-			u.failedFiles.Delete(key)
-			return nil
-		}
-		if !now.Before(failed.until) {
-			return nil
-		}
-		cause := failed.err
-		if nntp.IsArticleNotFoundError(cause) || customerror.IsArticleNotFoundError(cause) {
-			return customerror.NewArticleNotFoundError(cause)
-		}
-		return customerror.NewSilentError(cause).Permanent()
-	}
-
 	return nil
+}
+
+type trackedCursor struct {
+	reader.ReadCursor
+
+	u          *Usenet
+	failureKey string
+}
+
+func (c trackedCursor) ReadAtContext(ctx context.Context, p []byte, off int64) (int, error) {
+	c.u.coolingDown(c.failureKey)
+	n, err := c.ReadCursor.ReadAtContext(ctx, p, off)
+	if n > 0 {
+		c.u.markRecovered(c.failureKey, off, int64(n))
+	}
+	if err != nil && ctx.Err() == nil && nntp.IsArticleNotFoundError(err) {
+		c.u.markFailed(c.failureKey, err)
+	}
+	return n, err
 }
 
 // FileHandle is a pull-based handle over one usenet file, backed by the
@@ -1131,12 +1107,12 @@ func (u *Usenet) preStreamChecks(file *storage.NZBFile) error {
 // refcount for its lifetime (blocking idle teardown) and releases it on
 // Close.
 type FileHandle struct {
-	u          *Usenet
-	failureKey string
-	entry      *fsEntry
-	cursor     reader.ReadCursor
-	size       int64
-	closed     atomic.Bool
+	u      *Usenet
+	entry  *fsEntry
+	cursor reader.ReadCursor
+	reads  trackedCursor
+	size   int64
+	closed atomic.Bool
 }
 
 // OpenFile opens a pull-based handle for one file of an NZB. The returned
@@ -1165,11 +1141,11 @@ func (u *Usenet) OpenFileWithRetention(
 		cursor.FollowReadAhead(ahead)
 	}
 	return &FileHandle{
-		u:          u,
-		failureKey: fsKey(nzoID, filename),
-		entry:      entry,
-		cursor:     cursor,
-		size:       size,
+		u:      u,
+		entry:  entry,
+		cursor: cursor,
+		reads:  trackedCursor{ReadCursor: cursor, u: u, failureKey: fsKey(nzoID, filename)},
+		size:   size,
 	}, nil
 }
 
@@ -1183,12 +1159,11 @@ func (h *FileHandle) ReadAtContext(ctx context.Context, p []byte, off int64) (in
 		return 0, io.ErrClosedPipe
 	}
 	h.entry.lastAccessed.Store(time.Now().Unix())
-	n, err := h.cursor.ReadAtContext(ctx, p, off)
-	if err != nil && ctx != nil && ctx.Err() != nil {
+	n, err := h.reads.ReadAtContext(ctx, p, off)
+	if err != nil && ctx.Err() != nil {
 		return n, ctx.Err()
 	}
 	if err != nil && nntp.IsArticleNotFoundError(err) {
-		h.u.markFailed(h.failureKey, err)
 		return n, customerror.NewArticleNotFoundError(err)
 	}
 	return n, err
@@ -1279,7 +1254,7 @@ func (u *Usenet) Stream(ctx context.Context, nzoID, filename string, start, end 
 	}
 
 	// Each Stream call is one consumer with its own cursor.
-	cursor := readerAt.OpenCursor()
+	cursor := trackedCursor{ReadCursor: readerAt.OpenCursor(), u: u, failureKey: fsKey(nzoID, filename)}
 	defer cursor.Close()
 	cursor.Prefetch(ctx, rangeStart, prefetchLen)
 
@@ -1295,10 +1270,8 @@ func (u *Usenet) Stream(ctx context.Context, nzoID, filename string, start, end 
 		return ctx.Err()
 	}
 
-	// Mark file as failed if article not found (permanent error)
+	// Wrap error to mark as permanent
 	if err != nil && nntp.IsArticleNotFoundError(err) {
-		u.markFailed(fsKey(nzoID, filename), err)
-		// Wrap error to mark as permanent
 		return customerror.NewArticleNotFoundError(err)
 	}
 

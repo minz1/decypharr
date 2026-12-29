@@ -12,8 +12,8 @@ const (
 	holeEdgeBytes  = 8 << 20
 )
 
-func (sf *SegmentFetcher) fillHole(segIdx int, err error) bool {
-	if sf.config.FailOnMissing || !nntp.IsArticleNotFoundError(err) || !sf.cache.reserveHole(segIdx) {
+func (sf *SegmentFetcher) fillHole(segIdx int, answer nntp.Answer, err error) bool {
+	if sf.config.FailOnMissing || answer.Kind() != nntp.AnswerMissing || !sf.cache.reserveHole(segIdx) {
 		return false
 	}
 	writer := sf.cache.StreamWriter(segIdx)

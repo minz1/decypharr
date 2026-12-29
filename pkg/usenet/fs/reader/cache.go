@@ -54,7 +54,6 @@ type SegmentCache struct {
 	consumeRate   atomic.Int64
 	rateOff       atomic.Int64
 	rateAt        atomic.Int64
-	playback      atomic.Pointer[ReadAhead]
 
 	holeMu    sync.Mutex
 	holes     map[int]bool
@@ -323,7 +322,7 @@ func (sc *SegmentCache) SegmentDataSize(segIdx int) int64 {
 	return size
 }
 
-// SegmentWriter is the contract doFetch uses to stream a segment body into
+// SegmentWriter is the contract the fetcher uses to stream a segment body into
 // the cache. Exactly one of Finalize/Discard is called per writer.
 type SegmentWriter interface {
 	Write(p []byte) (int, error)

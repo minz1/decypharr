@@ -21,12 +21,14 @@ func newReadAheadDownloaders(t *testing.T) *Downloaders {
 		item:          newTestItem(t, 1024*testMiB),
 		chunkSize:     16 * testMiB,
 		readAheadSize: 128 * testMiB,
+		run:           newReadRun(),
 	}
 }
 
 func (dls *Downloaders) windowAt(pos int64) int64 {
 	r := ranges.Range{Pos: pos, Size: 128 * testKiB}
-	return dls.extendAndFindMissingRangeLocked(r).End() - r.End()
+	dls.run.trackLocked(r)
+	return dls.extendAndFindMissingRangeLocked(dls.run, r).End() - r.End()
 }
 
 func TestReadAheadGrowsWithSequentialRun(t *testing.T) {
@@ -65,11 +67,11 @@ func TestReadAheadHoldsTimeAtTheReadRate(t *testing.T) {
 	if got := dls.windowAt(40 * testMiB); got != dls.readAheadSize {
 		t.Fatalf("window before the rate is known = %d, want %d", got, dls.readAheadSize)
 	}
-	dls.rate = 500 * testKiB
+	dls.run.rate = 500 * testKiB
 	if got, want := dls.windowAt(41*testMiB), 60*500*testKiB; got != want {
 		t.Fatalf("window at 500KB/s = %d, want 60 seconds, %d", got, want)
 	}
-	dls.rate = 1
+	dls.run.rate = 1
 	if got := dls.windowAt(42 * testMiB); got != minReadAhead {
 		t.Fatalf("window at 1 B/s = %d, want %d", got, minReadAhead)
 	}
@@ -80,21 +82,21 @@ func TestReadRateFollowsReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dls := newReadAheadDownloaders(t)
 		read := func(pos, size int64) {
-			dls.extendAndFindMissingRangeLocked(ranges.Range{Pos: pos, Size: size})
+			dls.run.trackLocked(ranges.Range{Pos: pos, Size: size})
 		}
 		read(0, testMiB)
 		time.Sleep(2 * time.Second)
 		read(testMiB, 3*testMiB)
-		if got := dls.rate; got != 2*testMiB {
+		if got := dls.run.rate; got != 2*testMiB {
 			t.Fatalf("rate = %d B/s, want %d", got, 2*testMiB)
 		}
 		read(500*testMiB, testMiB)
-		if got := dls.rate; got != 2*testMiB {
+		if got := dls.run.rate; got != 2*testMiB {
 			t.Fatalf("rate after a seek = %d B/s, want it kept", got)
 		}
 		time.Sleep(time.Second)
 		read(501*testMiB, 6*testMiB)
-		if got := dls.rate; got != 3*testMiB {
+		if got := dls.run.rate; got != 3*testMiB {
 			t.Fatalf("smoothed rate = %d B/s, want %d", got, 3*testMiB)
 		}
 	})
@@ -161,7 +163,7 @@ func TestSourceReadsAheadOnlyToTheCacheWindow(t *testing.T) {
 		t.Fatal(downloadErr)
 	}
 	dls.mu.Lock()
-	extendErr := dls.ensureDownloaderLocked(next, false)
+	extendErr := dls.ensureDownloaderLocked(dls.run, next, false)
 	dls.mu.Unlock()
 	if extendErr != nil {
 		t.Fatal(extendErr)

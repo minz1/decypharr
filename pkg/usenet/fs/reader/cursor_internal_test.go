@@ -13,6 +13,11 @@ import (
 // pre-filled demand segments, so reads never need the network.
 func newTestReader(t *testing.T, segCount int) *StreamingReader {
 	t.Helper()
+	return newTestReaderOn(t, segCount, newParkedScheduler(t))
+}
+
+func newTestReaderOn(t *testing.T, segCount int, scheduler *FetchScheduler) *StreamingReader {
+	t.Helper()
 	const segSize = int64(1000)
 	segs := make([]SegmentMeta, segCount)
 	for i := range segs {
@@ -27,7 +32,7 @@ func newTestReader(t *testing.T, segCount int) *StreamingReader {
 	cfg := DefaultConfig()
 	cfg.DiskPath = t.TempDir()
 	cfg.PrefetchAhead = 4
-	cfg.Scheduler = newParkedScheduler(t)
+	cfg.Scheduler = scheduler
 
 	stats := &Stats{}
 	cache, err := newTestSegmentCache(t, segs, cfg, stats, zerolog.Nop())
