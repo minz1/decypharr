@@ -278,6 +278,20 @@ type failures struct {
 	downloadID string
 }
 
+func failNotRunning(ctx context.Context, tx *sql.Tx, grabID, arr, downloadID string) error {
+	running, err := count(ctx, tx, `SELECT count(*) FROM outbox_intents
+		WHERE kind = 'arr_fail' AND state = 'running'
+			AND payload_json ->> '$.arr' = :arr AND payload_json ->> '$.download_id' = :download`,
+		sql.Named("arr", arr), sql.Named("download", downloadID))
+	if err != nil {
+		return err
+	}
+	if running > 0 {
+		return &ConflictError{entityGrab, grabID, "an arr failure for this download is already in flight"}
+	}
+	return nil
+}
+
 func cancelFailures(ctx context.Context, tx *sql.Tx, now time.Time, which failures) error {
 	_, err := tx.ExecContext(ctx, `UPDATE outbox_intents SET state = 'cancelled', last_error = :reason,
 			updated_at_ns = :now

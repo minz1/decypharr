@@ -94,6 +94,9 @@ func (s *Store) CreateGrab(ctx context.Context, st grab.State, payloadJSON strin
 		if _, taken, findErr := findGrab(ctx, tx, st.ID); findErr != nil || taken {
 			return GrabSnapshot{}, firstError(findErr, &ConflictError{entityGrab, st.ID, "the id is taken"})
 		}
+		if err = noRunningFailure(ctx, tx, st); err != nil {
+			return GrabSnapshot{}, err
+		}
 		if err = insertGrab(ctx, tx, st, payload); err != nil {
 			return GrabSnapshot{}, err
 		}
@@ -102,6 +105,13 @@ func (s *Store) CreateGrab(ctx context.Context, st grab.State, payloadJSON strin
 		}
 		return mustFindGrab(ctx, tx, st.ID)
 	})
+}
+
+func noRunningFailure(ctx context.Context, tx *sql.Tx, st grab.State) error {
+	if st.Admission.OwningArr == "" {
+		return nil
+	}
+	return failNotRunning(ctx, tx, st.ID, st.Admission.OwningArr, st.LookupKey)
 }
 
 func replaceFailures(ctx context.Context, tx *sql.Tx, st grab.State) error {

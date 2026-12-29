@@ -48,15 +48,16 @@ func wantCurrent(tb testing.TB, s *Store, id int64, want bool, what string) {
 func TestAReplacementGrabIsNotFailedByAnOlderOne(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		lease bool
-		edit  func(*grab.NewParams)
-		want  IntentState
+		lease    bool
+		edit     func(*grab.NewParams)
+		conflict bool
+		want     IntentState
 	}{
-		"undelivered":      {false, unedited, IntentCancelled},
-		"in flight":        {true, unedited, IntentCancelled},
-		"another arr":      {true, byRadarr, IntentRunning},
-		"a manual grab":    {true, byHand, IntentRunning},
-		"another download": {true, func(p *grab.NewParams) { p.LookupKey = "other" }, IntentRunning},
+		"undelivered":      {false, unedited, false, IntentCancelled},
+		"in flight":        {true, unedited, true, IntentRunning},
+		"another arr":      {true, byRadarr, false, IntentRunning},
+		"a manual grab":    {true, byHand, false, IntentRunning},
+		"another download": {true, func(p *grab.NewParams) { p.LookupKey = "other" }, false, IntentRunning},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -66,11 +67,13 @@ func TestAReplacementGrabIsNotFailedByAnOlderOne(t *testing.T) {
 				lease(t, s, 5, 1)
 			}
 			before := listed(t, s, OutboxFilter{Kinds: []grab.IntentKind{grab.IntentArrFail}})[0]
-			if _, err := s.CreateGrab(
-				t.Context(),
-				sameDownload(t, "h", grab.ProtocolTorrent, tc.edit),
-				"",
-			); err != nil {
+			_, err := s.CreateGrab(t.Context(), sameDownload(t, "h", grab.ProtocolTorrent, tc.edit), "")
+			if tc.conflict {
+				wantConflict(t, err, name)
+				if _, found, getErr := s.GetGrab(t.Context(), "h"); getErr != nil || found {
+					t.Errorf("conflicted replacement grab was stored: %v, %v", found, getErr)
+				}
+			} else if err != nil {
 				t.Fatal(err)
 			}
 			checkOlderFailure(t, s, before.ID, tc.want)
