@@ -184,3 +184,30 @@ func TestAnErroredAddIsNotCalledUncached(t *testing.T) {
 		t.Fatalf("result = %+v", got)
 	}
 }
+
+func TestProtectedFloodBodyDoesNotTriggerCooldown(t *testing.T) {
+	t.Parallel()
+	wire := providertest.Serve(t, providertest.Routes{
+		addRoute: {providertest.Status(http.StatusServiceUnavailable, `{"success":false,"error":"floodDetected"}`)},
+	})
+	var paused time.Duration
+	config := wire.Config()
+	config.HTTP = pauseRecorder{base: config.HTTP, onPause: func(d time.Duration) { paused = d }}
+	c, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.Submit(t.Context(), providertest.Request())
+	providertest.Kind(t, got.Observation, outcome.ObsTransientError)
+	if paused != 0 {
+		t.Fatalf("paused = %v, want 0 on protected 503", paused)
+	}
+}
+
+type pauseRecorder struct {
+	base    provider.Doer
+	onPause func(time.Duration)
+}
+
+func (p pauseRecorder) Do(r *http.Request) (*http.Response, error) { return p.base.Do(r) }
+func (p pauseRecorder) Pause(d time.Duration)                      { p.onPause(d) }

@@ -10,48 +10,85 @@ import (
 
 const maxRestarts = 3
 
+type restartState struct {
+	completed int
+	inFlight  bool
+}
+
+type restartClaim uint8
+
+const (
+	restartProceed restartClaim = iota
+	restartBusy
+	restartExhausted
+)
+
 type restarts struct {
 	mu    sync.Mutex
-	spent map[string]int
+	state map[string]restartState
 }
 
-func (r *restarts) take(id string) bool {
+func (r *restarts) claim(id string) restartClaim {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.spent[id] >= maxRestarts {
-		return false
+	if r.state == nil {
+		r.state = map[string]restartState{}
 	}
-	r.spent[id]++
-	return true
+	st := r.state[id]
+	if st.completed >= maxRestarts {
+		return restartExhausted
+	}
+	if st.inFlight {
+		return restartBusy
+	}
+	st.inFlight = true
+	r.state[id] = st
+	return restartProceed
 }
 
-func (r *restarts) refund(id string) {
+func (r *restarts) finish(id string, succeeded bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.spent[id] > 0 {
-		r.spent[id]--
+	st, ok := r.state[id]
+	if !ok {
+		return
 	}
+	st.inFlight = false
+	if succeeded {
+		st.completed++
+	}
+	if st.completed == 0 && !st.inFlight {
+		delete(r.state, id)
+		return
+	}
+	r.state[id] = st
 }
 
 func (r *restarts) forget(id string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	delete(r.spent, id)
+	delete(r.state, id)
 }
 
 func (c *Client) nudge(ctx context.Context, id string, quiet provider.Reading) (provider.Reading, provider.Fault) {
-	if !c.restarts.take(id) {
+	switch c.restarts.claim(id) {
+	case restartExhausted:
 		quiet.State, quiet.Reason = provider.StateRejected, "AllDebrid found no peers after restarting the magnet"
 		return quiet, provider.Fault{}
+	case restartBusy:
+		quiet.State = provider.StateDownloading
+		return quiet, provider.Fault{}
+	case restartProceed:
 	}
 	_, fault := c.call(ctx, provider.PostForm("/v4/magnet/restart", url.Values{"id": {id}}))
 	if fault.Failed() {
-		c.restarts.refund(id)
+		c.restarts.finish(id, false)
 		if fault.Kind == provider.FaultThrottled {
 			fault.Kind = provider.FaultTransient
 		}
 		return provider.Reading{}, fault
 	}
+	c.restarts.finish(id, true)
 	quiet.State = provider.StateDownloading
 	return quiet, provider.Fault{}
 }

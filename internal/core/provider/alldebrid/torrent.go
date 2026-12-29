@@ -22,9 +22,6 @@ const (
 
 func (c *Client) read(ctx context.Context, id string) (provider.Reading, provider.Fault) {
 	reply, fault := c.call(ctx, provider.Get(statusPath, url.Values{"id": {id}}))
-	if fault.Kind == provider.FaultMissing {
-		c.restarts.forget(id)
-	}
 	if fault.Failed() {
 		return provider.Reading{}, fault
 	}
@@ -63,7 +60,6 @@ func (c *Client) read(ctx context.Context, id string) (provider.Reading, provide
 		}
 		return out, fault
 	}
-	c.restarts.forget(id)
 	return provider.Reading{}, provider.Fault{Kind: provider.FaultMissing, Reason: "AllDebrid lists no such magnet"}
 }
 

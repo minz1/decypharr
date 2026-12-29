@@ -20,6 +20,11 @@ func (c *Client) Submit(ctx context.Context, request provider.SubmitRequest) pro
 	if !request.Submittable() {
 		return provider.SubmitResult{}
 	}
+	unlock, err := c.queued.lock(ctx, request.InfoHash)
+	if err != nil {
+		return c.Refused(provider.TransientFault(err.Error()))
+	}
+	defer unlock()
 	if held, blocked := c.stillQueued(ctx, request.InfoHash); blocked {
 		return held
 	}
@@ -59,10 +64,10 @@ func pick(data wire.AddMagnetResponse, hash string) addedItem {
 }
 
 func (c *Client) refusedAdd(item addedItem, fault provider.Fault) provider.SubmitResult {
-	switch {
-	case item.torrentID > 0:
-		return c.Abandon(c.Added(strconv.Itoa(item.torrentID)), fault)
-	case item.queuedID > 0:
+	if id := cmp.Or(item.torrentID, item.id); id > 0 {
+		return c.Abandon(c.Added(strconv.Itoa(id)), fault)
+	}
+	if item.queuedID > 0 {
 		return c.hold(item.hash, c.Added(queuedPrefix+strconv.Itoa(item.queuedID)), fault)
 	}
 	return c.Refused(fault)

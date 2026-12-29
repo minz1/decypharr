@@ -2,6 +2,7 @@ package realdebrid
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -393,5 +394,28 @@ func TestAbsenceIsProvenAcrossPages(t *testing.T) {
 			placement.AddedAt = providertest.Epoch().Add(-time.Hour)
 			providertest.Kind(t, c.Poll(t.Context(), placement).Observation, tc.want)
 		})
+	}
+}
+
+func TestNoContentWithConflictingTotalHeadersIsUnsettled(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add(totalHeader, "0")
+		w.Header().Add(totalHeader, "5")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+	c, err := New(provider.Config{
+		AccountID: providertest.AccountID,
+		APIKey:    "test-key",
+		BaseURL:   srv.URL,
+		HTTP:      srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.List(t.Context())
+	if got.Settled {
+		t.Fatalf("listing = %+v, want unsettled", got)
 	}
 }

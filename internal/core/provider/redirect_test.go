@@ -70,6 +70,42 @@ func TestTheCallersClientKeepsItsRedirectPolicy(t *testing.T) {
 	}
 }
 
+func TestARedirectedDeleteNeverReachesItsTarget(t *testing.T) {
+	t.Parallel()
+	doers := map[string]func() provider.Doer{
+		"the standard client": func() provider.Doer { return &http.Client{} },
+		"the shared client": func() provider.Doer {
+			return request.New(zerolog.Nop(), nil, request.WithMaxRetries(0))
+		},
+	}
+	for name, build := range doers {
+		for _, status := range []int{http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+			t.Run(name+" "+http.StatusText(status), func(t *testing.T) {
+				t.Parallel()
+				reply := providertest.Redirect("/torrents/delete/OTHER")
+				reply.Status = status
+				wire := providertest.Serve(t, providertest.Routes{
+					"DELETE /torrents/delete/AB1":   {reply},
+					"DELETE /torrents/delete/OTHER": {providertest.Status(http.StatusNoContent, "")},
+				})
+				config := wire.Config()
+				config.HTTP = build()
+				client := providertest.Client(t, newRealDebrid, config)
+				placement := outcome.PlacementContext{
+					Provider:          "realdebrid",
+					AccountID:         providertest.AccountID,
+					ProviderTorrentID: "AB1",
+				}
+				got := client.DeleteTorrent(t.Context(), placement)
+				providertest.Kind(t, got, outcome.ObsTransientError)
+				if wire.Total() != 1 {
+					t.Fatalf("total requests = %d, want 1", wire.Total())
+				}
+			})
+		}
+	}
+}
+
 func newRealDebrid(config provider.Config) (provider.Client, error) { return realdebrid.New(config) }
 
 func newTorBox(config provider.Config) (provider.Client, error) { return torbox.New(config) }

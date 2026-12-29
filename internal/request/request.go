@@ -3,6 +3,7 @@ package request
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -149,6 +150,8 @@ func New(logger zerolog.Logger, tlsConfig *tls.Config, options ...ClientOption) 
 		client.httpClient.Transport = transport
 	}
 
+	client.httpClient.CheckRedirect = wrapCheckRedirect(client.httpClient.CheckRedirect)
+
 	// Create retryablehttp client
 	retryClient := retryablehttp.NewClient()
 	retryClient.HTTPClient = client.httpClient
@@ -226,10 +229,35 @@ func WithTransport(rt http.RoundTripper) ClientOption {
 	}
 }
 
-type singleAttemptKey struct{}
+type (
+	singleAttemptKey struct{}
+	noRedirectKey    struct{}
+)
 
 func (c *Client) DoOnce(req *http.Request) (*http.Response, error) {
 	return c.Do(req.WithContext(context.WithValue(req.Context(), singleAttemptKey{}, true)))
+}
+
+func (c *Client) DoNoRedirect(req *http.Request) (*http.Response, error) {
+	return c.Do(req.WithContext(context.WithValue(req.Context(), noRedirectKey{}, true)))
+}
+
+func wrapCheckRedirect(
+	prev func(req *http.Request, via []*http.Request) error,
+) func(req *http.Request, via []*http.Request) error {
+	const maxRedirects = 10
+	return func(req *http.Request, via []*http.Request) error {
+		if req.Context().Value(singleAttemptKey{}) != nil || req.Context().Value(noRedirectKey{}) != nil {
+			return http.ErrUseLastResponse
+		}
+		if prev != nil {
+			return prev(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
 }
 
 // Do performs an HTTP request with retries for certain status codes.

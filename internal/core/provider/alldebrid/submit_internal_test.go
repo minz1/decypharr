@@ -1,11 +1,15 @@
 package alldebrid
 
 import (
+	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/provider"
 	"github.com/sirrobot01/decypharr/internal/core/provider/providertest"
 )
 
@@ -310,3 +314,74 @@ func TestAnIncompleteTreeIsStillFinalizing(t *testing.T) {
 		})
 	}
 }
+
+func TestInFlightThirdRestartDoesNotRejectConcurrentPoll(t *testing.T) {
+	t.Parallel()
+	quiet := magnet(codeNoPeer, 5, "[]")
+	wire := providertest.Serve(t, providertest.Routes{
+		infoRoute:    {quiet},
+		restartRoute: {restarted(), restarted(), providertest.Status(http.StatusTooManyRequests, "")},
+	})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var restartCalls int
+	var mu sync.Mutex
+	config := wire.Config()
+	baseHTTP := config.HTTP
+	config.HTTP = doFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/v4/magnet/restart" {
+			mu.Lock()
+			restartCalls++
+			n := restartCalls
+			mu.Unlock()
+			if n == maxRestarts {
+				close(entered)
+				<-release
+			}
+		}
+		return baseHTTP.Do(r)
+	})
+	c, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll(t, c, outcome.ObsDownloading)
+	poll(t, c, outcome.ObsDownloading)
+
+	firstDone := make(chan provider.PollResult, 1)
+	go func() { firstDone <- c.Poll(t.Context(), held()) }()
+	<-entered
+
+	second := c.Poll(t.Context(), held())
+	providertest.Kind(t, second.Observation, outcome.ObsDownloading)
+	close(release)
+	first := <-firstDone
+	providertest.Kind(t, first.Observation, outcome.ObsTransientError)
+}
+
+func TestFresh404PreservesRestartBudget(t *testing.T) {
+	t.Parallel()
+	quiet := magnet(codeNoPeer, 5, "[]")
+	wire, c := client(t, providertest.Routes{
+		infoRoute: {
+			quiet, quiet, quiet,
+			providertest.Status(http.StatusNotFound, ""),
+			quiet,
+		},
+		restartRoute: {restarted()},
+	})
+	fresh := held()
+	fresh.AddedAt = providertest.Epoch().Add(-time.Second)
+	for range maxRestarts {
+		providertest.Kind(t, c.Poll(t.Context(), fresh).Observation, outcome.ObsDownloading)
+	}
+	providertest.Kind(t, c.Poll(t.Context(), fresh).Observation, outcome.ObsNotYetVisible)
+	providertest.Kind(t, c.Poll(t.Context(), fresh).Observation, outcome.ObsProviderRejected)
+	if sent := wire.Requests(restartRoute); len(sent) != maxRestarts {
+		t.Fatalf("restarts = %d, want %d", len(sent), maxRestarts)
+	}
+}
+
+type doFunc func(*http.Request) (*http.Response, error)
+
+func (f doFunc) Do(r *http.Request) (*http.Response, error) { return f(r) }

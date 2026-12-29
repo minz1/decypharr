@@ -63,7 +63,7 @@ func (c *Client) classify(reply provider.Reply) provider.Fault {
 }
 
 func (c *Client) refusal(code string, reply provider.Reply) provider.Fault {
-	if code == "floodDetected" {
+	if code == "floodDetected" && !reply.Protected() {
 		c.Cooldown(floodPause)
 	}
 	return reply.Explain(kindOf(code), "Debrid-Link: "+code)

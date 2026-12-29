@@ -275,6 +275,7 @@ func TestARedirectedListingDecidesNothing(t *testing.T) {
 func TestADeletedRowNeedsTimeAndASettledListing(t *testing.T) {
 	t.Parallel()
 	deleted := entry("TR1", "deleted", "0")
+	banned := entry("TR1", "banned", "0")
 	for name, tc := range map[string]struct {
 		rows []string
 		age  time.Duration
@@ -284,6 +285,8 @@ func TestADeletedRowNeedsTimeAndASettledListing(t *testing.T) {
 		"past the window":    {[]string{deleted}, time.Hour, outcome.ObsConfirmedAbsent},
 		"an unproven list":   {[]string{deleted, deleted}, time.Hour, outcome.ObsNotYetVisible},
 		"unproven and fresh": {[]string{deleted, deleted}, time.Second, outcome.ObsNotYetVisible},
+		"banned duplicate":   {[]string{banned, deleted}, time.Second, outcome.ObsNotYetVisible},
+		"banned settled age": {[]string{banned, deleted}, time.Hour, outcome.ObsNotYetVisible},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -28,6 +28,10 @@ type onceDoer interface {
 	DoOnce(request *http.Request) (*http.Response, error)
 }
 
+type noRedirectDoer interface {
+	DoNoRedirect(request *http.Request) (*http.Response, error)
+}
+
 type Call struct {
 	Method      string
 	Path        string
@@ -176,6 +180,9 @@ func (b *Base) Exchange(ctx context.Context, call Call) (Reply, Fault) {
 func (b *Base) send(request *http.Request, once bool) (*http.Response, error) {
 	if single, ok := b.config.HTTP.(onceDoer); ok && once {
 		return single.DoOnce(request)
+	}
+	if direct, ok := b.config.HTTP.(noRedirectDoer); ok {
+		return direct.DoNoRedirect(request)
 	}
 	return b.config.HTTP.Do(request)
 }

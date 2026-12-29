@@ -112,15 +112,17 @@ func (c *Client) read(ctx context.Context, id string) (provider.Reading, provide
 	if got.fault.Failed() {
 		return provider.Reading{}, got.fault
 	}
+	if !got.settled {
+		return provider.Reading{}, provider.Fault{
+			Kind: provider.FaultMissing, Reason: "Premiumize listing was unsettled",
+		}
+	}
 	for _, row := range got.transfers {
 		if row.ID != id {
 			continue
 		}
 		out := provider.Reading{Progress: progress(row.Progress)}
 		out.State, out.Reason = state(row.Status)
-		if out.State == provider.StateGone && !got.settled {
-			break
-		}
 		if out.State != provider.StateDownloaded {
 			return out, provider.Fault{}
 		}

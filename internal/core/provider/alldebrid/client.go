@@ -27,7 +27,7 @@ func New(config provider.Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{Base: base, restarts: restarts{spent: map[string]int{}}}, nil
+	return &Client{Base: base, restarts: restarts{state: map[string]restartState{}}}, nil
 }
 
 type apiError struct {
@@ -89,7 +89,11 @@ func (c *Client) Poll(ctx context.Context, placement outcome.PlacementContext) p
 	read := func(ctx context.Context) (provider.Reading, provider.Fault) {
 		return c.read(ctx, placement.ProviderTorrentID)
 	}
-	return c.Observe(ctx, placement, read, c.List)
+	result := c.Observe(ctx, placement, read, c.List)
+	if result.Observation.Kind() == outcome.ObsConfirmedAbsent {
+		c.restarts.forget(placement.ProviderTorrentID)
+	}
+	return result
 }
 
 func (c *Client) ResolveLink(

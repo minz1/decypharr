@@ -102,7 +102,10 @@ func (s *scan) distrust(reason string) {
 }
 
 func (s *scan) ended(totals []string) provider.ListResult {
-	if len(totals) > 0 && totals[0] != strconv.Itoa(s.rows) {
+	switch {
+	case len(totals) > 1:
+		s.distrust("the total count header is repeated")
+	case len(totals) == 1 && totals[0] != strconv.Itoa(s.rows):
 		s.distrust("no content, but the total count says there is more")
 	}
 	if s.total == unknown {
