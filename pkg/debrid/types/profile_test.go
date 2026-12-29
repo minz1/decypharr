@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
@@ -41,26 +42,28 @@ func TestProfileCacheIsConcurrentAndCopies(t *testing.T) {
 
 func TestProfileCacheRefreshesAfterTTLAndKeepsErrorsUncached(t *testing.T) {
 	t.Parallel()
-	var cache types.ProfileCache
-	failure := errors.New("unavailable")
-	if _, err := cache.Get(
-		time.Hour,
-		func() (*types.Profile, error) { return nil, failure },
-	); !errors.Is(
-		err,
-		failure,
-	) {
-		t.Fatalf("Get() error = %v, want fetch failure", err)
-	}
-	if _, err := cache.Get(
-		time.Nanosecond,
-		func() (*types.Profile, error) { return &types.Profile{ID: 1}, nil },
-	); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(time.Millisecond)
-	profile, err := cache.Get(time.Nanosecond, func() (*types.Profile, error) { return &types.Profile{ID: 2}, nil })
-	if err != nil || profile.ID != 2 {
-		t.Fatalf("profile=%v err=%v, want refreshed profile", profile, err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		var cache types.ProfileCache
+		failure := errors.New("unavailable")
+		if _, err := cache.Get(
+			time.Hour,
+			func() (*types.Profile, error) { return nil, failure },
+		); !errors.Is(
+			err,
+			failure,
+		) {
+			t.Fatalf("Get() error = %v, want fetch failure", err)
+		}
+		if _, err := cache.Get(
+			time.Minute,
+			func() (*types.Profile, error) { return &types.Profile{ID: 1}, nil },
+		); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		profile, err := cache.Get(time.Minute, func() (*types.Profile, error) { return &types.Profile{ID: 2}, nil })
+		if err != nil || profile.ID != 2 {
+			t.Fatalf("profile=%v err=%v, want refreshed profile", profile, err)
+		}
+	})
 }

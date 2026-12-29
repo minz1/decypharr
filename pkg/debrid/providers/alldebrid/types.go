@@ -16,6 +16,7 @@ type MagnetFile struct {
 	Link     string       `json:"l"`
 	Elements []MagnetFile `json:"e"`
 }
+
 type magnetInfo struct {
 	ID             int          `json:"id"`
 	Filename       string       `json:"filename"`
@@ -47,14 +48,6 @@ type TorrentInfoResponse struct {
 	Error *errorResponse `json:"error"`
 }
 
-type restartMagnetResponse struct {
-	Status string         `json:"status"`
-	Error  *errorResponse `json:"error"`
-	Data   struct {
-		Message string `json:"message"`
-	} `json:"data"`
-}
-
 type TorrentsListResponse struct {
 	Status string `json:"status"`
 	Data   struct {
@@ -77,7 +70,7 @@ type UploadMagnetResponse struct {
 
 			Error *errorResponse `json:"error"`
 		} `json:"magnets"`
-	}
+	} `json:"data"`
 	Error *errorResponse `json:"error"`
 }
 
@@ -115,30 +108,15 @@ type DownloadLink struct {
 	Error *errorResponse `json:"error"`
 }
 
-type LinkInfosResponse struct {
-	Status string `json:"status"`
-	Data   struct {
-		Infos []struct {
-			Error *errorResponse `json:"error"`
-		} `json:"infos"`
-	} `json:"data"`
-	Error *errorResponse `json:"error"`
-}
-
-// UnmarshalJSON implements custom unmarshaling for Magnets type
-// It can handle an array, a map with string keys, or a single magnetInfo object.
-// If the input is an array, it will be unmarshaled directly into the Magnets slice.
-// If the input is a map, it will extract the values and append them to the Magnets slice.
-// A single object is retained for compatibility with older API responses.
+// UnmarshalJSON implements custom unmarshaling for Magnets.
+// It handles an array, a map with string keys, or a single magnetInfo object.
 func (m *Magnets) UnmarshalJSON(data []byte) error {
-	// Try to unmarshal as array
 	var arr []magnetInfo
 	if err := json.Unmarshal(data, &arr); err == nil {
 		*m = arr
 		return nil
 	}
 
-	// Try to unmarshal as map
 	var obj map[string]magnetInfo
 	if err := json.Unmarshal(data, &obj); err == nil {
 		for _, v := range obj {
@@ -147,7 +125,6 @@ func (m *Magnets) UnmarshalJSON(data []byte) error {
 		return nil
 	}
 
-	// Try to unmarshal as a single magnet
 	var magnet magnetInfo
 	if err := json.Unmarshal(data, &magnet); err == nil {
 		*m = Magnets{magnet}
@@ -155,49 +132,4 @@ func (m *Magnets) UnmarshalJSON(data []byte) error {
 	}
 
 	return fmt.Errorf("magnets: unsupported JSON format")
-}
-
-type UserProfileResponse struct {
-	Status string         `json:"status"`
-	Error  *errorResponse `json:"error"`
-	Data   struct {
-		User struct {
-			Username             string         `json:"username"`
-			Email                string         `json:"email"`
-			IsPremium            bool           `json:"isPremium"`
-			IsSubscribed         bool           `json:"isSubscribed"`
-			IsTrial              bool           `json:"isTrial"`
-			PremiumUntil         int64          `json:"premiumUntil"`
-			Lang                 string         `json:"lang"`
-			FidelityPoints       int            `json:"fidelityPoints"`
-			LimitedHostersQuotas map[string]int `json:"limitedHostersQuotas"`
-			Notifications        []string       `json:"notifications"`
-		} `json:"user"`
-	} `json:"data"`
-}
-
-type LinksListResponse struct {
-	Status string `json:"status"`
-	Data   struct {
-		Links []struct {
-			Link     string `json:"link"`
-			Filename string `json:"filename"`
-			Size     int64  `json:"size"`
-			Host     string `json:"host"`
-			Date     int64  `json:"date"`
-		} `json:"links"`
-	} `json:"data"`
-	Error *errorResponse `json:"error"`
-}
-
-type magnetFilesResponse struct {
-	Status string `json:"status"`
-	Data   struct {
-		Magnets []struct {
-			ID    json.Number    `json:"id"`
-			Files []MagnetFile   `json:"files"`
-			Error *errorResponse `json:"error"`
-		} `json:"magnets"`
-	} `json:"data"`
-	Error *errorResponse `json:"error"`
 }
