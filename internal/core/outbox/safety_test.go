@@ -2,6 +2,7 @@ package outbox_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -193,6 +194,34 @@ func TestAQueuedHashDeleteWaitsForACompleteListing(t *testing.T) {
 	h.expectState(grab.IntentProviderDelete, store.IntentPending)
 }
 
+func TestSuccessfulTorBoxQueueWithdrawalLeavesActiveTorrentsAlone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	queued := `{"success":true,"error":null,"detail":"","data":[{"id":55,"hash":"` + promotedHash + `","name":"q"}]}`
+	wire, client := h.torbox(providertest.Routes{
+		torboxQueue:        {providertest.OK(queued)},
+		torboxQueueControl: {providertest.OK(torboxAccepted)},
+		torboxList:         {providertest.OK(torboxPromotedListed)},
+		torboxDelete:       {providertest.OK(torboxAccepted)},
+	})
+	abandoned := grab.PlacementKey{
+		Provider: providerName, AccountID: account, ProviderTorrentID: "queued-hash:" + promotedHash,
+	}
+	h.enqueue(grab.DeleteOrphanPlacement("ghost", abandoned, "abandoned"))
+	h.drain(h.executor(func(c *outbox.Config) { c.Providers = []outbox.ProviderClient{client} }))
+
+	h.expectState(grab.IntentProviderDelete, store.IntentDone)
+	if got := wire.Requests(torboxQueueControl); len(got) != 1 {
+		t.Errorf("queue controls = %+v, want 1 withdrawal", got)
+	}
+	if got := wire.Requests(torboxList); len(got) != 0 {
+		t.Errorf("listed active torrents after queue withdrawal: %+v", got)
+	}
+	if got := wire.Requests(torboxDelete); len(got) != 0 {
+		t.Errorf("deleted active torrents after queue withdrawal: %+v", got)
+	}
+}
+
 func TestAnAlreadyDeletedTorrentOfARemovedGrabIsAcked(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -201,6 +230,7 @@ func TestAnAlreadyDeletedTorrentOfARemovedGrabIsAcked(t *testing.T) {
 		torboxList:   {providertest.OK(torboxEmpty)},
 	})
 	st := h.attach("g1", "42")
+	h.clock.Advance(time.Hour)
 	h.step(st, grab.DeleteRequested{At: h.clock.Now()})
 	if _, err := h.store.DeleteGrab(t.Context(), st.ID); err != nil {
 		t.Fatal(err)
@@ -209,6 +239,26 @@ func TestAnAlreadyDeletedTorrentOfARemovedGrabIsAcked(t *testing.T) {
 		c.Providers = []outbox.ProviderClient{client}
 		c.MaxAttempts.ProviderDelete = 1
 	}))
+	h.expectState(grab.IntentProviderDelete, store.IntentDone)
+}
+
+func TestAFreshTorrentOfARemovedGrabStillRespectsTheSettleWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	_, client := h.torbox(providertest.Routes{
+		torboxDelete: {providertest.Status(http.StatusNotFound, ""), providertest.Status(http.StatusNotFound, "")},
+		torboxList:   {providertest.OK(torboxEmpty), providertest.OK(torboxEmpty)},
+	})
+	st := h.attach("g1", "42")
+	h.step(st, grab.DeleteRequested{At: h.clock.Now()})
+	if _, err := h.store.DeleteGrab(t.Context(), st.ID); err != nil {
+		t.Fatal(err)
+	}
+	e := h.executor(func(c *outbox.Config) { c.Providers = []outbox.ProviderClient{client} })
+	h.drain(e)
+	h.expectState(grab.IntentProviderDelete, store.IntentPending)
+	h.clock.Advance(time.Hour)
+	h.drain(e)
 	h.expectState(grab.IntentProviderDelete, store.IntentDone)
 }
 
@@ -392,6 +442,31 @@ func TestAHungArrHoldsUpOnlyItsOwnBucket(t *testing.T) {
 		settle()
 		if got := len(h.provider.deletes()); got != 4 {
 			t.Errorf("deletes = %d, want the one announced during the hang", got)
+		}
+	})
+}
+
+func TestDrainAndRecoverRespectContextWhileRunIsActive(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		e := h.executor(h.live, func(c *outbox.Config) {
+			c.PollInterval = 24 * time.Hour
+		})
+		stop := h.run(e)
+		defer stop()
+		settle()
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if err := e.Drain(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Drain = %v, want context.DeadlineExceeded", err)
+		}
+
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		cancel2()
+		if err := e.Recover(ctx2); !errors.Is(err, context.Canceled) {
+			t.Errorf("Recover = %v, want context.Canceled", err)
 		}
 	})
 }

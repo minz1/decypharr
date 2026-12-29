@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/core/arr"
+	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
 	"github.com/sirrobot01/decypharr/internal/core/store"
 )
@@ -79,26 +80,57 @@ func (e *Executor) reacquire(ctx context.Context, held store.OutboxIntent) decis
 			return stop
 		}
 	}
-	return fromDelivery(client.Reacquire(ctx, arr.ReacquireRequest{Progress: progress, Save: e.checkpoint(held.ID)}))
+	return fromDelivery(client.Reacquire(ctx, arr.ReacquireRequest{
+		Progress: progress,
+		Save:     e.checkpoint(held.ID),
+		Confirm: func(ctx context.Context, current arr.ReacquireProgress) arr.DeliveryResult {
+			return e.confirmReacquire(ctx, client, held, current)
+		},
+	}))
+}
+
+func (e *Executor) confirmReacquire(
+	ctx context.Context, client ArrClient, held store.OutboxIntent, progress arr.ReacquireProgress,
+) arr.DeliveryResult {
+	_, _, stale, err := e.libraryFileState(ctx, held.Intent)
+	if err != nil {
+		return arr.DeliveryResult{Kind: arr.Retryable, Reason: fmt.Sprintf("read the library item: %v", err)}
+	}
+	if stale != "" {
+		if restored := client.RestoreMonitoring(ctx, progress.MonitoredIDs); !restored.Done() {
+			return restored
+		}
+		return arr.DeliveryResult{Kind: arr.Withdrawn, Reason: stale}
+	}
+	return arr.DeliveryResult{Kind: arr.Delivered}
+}
+
+func (e *Executor) libraryFileState(
+	ctx context.Context, intent grab.Intent,
+) (store.LibraryItemSnapshot, int, string, error) {
+	item, found, err := e.store.GetLibraryItem(ctx, intent.ItemID)
+	if err != nil {
+		return store.LibraryItemSnapshot{}, -1, "", err
+	}
+	at := slices.IndexFunc(item.Files, func(f store.LibraryFileSnapshot) bool { return f.ID == intent.FileID })
+	switch {
+	case !found || at < 0:
+		return item, -1, "the library file is gone", nil
+	case item.Files[at].Deleted:
+		return item, at, "the library file was deleted", nil
+	case !item.Bad:
+		return item, at, "the library item recovered", nil
+	}
+	return item, at, "", nil
 }
 
 func (e *Executor) beforeDelete(
 	ctx context.Context, client ArrClient, held store.OutboxIntent, progress arr.ReacquireProgress,
 ) (arr.ReacquireProgress, decision, bool) {
 	intent := held.Intent
-	item, found, err := e.store.GetLibraryItem(ctx, intent.ItemID)
+	item, at, stale, err := e.libraryFileState(ctx, intent)
 	if err != nil {
 		return progress, retry(fmt.Sprintf("read the library item: %v", err)), true
-	}
-	at := slices.IndexFunc(item.Files, func(f store.LibraryFileSnapshot) bool { return f.ID == intent.FileID })
-	stale := ""
-	switch {
-	case !found || at < 0:
-		stale = "the library file is gone"
-	case item.Files[at].Deleted:
-		stale = "the library file was deleted"
-	case !item.Bad:
-		stale = "the library item recovered"
 	}
 	if stale != "" {
 		if restored := client.RestoreMonitoring(ctx, progress.MonitoredIDs); !restored.Done() {
@@ -121,7 +153,7 @@ func (e *Executor) beforeDelete(
 	if !looked.Done() {
 		return progress, fromDelivery(looked), true
 	}
-	progress, problem := bind(item.Files[at], item.Files, imports)
+	progress, problem := bind(item, item.Files[at], imports)
 	if problem != "" {
 		return progress, dead(problem), true
 	}
@@ -149,19 +181,69 @@ func foldedPath(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, `\`, "/"))
 }
 
-func names(dropped, rel string) bool {
+func anchoredRel(dropped string, anchors []string) (string, bool) {
+	for _, anchor := range anchors {
+		if anchor == "" {
+			continue
+		}
+		marker := "/" + anchor + "/"
+		if _, after, ok := strings.CutLast(dropped, marker); ok {
+			return after, true
+		}
+	}
+	return "", false
+}
+
+func commonImportDir(imports []arr.ImportedFile) string {
+	var root []string
+	for i, imp := range imports {
+		dir := path.Dir(foldedPath(imp.DroppedPath))
+		parts := strings.Split(dir, "/")
+		if i == 0 {
+			root = parts
+			continue
+		}
+		limit := min(len(root), len(parts))
+		keep := 0
+		for keep < limit && root[keep] == parts[keep] {
+			keep++
+		}
+		root = root[:keep]
+	}
+	if len(root) == 0 {
+		return ""
+	}
+	joined := strings.Join(root, "/")
+	if joined == "" || joined == "." {
+		return ""
+	}
+	return strings.TrimSuffix(joined, "/") + "/"
+}
+
+func names(dropped, rel, commonDir string, anchors []string) bool {
+	if sub, anchored := anchoredRel(dropped, anchors); anchored {
+		return sub == rel
+	}
 	if !strings.Contains(rel, "/") {
+		if commonDir != "" && strings.HasPrefix(dropped, commonDir) {
+			return strings.TrimPrefix(dropped, commonDir) == rel
+		}
 		return path.Base(dropped) == rel
 	}
 	return dropped == rel || strings.HasSuffix(dropped, "/"+rel)
 }
 
 func bind(
-	file store.LibraryFileSnapshot, siblings []store.LibraryFileSnapshot, imports []arr.ImportedFile,
+	item store.LibraryItemSnapshot, file store.LibraryFileSnapshot, imports []arr.ImportedFile,
 ) (arr.ReacquireProgress, string) {
 	rel := foldedPath(file.RelPath)
+	anchors := []string{foldedPath(item.ID), foldedPath(item.Name)}
+	if mountBase := path.Base(foldedPath(item.MountPath)); mountBase != "" && mountBase != "." && mountBase != "/" {
+		anchors = append(anchors, mountBase)
+	}
+	commonDir := commonImportDir(imports)
 	claimed := func(dropped string) bool {
-		return slices.ContainsFunc(siblings, func(other store.LibraryFileSnapshot) bool {
+		return slices.ContainsFunc(item.Files, func(other store.LibraryFileSnapshot) bool {
 			claim := foldedPath(other.RelPath)
 			return other.ID != file.ID && len(claim) >= len(rel) &&
 				(dropped == claim || strings.HasSuffix(dropped, "/"+claim))
@@ -169,7 +251,7 @@ func bind(
 	}
 	named := slices.DeleteFunc(slices.Clone(imports), func(i arr.ImportedFile) bool {
 		dropped := foldedPath(i.DroppedPath)
-		return !names(dropped, rel) || claimed(dropped)
+		return !names(dropped, rel, commonDir, anchors) || claimed(dropped)
 	})
 	if len(named) == 0 {
 		return arr.ReacquireProgress{}, "the arr history shows no import of " + file.RelPath

@@ -62,7 +62,7 @@ type Executor struct {
 	now       func() time.Time
 	log       zerolog.Logger
 	wake      chan struct{}
-	driving   sync.Mutex
+	driving   chan struct{}
 	orphaning sync.Mutex
 	orphans   map[int64]struct{}
 }
@@ -71,11 +71,14 @@ func New(config Config) (*Executor, error) {
 	if config.Now == nil {
 		config.Now = time.Now
 	}
+	driving := make(chan struct{}, 1)
+	driving <- struct{}{}
 	e := &Executor{
 		store: config.Store, profiles: config.Profiles, arrs: map[string]ArrClient{},
 		providers: map[string]ProviderClient{}, root: filepath.Clean(config.DownloadsRoot),
 		batch: config.BatchSize, poll: config.PollInterval, timeout: config.HandlerTimeout,
-		now: config.Now, log: config.Logger, wake: make(chan struct{}, 1), orphans: map[int64]struct{}{},
+		now: config.Now, log: config.Logger, wake: make(chan struct{}, 1), driving: driving,
+		orphans: map[int64]struct{}{},
 	}
 	if err := e.configure(config); err != nil {
 		return nil, fmt.Errorf("outbox executor: %w", err)
@@ -129,9 +132,22 @@ func (e *Executor) Wake() {
 	}
 }
 
+func (e *Executor) acquire(ctx context.Context) error {
+	select {
+	case <-e.driving:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Executor) release() { e.driving <- struct{}{} }
+
 func (e *Executor) Run(ctx context.Context) error {
-	e.driving.Lock()
-	defer e.driving.Unlock()
+	if err := e.acquire(ctx); err != nil {
+		return nil
+	}
+	defer e.release()
 	if err := e.recover(ctx); err != nil && ctx.Err() == nil {
 		return err
 	}
@@ -142,14 +158,18 @@ func (e *Executor) Run(ctx context.Context) error {
 }
 
 func (e *Executor) Recover(ctx context.Context) error {
-	e.driving.Lock()
-	defer e.driving.Unlock()
+	if err := e.acquire(ctx); err != nil {
+		return err
+	}
+	defer e.release()
 	return e.recover(ctx)
 }
 
 func (e *Executor) Drain(ctx context.Context) error {
-	e.driving.Lock()
-	defer e.driving.Unlock()
+	if err := e.acquire(ctx); err != nil {
+		return err
+	}
+	defer e.release()
 	return e.schedule(ctx, true)
 }
 

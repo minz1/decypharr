@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 )
@@ -33,6 +34,7 @@ type Intent struct {
 	ReleaseName      string                 `json:"release_name,omitempty"`
 	DownloadDir      string                 `json:"download_dir,omitempty"`
 	Placement        PlacementRef           `json:"placement"`
+	PlacementAddedAt time.Time              `json:"placement_added_at,omitzero"`
 	LibraryPlacement PlacementKey           `json:"library_placement"`
 	Verdict          outcome.ReleaseVerdict `json:"verdict"`
 	Reason           string                 `json:"reason"`

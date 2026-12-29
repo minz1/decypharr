@@ -269,7 +269,7 @@ func TestOpenRefusesAnUnrelatedDatabaseUntouched(t *testing.T) {
 		"app id only":   {[]string{"PRAGMA application_id = 42"}, "application id 0x2a"},
 		"our version":   {[]string{"CREATE TABLE movies (id)", "PRAGMA user_version = 1"}, "application id 0x0"},
 		"old schema":    {[]string{Schema(), "PRAGMA user_version = 1"}, "application id 0x0"},
-		"later version": {[]string{"CREATE TABLE grabs (id)", "PRAGMA user_version = 2"}, "schema version 2 is not 1"},
+		"later version": {[]string{"CREATE TABLE grabs (id)", "PRAGMA user_version = 3"}, "schema version 3 is not 2"},
 		"one table missing": {
 			[]string{Schema(), "DROP TABLE prune_ledger", setAppID, "PRAGMA user_version = 1"},
 			`["prune_ledger"] are missing`,
@@ -297,6 +297,37 @@ func TestOpenRefusesAnUnrelatedDatabaseUntouched(t *testing.T) {
 				t.Errorf("Open changed the journal mode to %q", mode)
 			}
 		})
+	}
+}
+
+func TestOpenMigratesV1DatabaseToV2AndRecoversOutbox(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "v1.db")
+	setAppID := fmt.Sprintf("PRAGMA application_id = %d", applicationID)
+	raw := rawFile(t, path,
+		Schema(),
+		"ALTER TABLE outbox_intents DROP COLUMN checkpoint_json",
+		setAppID,
+		"PRAGMA user_version = 1",
+		`INSERT INTO outbox_intents (
+			kind, dedupe_key, target_bucket, grab_id, payload_json, state,
+			attempts, next_attempt_ns, created_at_ns, updated_at_ns
+		) VALUES ('dir_cleanup', 'dir_cleanup:g1', 'local', 'g1',
+			'{"kind":"dir_cleanup","grab_id":"g1","download_dir":"/tmp/x"}', 'running', 1, 0, 1, 1)`,
+	)
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s := openFile(t, path)
+	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"2"}) {
+		t.Fatalf("user_version = %q, want [2]", got)
+	}
+	recovered, err := s.RecoverRunningIntents(t.Context(), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("RecoverRunningIntents after v1 upgrade: %v", err)
+	}
+	if len(recovered) != 1 || recovered[0].State != IntentPending {
+		t.Errorf("recovered = %+v, want 1 pending intent", recovered)
 	}
 }
 

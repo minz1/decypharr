@@ -61,6 +61,7 @@ func (c mediaContract) routes(deleteReply, commandReply reply) map[string]reply 
 		"GET " + c.base + "/episode":                  ok(`[{"id":11,"monitored":true},{"id":12,"monitored":false}]`),
 		"PUT " + c.base + "/episode/monitor":          status(http.StatusAccepted),
 		"DELETE " + c.base + "/" + c.file + "/3":      deleteReply,
+		"GET " + c.base + "/command":                  ok("[]"),
 		"POST " + c.base + "/command":                 commandReply,
 		"GET " + c.base + "/history":                  history(),
 		"POST " + c.base + "/history/failed/anything": status(http.StatusOK),
@@ -87,10 +88,14 @@ func TestReacquireDeletesTheFileAndSearches(t *testing.T) {
 
 func (c mediaContract) expectRepair(tb testing.TB, kind profile.ArrType, wire *mockArr) {
 	tb.Helper()
-	want := []string{"DELETE " + c.base + "/" + c.file + "/3", "POST " + c.base + "/command"}
+	want := []string{
+		"DELETE " + c.base + "/" + c.file + "/3",
+		"GET " + c.base + "/command",
+		"POST " + c.base + "/command",
+	}
 	seen := wire.requests()
 	if kind == profile.ArrSonarr {
-		want = []string{"GET /api/v3/episode", want[0], "PUT /api/v3/episode/monitor", want[1]}
+		want = []string{"GET /api/v3/episode", want[0], "PUT /api/v3/episode/monitor", want[1], want[2]}
 		if seen[0].query != "episodeIds=11&episodeIds=12" || seen[2].body != `{"episodeIds":[11],"monitored":true}` {
 			tb.Errorf("monitoring = %q then %q", seen[0].query, seen[2].body)
 		}
@@ -114,9 +119,9 @@ func TestReacquireStopsAtAFailedStep(t *testing.T) {
 		"delete down":    {status(http.StatusInternalServerError), status(http.StatusCreated), arr.Retryable, 1},
 		"delete auth":    {status(http.StatusUnauthorized), status(http.StatusCreated), arr.AuthError, 1},
 		"delete invalid": {status(http.StatusBadRequest), status(http.StatusCreated), arr.Permanent, 1},
-		"search down":    {status(http.StatusOK), status(http.StatusServiceUnavailable), arr.Retryable, 2},
-		"search missing": {status(http.StatusOK), status(http.StatusNotFound), arr.Retryable, 2},
-		"search refused": {status(http.StatusOK), status(http.StatusBadRequest), arr.Permanent, 2},
+		"search down":    {status(http.StatusOK), status(http.StatusServiceUnavailable), arr.Retryable, 3},
+		"search missing": {status(http.StatusOK), status(http.StatusNotFound), arr.Retryable, 3},
+		"search refused": {status(http.StatusOK), status(http.StatusBadRequest), arr.Permanent, 3},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -178,7 +183,9 @@ func TestAFailedMonitorRestoreRetriesWithoutSearching(t *testing.T) {
 
 func TestReacquireRecordsEachStepBeforeTheNext(t *testing.T) {
 	t.Parallel()
-	wire := serve(t, mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated)))
+	routes := mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated))
+	routes["GET /api/v3/command"] = ok(`[{"id":41,"name":"EpisodeSearch","status":"completed"}]`)
+	wire := serve(t, routes)
 	var after []int
 	var saved checkpoints
 	request := saved.request(reacquireProgress())
@@ -188,34 +195,49 @@ func TestReacquireRecordsEachStepBeforeTheNext(t *testing.T) {
 		return keep(ctx, progress)
 	}
 	expectKind(t, wire.client(t, profile.ArrSonarr).Reacquire(t.Context(), request), arr.Delivered)
-	if !slices.Equal(after, []int{1, 2, 3, 3, 4}) {
+	if !slices.Equal(after, []int{1, 2, 3, 4, 5}) {
 		t.Errorf("saved after %v requests: %q", after, wire.routesSeen())
 	}
 	last := saved[len(saved)-1]
 	if !slices.Equal(saved[0].MonitoredIDs, []int{11}) || !last.Deleted || !last.MonitoredRestored ||
-		!last.SearchSubmitted || last.SearchStartedAt.IsZero() {
+		!last.SearchPrepared || last.BaselineCommandID != 41 || !last.SearchSubmitted {
 		t.Errorf("saved %+v", saved)
+	}
+}
+
+func TestReacquireConfirmsBeforeDeleting(t *testing.T) {
+	t.Parallel()
+	wire := serve(t, mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated)))
+	var saved checkpoints
+	request := saved.request(reacquireProgress())
+	request.Confirm = func(context.Context, arr.ReacquireProgress) arr.DeliveryResult {
+		return arr.DeliveryResult{Kind: arr.Withdrawn, Reason: "recovered"}
+	}
+	expectKind(t, wire.client(t, profile.ArrSonarr).Reacquire(t.Context(), request), arr.Withdrawn)
+	if got := wire.routesSeen(); !slices.Equal(got, []string{"GET /api/v3/episode"}) {
+		t.Errorf("requests = %q, want no delete after withdrawal", got)
 	}
 }
 
 func TestAReplayedSearchIsSubmittedOnce(t *testing.T) {
 	t.Parallel()
-	started := time.Now().UTC()
-	command := func(name, state, ids string, queued time.Time) string {
-		return `{"name":"` + name + `","status":"` + state + `","queued":"` + queued.Format(time.RFC3339) +
-			`","body":{"episodeIds":` + ids + `}}`
+	skewed := time.Now().UTC().Add(-24 * time.Hour)
+	command := func(id, name, state, ids string, queued time.Time) string {
+		return `{"id":` + id + `,"name":"` + name + `","status":"` + state + `","queued":"` +
+			queued.Format(time.RFC3339) + `","body":{"episodeIds":` + ids + `}}`
 	}
 	for name, test := range map[string]struct {
 		commands string
 		posted   bool
 	}{
-		"queued":         {command("EpisodeSearch", "queued", "[12,11]", started), false},
-		"completed":      {command("episodesearch", "completed", "[11,12]", started), false},
+		"queued":         {command("11", "EpisodeSearch", "queued", "[12,11]", time.Now().UTC()), false},
+		"completed":      {command("11", "episodesearch", "completed", "[11,12]", time.Now().UTC()), false},
+		"clock skew":     {command("11", "EpisodeSearch", "completed", "[11,12]", skewed), false},
 		"nothing listed": {"", true},
-		"failed":         {command("EpisodeSearch", "failed", "[11,12]", started), true},
-		"other episodes": {command("EpisodeSearch", "queued", "[11]", started), true},
-		"another search": {command("MoviesSearch", "queued", "[11,12]", started), true},
-		"an old search":  {command("EpisodeSearch", "completed", "[11,12]", started.Add(-time.Hour)), true},
+		"failed":         {command("11", "EpisodeSearch", "failed", "[11,12]", time.Now().UTC()), true},
+		"other episodes": {command("11", "EpisodeSearch", "queued", "[11]", time.Now().UTC()), true},
+		"another search": {command("11", "MoviesSearch", "queued", "[11,12]", time.Now().UTC()), true},
+		"pre-delete id":  {command("10", "EpisodeSearch", "completed", "[11,12]", time.Now().UTC()), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -224,7 +246,7 @@ func TestAReplayedSearchIsSubmittedOnce(t *testing.T) {
 			wire := serve(t, routes)
 			progress := arr.ReacquireProgress{
 				FileID: 3, MediaIDs: []int{11, 12}, Prepared: true, Deleted: true, MonitoredRestored: true,
-				SearchStartedAt: started,
+				BaselineCommandID: 10, SearchPrepared: true,
 			}
 			var saved checkpoints
 			client := wire.client(t, profile.ArrSonarr)

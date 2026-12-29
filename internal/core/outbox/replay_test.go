@@ -3,6 +3,7 @@ package outbox_test
 import (
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -55,7 +56,8 @@ func (s *statefulSonarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.monitored = true
 	case sonarrSearch:
-		s.commands = append(s.commands, `{"name":"EpisodeSearch","status":"queued","queued":"`+
+		id := strconv.Itoa(len(s.commands) + 1)
+		s.commands = append(s.commands, `{"id":`+id+`,"name":"EpisodeSearch","status":"queued","queued":"`+
 			time.Now().UTC().Format(time.RFC3339)+`","body":{"episodeIds":[101]}}`)
 		if hook := s.onSearch; hook != nil {
 			s.onSearch = nil

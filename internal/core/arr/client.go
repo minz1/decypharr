@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/core/profile"
+	"github.com/sirrobot01/decypharr/internal/request"
 )
 
 const (
@@ -26,10 +27,6 @@ const (
 
 type Doer interface {
 	Do(request *http.Request) (*http.Response, error)
-}
-
-type onceDoer interface {
-	DoOnce(request *http.Request) (*http.Response, error)
 }
 
 type NoRedirectDoer interface {
@@ -189,14 +186,14 @@ func (c *Client) build(ctx context.Context, sent call) (*http.Request, error) {
 	return request, nil
 }
 
-func (c *Client) send(request *http.Request) (*http.Response, error) {
-	if single, ok := c.http.(onceDoer); ok && request.Method != http.MethodGet {
-		return single.DoOnce(request)
+func (c *Client) send(req *http.Request) (*http.Response, error) {
+	if single, ok := c.http.(*request.Client); ok && req.Method != http.MethodGet {
+		return single.DoOnce(req)
 	}
 	if direct, ok := c.http.(NoRedirectDoer); ok {
-		return direct.DoNoRedirect(request)
+		return direct.DoNoRedirect(req)
 	}
-	return c.http.Do(request)
+	return c.http.Do(req)
 }
 
 func (c *Client) scrub(err error) string {

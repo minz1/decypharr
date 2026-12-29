@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	schemaVersion  = 1
+	schemaVersion  = 2
 	applicationID  = 0x44435033 // "DCP3"
 	lockPatience   = 10 * time.Second
 	lockPause      = 10 * time.Millisecond
@@ -170,43 +170,43 @@ func (s *Store) inspect(ctx context.Context) error {
 	return err
 }
 
-func initialized(ctx context.Context, tx *sql.Tx) (bool, error) {
+func initialized(ctx context.Context, tx *sql.Tx) (int, error) {
 	var version int
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return false, fmt.Errorf("read the schema version: %w", err)
+		return 0, fmt.Errorf("read the schema version: %w", err)
 	}
 	var appID int
 	if err := tx.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
-		return false, fmt.Errorf("read the application id: %w", err)
+		return 0, fmt.Errorf("read the application id: %w", err)
 	}
 	switch version {
 	case 0:
 		if appID != 0 {
-			return false, fmt.Errorf("not a decypharr database: application id 0x%x without a schema version", appID)
+			return 0, fmt.Errorf("not a decypharr database: application id 0x%x without a schema version", appID)
 		}
 		present, err := objectNames(ctx, tx)
 		if err != nil {
-			return false, fmt.Errorf("list the schema: %w", err)
+			return 0, fmt.Errorf("list the schema: %w", err)
 		}
 		if len(present) > 0 {
-			return false, fmt.Errorf("not a decypharr database: no schema version, but it holds %q", present)
+			return 0, fmt.Errorf("not a decypharr database: no schema version, but it holds %q", present)
 		}
-		return false, nil
-	case schemaVersion:
+		return 0, nil
+	case 1, schemaVersion:
 		if appID != applicationID {
-			return false, fmt.Errorf("not a decypharr database: application id 0x%x is not 0x%x", appID, applicationID)
+			return 0, fmt.Errorf("not a decypharr database: application id 0x%x is not 0x%x", appID, applicationID)
 		}
 		present, err := tableNames(ctx, tx)
 		if err != nil {
-			return false, fmt.Errorf("list the schema: %w", err)
+			return 0, fmt.Errorf("list the schema: %w", err)
 		}
 		missing := slices.DeleteFunc(tables(), func(table string) bool { return slices.Contains(present, table) })
 		if len(missing) > 0 {
-			return false, fmt.Errorf("not a decypharr database: tables %q are missing", missing)
+			return 0, fmt.Errorf("not a decypharr database: tables %q are missing", missing)
 		}
-		return true, nil
+		return version, nil
 	}
-	return false, fmt.Errorf("schema version %d is not %d", version, schemaVersion)
+	return 0, fmt.Errorf("schema version %d is not %d", version, schemaVersion)
 }
 
 func objectNames(ctx context.Context, tx *sql.Tx) ([]string, error) {
@@ -216,6 +216,30 @@ func objectNames(ctx context.Context, tx *sql.Tx) ([]string, error) {
 func tableNames(ctx context.Context, tx *sql.Tx) ([]string, error) {
 	return scanNames(ctx, tx,
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name")
+}
+
+func hasColumn(ctx context.Context, tx *sql.Tx, table, column string) (bool, error) {
+	rows, err := tx.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			cid        int
+			name, typ  string
+			notNull    int
+			defaultVal sql.NullString
+			pk         int
+		)
+		if err = rows.Scan(&cid, &name, &typ, &notNull, &defaultVal, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func scanNames(ctx context.Context, tx *sql.Tx, query string) ([]string, error) {
@@ -241,20 +265,39 @@ func (s *Store) initSchema(ctx context.Context) error {
 		return fmt.Errorf("begin the schema transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if done, checkErr := initialized(ctx, tx); done || checkErr != nil {
+	version, checkErr := initialized(ctx, tx)
+	if checkErr != nil || version == schemaVersion {
 		return checkErr
 	}
-	if _, err = tx.ExecContext(ctx, schema); err != nil {
-		return fmt.Errorf("create the schema: %w", err)
-	}
-	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", applicationID)); err != nil {
-		return fmt.Errorf("record the application id: %w", err)
+	if version == 0 {
+		if _, err = tx.ExecContext(ctx, schema); err != nil {
+			return fmt.Errorf("create the schema: %w", err)
+		}
+		if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", applicationID)); err != nil {
+			return fmt.Errorf("record the application id: %w", err)
+		}
+	} else if err = migrateV1ToV2(ctx, tx); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("record the schema version: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("commit the schema: %w", err)
+	}
+	return nil
+}
+
+func migrateV1ToV2(ctx context.Context, tx *sql.Tx) error {
+	present, err := hasColumn(ctx, tx, "outbox_intents", "checkpoint_json")
+	if err != nil {
+		return fmt.Errorf("inspect outbox_intents columns: %w", err)
+	}
+	if !present {
+		if _, err = tx.ExecContext(ctx,
+			`ALTER TABLE outbox_intents ADD COLUMN checkpoint_json TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrate outbox_intents to v2: %w", err)
+		}
 	}
 	return nil
 }

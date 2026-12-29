@@ -65,3 +65,44 @@ func TestFailGrabConfirmsBetweenTheLookupAndThePost(t *testing.T) {
 		t.Errorf("confirmed after %q, requests %q", asked, got)
 	}
 }
+
+type unsafeOnceDoer struct {
+	follow   *http.Client
+	noRedir  *http.Client
+	usedOnce bool
+}
+
+func (u *unsafeOnceDoer) Do(r *http.Request) (*http.Response, error) { return u.follow.Do(r) }
+
+func (u *unsafeOnceDoer) DoNoRedirect(r *http.Request) (*http.Response, error) {
+	return u.noRedir.Do(r)
+}
+
+func (u *unsafeOnceDoer) DoOnce(r *http.Request) (*http.Response, error) {
+	u.usedOnce = true
+	return u.follow.Do(r)
+}
+
+func TestCustomNoRedirectDoerNeverUsesUntrustedDoOnce(t *testing.T) {
+	t.Parallel()
+	elsewhere := serve(t, nil)
+	moved := reply{status: http.StatusTemporaryRedirect, location: elsewhere.server.URL + "/stolen"}
+	wire := serve(t, map[string]reply{"DELETE /api/v3/moviefile/3": moved})
+	noRedir := *wire.server.Client()
+	noRedir.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	doer := &unsafeOnceDoer{follow: wire.server.Client(), noRedir: &noRedir}
+	client, err := arr.NewClient(arr.Config{
+		Name: "radarr", Type: profile.ArrRadarr, Host: wire.server.URL,
+		APIKey: apiKey, HTTP: doer, Logger: zerolog.Nop(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectKind(t, client.DeleteEpisodeFile(t.Context(), 3), arr.Retryable)
+	if doer.usedOnce {
+		t.Error("called DoOnce on an untrusted NoRedirectDoer")
+	}
+	if got := elsewhere.requests(); len(got) != 0 {
+		t.Errorf("redirect target received %+v", got)
+	}
+}

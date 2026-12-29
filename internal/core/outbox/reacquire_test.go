@@ -70,6 +70,8 @@ func (l *library) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			record("8", "102", "32", "e02.mkv")+`,`+record("9", "103", "32", "e02.mkv")+`]}`)
 	case "GET /api/v3/episode":
 		_, _ = io.WriteString(w, `[]`)
+	case "GET /api/v3/command":
+		_, _ = io.WriteString(w, `[]`)
 	}
 }
 
@@ -93,11 +95,44 @@ func TestReacquireDeletesTheImportedFileAndSearchesItsEpisodes(t *testing.T) {
 		"GET /api/v3/history ",
 		"GET /api/v3/episode ",
 		"DELETE /api/v3/episodefile/32 ",
+		"GET /api/v3/command ",
 		`POST /api/v3/command {"episodeIds":[102,103],"name":"EpisodeSearch"}`,
 	}
 	if got := remote.requests(); !slices.Equal(got, want) {
 		t.Errorf("requests = %q, want %q", got, want)
 	}
+}
+
+func TestReacquireCancelsIfLibraryRecoversDuringLookup(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.publish(itemID, episode("f1", "e01.mkv"))
+	h.enqueue(reacquireOf("f1"))
+	var deletes int
+	remote := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v3/history":
+			_, _ = io.WriteString(w, `{"totalRecords":1,"records":[{"id":7,"downloadId":"C0FFEE",`+
+				`"eventType":"downloadFolderImported","episodeId":101,`+
+				`"data":{"fileId":"31","droppedPath":"/downloads/tv/g/e01.mkv"}}]}`)
+		case "GET /api/v3/episode":
+			item, found, err := h.store.GetLibraryItem(t.Context(), itemID)
+			if err != nil || !found {
+				t.Fatalf("get item: %v (%v)", err, found)
+			}
+			h.mark(item, false)
+			_, _ = io.WriteString(w, `[{"id":101,"monitored":true}]`)
+		case "DELETE /api/v3/episodefile/31":
+			deletes++
+		}
+	})
+	h.drain(h.executor(func(c *outbox.Config) {
+		c.Arrs = map[string]outbox.ArrClient{sonarr: arrClient(t, "http://sonarr", inProcess{remote})}
+	}))
+	if deletes != 0 {
+		t.Errorf("deleted %d files after library item recovered", deletes)
+	}
+	h.expectState(grab.IntentArrReacquire, store.IntentCancelled)
 }
 
 func TestReacquireDeletesOnlyTheFileItCanName(t *testing.T) {
@@ -118,6 +153,9 @@ func TestReacquireDeletesOnlyTheFileItCanName(t *testing.T) {
 		"never imported": {"e01.mkv", []arr.ImportedFile{imported(1, 31, 1, "/dl/e02.mkv")}, 0},
 		"ambiguous": {"01.flac", []arr.ImportedFile{
 			imported(1, 31, 1, "/dl/x/01.flac"), imported(2, 32, 2, "/dl/y/01.flac"),
+		}, 0},
+		"root file ignores nested historical import": {"01.flac", []arr.ImportedFile{
+			imported(1, 31, 1, "/dl/"+itemID+"/Disc1/01.flac"),
 		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {

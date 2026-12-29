@@ -8,27 +8,26 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
-const commandClockSkew = time.Minute
-
 type ReacquireProgress struct {
-	FileID            int       `json:"file_id"`
-	MediaIDs          []int     `json:"media_ids"`
-	MonitoredIDs      []int     `json:"monitored_episode_ids,omitempty"`
-	Prepared          bool      `json:"prepared"`
-	Deleted           bool      `json:"deleted"`
-	MonitoredRestored bool      `json:"monitored_restored"`
-	SearchStartedAt   time.Time `json:"search_started_at"`
-	SearchSubmitted   bool      `json:"search_submitted"`
+	FileID            int   `json:"file_id"`
+	MediaIDs          []int `json:"media_ids"`
+	MonitoredIDs      []int `json:"monitored_episode_ids,omitempty"`
+	Prepared          bool  `json:"prepared"`
+	Deleted           bool  `json:"deleted"`
+	MonitoredRestored bool  `json:"monitored_restored"`
+	BaselineCommandID int   `json:"baseline_command_id,omitempty"`
+	SearchPrepared    bool  `json:"search_prepared,omitempty"`
+	SearchSubmitted   bool  `json:"search_submitted"`
 }
 
 type ReacquireRequest struct {
 	Progress ReacquireProgress
 	Save     func(context.Context, ReacquireProgress) DeliveryResult
+	Confirm  func(context.Context, ReacquireProgress) DeliveryResult
 }
 
 type mediaKind struct {
@@ -71,7 +70,7 @@ func (c *Client) Reacquire(ctx context.Context, request ReacquireRequest) Delive
 	if !known {
 		return permanent("reacquire is unsupported for arr type " + string(c.kind))
 	}
-	run := &repair{client: c, kind: kind, progress: request.Progress, save: request.Save}
+	run := &repair{client: c, kind: kind, progress: request.Progress, save: request.Save, confirm: request.Confirm}
 	ids := slices.Clone(run.progress.MediaIDs)
 	slices.Sort(ids)
 	run.progress.MediaIDs = slices.Compact(ids)
@@ -94,6 +93,7 @@ type repair struct {
 	kind     mediaKind
 	progress ReacquireProgress
 	save     func(context.Context, ReacquireProgress) DeliveryResult
+	confirm  func(context.Context, ReacquireProgress) DeliveryResult
 }
 
 func finished() DeliveryResult { return DeliveryResult{Kind: Delivered} }
@@ -113,6 +113,11 @@ func (r *repair) prepare(ctx context.Context) DeliveryResult {
 func (r *repair) remove(ctx context.Context) DeliveryResult {
 	if r.progress.Deleted {
 		return finished()
+	}
+	if r.confirm != nil {
+		if ok := r.confirm(ctx, r.progress); !ok.Done() {
+			return ok
+		}
 	}
 	if removed := r.client.removeFile(ctx, r.kind, r.progress.FileID); !removed.Done() {
 		return removed
@@ -136,19 +141,27 @@ func (r *repair) search(ctx context.Context) DeliveryResult {
 	if r.progress.SearchSubmitted {
 		return finished()
 	}
-	if !r.progress.SearchStartedAt.IsZero() {
-		found, looked := r.client.searched(ctx, r.kind, r.progress)
-		if !looked.Done() {
-			return looked
-		}
-		if found {
+	commands, looked := r.client.commands(ctx)
+	if !looked.Done() {
+		return looked
+	}
+	if r.progress.SearchPrepared {
+		if hasMatchingCommand(commands, r.kind, r.progress) {
 			r.progress.SearchSubmitted = true
 			return r.save(ctx, r.progress)
 		}
-	}
-	r.progress.SearchStartedAt = time.Now().UTC()
-	if saved := r.save(ctx, r.progress); !saved.Done() {
-		return saved
+	} else {
+		maxID := 0
+		for _, cmd := range commands {
+			if cmd.ID > maxID {
+				maxID = cmd.ID
+			}
+		}
+		r.progress.BaselineCommandID = maxID
+		r.progress.SearchPrepared = true
+		if saved := r.save(ctx, r.progress); !saved.Done() {
+			return saved
+		}
 	}
 	payload := map[string]any{"name": r.kind.command, r.kind.idsField: r.progress.MediaIDs}
 	if submitted := r.client.command(ctx, payload); !submitted.Done() {
@@ -171,16 +184,23 @@ func (c *Client) RestoreMonitoring(ctx context.Context, episodeIDs []int) Delive
 }
 
 type arrCommand struct {
+	ID     int                        `json:"id"`
 	Name   string                     `json:"name"`
 	Status string                     `json:"status"`
-	Queued time.Time                  `json:"queued"`
 	Body   map[string]json.RawMessage `json:"body"`
 }
 
-func (c *Client) searched(ctx context.Context, kind mediaKind, progress ReacquireProgress) (bool, DeliveryResult) {
+func (c *Client) commands(ctx context.Context) ([]arrCommand, DeliveryResult) {
 	var commands []arrCommand
 	looked := c.read(ctx, c.api("command"), nil, &commands)
-	found := slices.ContainsFunc(commands, func(sent arrCommand) bool {
+	return commands, looked
+}
+
+func hasMatchingCommand(commands []arrCommand, kind mediaKind, progress ReacquireProgress) bool {
+	return slices.ContainsFunc(commands, func(sent arrCommand) bool {
+		if sent.ID <= progress.BaselineCommandID {
+			return false
+		}
 		var ids []int
 		switch strings.ToLower(sent.Status) {
 		case "failed", "aborted", "cancelled", "orphaned":
@@ -190,10 +210,8 @@ func (c *Client) searched(ctx context.Context, kind mediaKind, progress Reacquir
 			return false
 		}
 		slices.Sort(ids)
-		recent := sent.Queued.IsZero() || !sent.Queued.Before(progress.SearchStartedAt.Add(-commandClockSkew))
-		return recent && slices.Equal(slices.Compact(ids), progress.MediaIDs)
+		return slices.Equal(slices.Compact(ids), progress.MediaIDs)
 	})
-	return found, looked
 }
 
 func (c *Client) DeleteEpisodeFile(ctx context.Context, fileID int) DeliveryResult {

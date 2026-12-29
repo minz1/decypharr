@@ -393,8 +393,21 @@ func findIntent(ctx context.Context, tx *sql.Tx, key string) (OutboxIntent, bool
 func insertIntent(ctx context.Context, tx *sql.Tx, given OutboxIntent) (OutboxIntent, error) {
 	intent := given.Intent
 	if err := errors.Join(intent.Validate(), dated(given.CreatedAt, "creation time"),
-		datedIfSet(given.NextAttemptAt, "next attempt time")); err != nil {
+		datedIfSet(given.NextAttemptAt, "next attempt time"),
+		datedIfSet(intent.PlacementAddedAt, "placement add time")); err != nil {
 		return OutboxIntent{}, err
+	}
+	if intent.Kind == grab.IntentProviderDelete && intent.PlacementAddedAt.IsZero() && intent.Placement.Named() {
+		var addedNs int64
+		if err := tx.QueryRowContext(ctx,
+			`SELECT added_at_ns FROM placements WHERE grab_id = :grab AND attempt_id = :attempt`,
+			sql.Named("grab", intent.GrabID), sql.Named("attempt", int64(intent.Placement.AttemptID())),
+		).Scan(&addedNs); err == nil && addedNs > 0 {
+			intent.PlacementAddedAt = instant(addedNs)
+		}
+	}
+	if !intent.PlacementAddedAt.IsZero() {
+		intent.PlacementAddedAt = instant(nanos(intent.PlacementAddedAt))
 	}
 	payload, err := encodeIntent(intent)
 	if err != nil {
@@ -423,6 +436,9 @@ func insertIntent(ctx context.Context, tx *sql.Tx, given OutboxIntent) (OutboxIn
 }
 
 func encodeIntent(intent grab.Intent) (string, error) {
+	if !intent.PlacementAddedAt.IsZero() {
+		intent.PlacementAddedAt = intent.PlacementAddedAt.UTC().Round(0)
+	}
 	payload, err := json.Marshal(intent)
 	if err != nil {
 		return "", err

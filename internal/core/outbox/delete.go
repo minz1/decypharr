@@ -14,6 +14,7 @@ import (
 
 type queuedAddClient interface {
 	QueuedHash(providerTorrentID string) (string, bool)
+	WithdrawQueuedHash(ctx context.Context, placement outcome.PlacementContext) (bool, outcome.Observation)
 	List(ctx context.Context) provider.ListResult
 }
 
@@ -37,20 +38,39 @@ func (e *Executor) providerDelete(ctx context.Context, held store.OutboxIntent) 
 	if err != nil {
 		return retry(fmt.Sprintf("read the placement add time: %v", err))
 	}
-	observation := client.DeleteTorrent(ctx, outcome.PlacementContext{
+	placement := outcome.PlacementContext{
 		Provider: target.Provider, AccountID: target.AccountID,
 		ProviderTorrentID: target.ProviderTorrentID, AddedAt: addedAt,
-	})
+	}
+	if queued, can := client.(queuedAddClient); can {
+		if hash, byHash := queued.QueuedHash(target.ProviderTorrentID); byHash {
+			return e.deleteQueuedHash(ctx, held, queued, placement, hash)
+		}
+	}
+	observation := client.DeleteTorrent(ctx, placement)
 	detail := observation.Kind().String() + ": " + observation.Reason()
 	if observation.Kind() != outcome.ObsConfirmedAbsent {
 		return retry(detail)
 	}
-	if queued, can := client.(queuedAddClient); can {
-		if hash, byHash := queued.QueuedHash(target.ProviderTorrentID); byHash {
-			return e.releasePromoted(ctx, held, queued, hash)
-		}
-	}
 	return ack(detail)
+}
+
+func (e *Executor) deleteQueuedHash(
+	ctx context.Context,
+	held store.OutboxIntent,
+	queued queuedAddClient,
+	placement outcome.PlacementContext,
+	hash string,
+) decision {
+	withdrawn, observation := queued.WithdrawQueuedHash(ctx, placement)
+	detail := observation.Kind().String() + ": " + observation.Reason()
+	if observation.Kind() != outcome.ObsConfirmedAbsent {
+		return retry(detail)
+	}
+	if withdrawn {
+		return ack(detail)
+	}
+	return e.releasePromoted(ctx, held, queued, hash)
 }
 
 func (e *Executor) references(ctx context.Context, key grab.PlacementKey) (int, error) {
@@ -98,6 +118,9 @@ func (e *Executor) enqueuePromoted(ctx context.Context, held store.OutboxIntent,
 
 func (e *Executor) addedAt(ctx context.Context, held store.OutboxIntent) (time.Time, error) {
 	intent := held.Intent
+	if !intent.PlacementAddedAt.IsZero() {
+		return intent.PlacementAddedAt, nil
+	}
 	if intent.GrabID != "" {
 		owner, found, err := e.store.GetGrab(ctx, intent.GrabID)
 		if err != nil {

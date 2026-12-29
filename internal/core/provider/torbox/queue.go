@@ -213,21 +213,26 @@ func (c *Client) QueuedHash(providerTorrentID string) (string, bool) {
 	return hash, ok && hash != ""
 }
 
-func (c *Client) deleteQueuedHash(
+func (c *Client) WithdrawQueuedHash(
 	ctx context.Context,
 	placement outcome.PlacementContext,
-	hash string,
-) outcome.Observation {
-	if hash == "" {
-		return outcome.Observation{}
+) (bool, outcome.Observation) {
+	hash, ok := c.QueuedHash(placement.ProviderTorrentID)
+	if !ok {
+		return false, outcome.Observation{}
 	}
+	withdrawn := false
 	remove := func(ctx context.Context) provider.Fault {
 		found, fault := c.findQueued(ctx, hash)
 		switch {
 		case fault.Failed():
 			return fault
 		case found > 0:
-			return c.withdraw(ctx, found)
+			withdrawFault := c.withdraw(ctx, found)
+			if !withdrawFault.Failed() {
+				withdrawn = true
+			}
+			return withdrawFault
 		}
 		return provider.Fault{Kind: provider.FaultMissing, Reason: "TorBox lists no queued add"}
 	}
@@ -238,6 +243,18 @@ func (c *Client) deleteQueuedHash(
 	if deleted.Kind() == outcome.ObsConfirmedAbsent {
 		c.queued.dropHashIfMatches(hash, placement.ProviderTorrentID)
 	}
+	return withdrawn, deleted
+}
+
+func (c *Client) deleteQueuedHash(
+	ctx context.Context,
+	placement outcome.PlacementContext,
+	hash string,
+) outcome.Observation {
+	if hash == "" {
+		return outcome.Observation{}
+	}
+	_, deleted := c.WithdrawQueuedHash(ctx, placement)
 	return deleted
 }
 
