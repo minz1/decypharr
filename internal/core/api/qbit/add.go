@@ -22,6 +22,7 @@ const (
 	codeBadTorrent   = "invalid_torrent"
 	codeBadCategory  = "invalid_category"
 	codeDuplicate    = "duplicate_torrent"
+	codeAwaitingArr  = "failed_torrent_pending"
 	codeFetch        = "fetch_failed"
 	codeInternal     = "internal_error"
 	fieldURLs        = "urls"
@@ -129,6 +130,8 @@ func (h *handler) admit(ctx context.Context, read source) *addFailure {
 		return permanent(http.StatusBadRequest, codeBadCategory, result.Detail)
 	case api.AddRefusedDuplicate:
 		return permanent(http.StatusConflict, codeDuplicate, result.Detail)
+	case api.AddRefusedUnacknowledged:
+		return transient(http.StatusConflict, codeAwaitingArr, result.Detail)
 	case api.AddRefusedContent:
 		return permanent(http.StatusBadRequest, codeBadTorrent, result.Detail)
 	case api.AddInvalid:

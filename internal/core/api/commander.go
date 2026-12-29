@@ -40,8 +40,8 @@ type CommanderConfig struct {
 }
 
 type StoreCommander struct {
-	config CommanderConfig
-	adding sync.Mutex
+	config    CommanderConfig
+	admitting sync.Mutex
 }
 
 func NewStoreCommander(config CommanderConfig) (*StoreCommander, error) {
@@ -75,57 +75,104 @@ func (c *StoreCommander) Add(ctx context.Context, request AddRequest) (AddResult
 	if problem := request.problem(); problem != "" {
 		return AddResult{Status: AddRefusedContent, Detail: problem}, nil
 	}
-	c.adding.Lock()
-	defer c.adding.Unlock()
-	held, err := c.holders(ctx, request, selected.Category)
-	switch {
-	case err != nil:
-		return AddResult{}, fmt.Errorf("add %q: %w", request.ReleaseName, err)
-	case held.elsewhere != "":
-		detail := fmt.Sprintf("the torrent is already held in category %q", held.elsewhere)
-		return AddResult{Status: AddRefusedDuplicate, Detail: detail}, nil
-	case held.live != nil:
-		return AddResult{Status: AddAccepted, Grab: *held.live}, nil
-	}
-	added, err := c.create(ctx, selected, request)
+	result, replaced, err := c.admit(ctx, selected, request)
 	if err != nil {
 		return AddResult{}, fmt.Errorf("add %q: %w", request.ReleaseName, err)
 	}
-	c.retire(ctx, held.failed)
-	c.config.Wake(added.State.ID)
-	return AddResult{Status: AddAccepted, Grab: added}, nil
+	if result.Status == AddAccepted {
+		c.retire(ctx, replaced)
+		c.config.Wake(result.Grab.State.ID)
+	}
+	return result, nil
+}
+
+func (c *StoreCommander) admit(
+	ctx context.Context, selected profile.Profile, request AddRequest,
+) (AddResult, []string, error) {
+	c.admitting.Lock()
+	defer c.admitting.Unlock()
+	held, err := c.holders(ctx, request, selected.Category)
+	switch {
+	case err != nil:
+		return AddResult{}, nil, err
+	case held.elsewhere:
+		return AddResult{Status: AddRefusedDuplicate, Detail: "the torrent is held in another category"}, nil, nil
+	case held.live != nil:
+		return AddResult{Status: AddAccepted, Grab: *held.live}, nil, nil
+	case held.unacknowledged:
+		detail := "the torrent failed and stays listed until its Arr removes it"
+		return AddResult{Status: AddRefusedUnacknowledged, Detail: detail}, nil, nil
+	}
+	added, err := c.create(ctx, selected, request)
+	if err != nil {
+		return AddResult{}, nil, err
+	}
+	return AddResult{Status: AddAccepted, Grab: added}, held.failed, nil
 }
 
 func (c *StoreCommander) Delete(ctx context.Context, grabID string, options DeleteOptions) error {
 	held, applied, err := c.apply(ctx, grabID, func(st grab.State) grab.Event {
-		if st.Phase == grab.PhaseDeleting {
+		spared := options.OnlyPhase != grab.PhaseInvalid && st.Phase != options.OnlyPhase
+		if st.Phase == grab.PhaseDeleting || spared {
 			return nil
 		}
 		return grab.DeleteRequested{At: c.config.Now()}
 	})
-	if err != nil || !applied {
+	if err != nil || !applied && held.State.Phase != grab.PhaseDeleting {
 		return err
 	}
-	if !options.DeleteFiles {
+	if applied && !options.DeleteFiles {
 		c.config.Logger.WarnContext(ctx, "the grab directory is cleaned up although the client asked to keep files",
 			"grab", grabID)
 	}
 	c.discard(ctx, DecodePayload(held).SourceFile)
-	c.config.Wake(grabID)
+	if applied {
+		c.config.Wake(grabID)
+	}
 	return nil
 }
 
 func (c *StoreCommander) Retry(ctx context.Context, grabID string) (bool, error) {
+	applied, err := c.requeue(ctx, grabID)
+	if applied {
+		c.config.Wake(grabID)
+	}
+	return applied, err
+}
+
+func (c *StoreCommander) requeue(ctx context.Context, grabID string) (bool, error) {
+	c.admitting.Lock()
+	defer c.admitting.Unlock()
 	_, applied, err := c.apply(ctx, grabID, func(st grab.State) grab.Event {
 		if st.Phase != grab.PhaseFailed {
 			return nil
 		}
 		return grab.RetryRequested{At: c.config.Now()}
 	})
-	if applied {
-		c.config.Wake(grabID)
-	}
 	return applied, err
+}
+
+func (c *StoreCommander) CleanOrphanPayloads(
+	ctx context.Context, minAge time.Duration, now time.Time,
+) ([]string, error) {
+	if minAge <= 0 {
+		return nil, errors.New("clean orphan payloads: a minimum age protects uploads not yet committed")
+	}
+	c.admitting.Lock()
+	defer c.admitting.Unlock()
+	snapshots, err := c.config.Store.ListGrabs(ctx, store.GrabFilter{})
+	if err != nil {
+		return nil, fmt.Errorf("clean orphan payloads: %w", err)
+	}
+	keep := make(map[string]bool, len(snapshots))
+	for _, snapshot := range snapshots {
+		keep[snapshot.State.ID] = snapshot.State.Phase != grab.PhaseDeleting
+	}
+	removed, err := c.config.Stager.Sweep(ctx, keep, now.Add(-minAge))
+	if err != nil {
+		return removed, fmt.Errorf("clean orphan payloads: %w", err)
+	}
+	return removed, nil
 }
 
 func (c *StoreCommander) Pause(context.Context, string) error { return nil }
@@ -165,9 +212,10 @@ func (c *StoreCommander) apply(
 }
 
 type holders struct {
-	live      *store.GrabSnapshot
-	failed    []string
-	elsewhere string
+	live           *store.GrabSnapshot
+	failed         []string
+	elsewhere      bool
+	unacknowledged bool
 }
 
 func (c *StoreCommander) holders(ctx context.Context, request AddRequest, category string) (holders, error) {
@@ -184,7 +232,9 @@ func (c *StoreCommander) holders(ctx context.Context, request AddRequest, catego
 		switch {
 		case st.Protocol != grab.ProtocolTorrent || st.Phase == grab.PhaseDeleting:
 		case !strings.EqualFold(st.Admission.Category, category):
-			out.elsewhere = st.Admission.Category
+			out.elsewhere = true
+		case st.Phase == grab.PhaseFailed && st.Admission.OwningArr != "":
+			out.unacknowledged = true
 		case st.Phase == grab.PhaseFailed:
 			out.failed = append(out.failed, st.ID)
 		default:
@@ -205,9 +255,9 @@ func (c *StoreCommander) create(
 	if err != nil {
 		return store.GrabSnapshot{}, err
 	}
-	lookupKey, extension := request.InfoHash, ".torrent"
+	lookupKey, extension := request.InfoHash, torrentExtension
 	if request.Protocol == grab.ProtocolNZB {
-		lookupKey, extension = id, ".nzb"
+		lookupKey, extension = id, nzbExtension
 	}
 	state, err := grab.New(grab.NewParams{
 		ID: id, LookupKey: lookupKey, Protocol: request.Protocol, ReleaseName: request.ReleaseName,
@@ -238,7 +288,7 @@ func (c *StoreCommander) create(
 
 func (c *StoreCommander) retire(ctx context.Context, grabIDs []string) {
 	for _, id := range grabIDs {
-		if err := c.Delete(ctx, id, DeleteOptions{DeleteFiles: true}); err != nil {
+		if err := c.Delete(ctx, id, DeleteOptions{DeleteFiles: true, OnlyPhase: grab.PhaseFailed}); err != nil {
 			c.config.Logger.WarnContext(ctx, "the replaced failed grab was not deleted", "grab", id, "error", err)
 		}
 	}

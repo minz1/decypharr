@@ -229,6 +229,9 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, c call) {
 		return
 	}
 	options := api.DeleteOptions{DeleteFiles: c.value("del_files") == "1"}
+	if value == deleteFailed {
+		options.OnlyPhase = grab.PhaseFailed
+	}
 	var failed []string
 	for _, grabID := range targets {
 		if err = h.config.Commander.Delete(r.Context(), grabID, options); err != nil {

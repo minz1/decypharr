@@ -484,3 +484,17 @@ func TestTrackersAreStrippedFromMagnets(t *testing.T) {
 		t.Errorf("info %+v", got)
 	}
 }
+
+func TestAReAddOfAnUnseenFailureIsRefused(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, nil)
+	c.add(t, "tv", apitest.Magnet)
+	c.rig.RejectTorrent(t, "grab-1", "infringing file")
+	got := c.post(t, "torrents/add", url.Values{"urls": {apitest.Magnet}, "category": {"tv"}})
+	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), `"code":"failed_torrent_pending"`) {
+		t.Errorf("%d %s", got.Code, got.Body)
+	}
+	if entries := c.info(t, ""); len(entries) != 1 || entries[0].State != "error" {
+		t.Errorf("info %+v", entries)
+	}
+}

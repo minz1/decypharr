@@ -51,6 +51,7 @@ const (
 	AddRefusedCategory
 	AddRefusedDuplicate
 	AddRefusedContent
+	AddRefusedUnacknowledged
 )
 
 type AddResult struct {
@@ -61,6 +62,7 @@ type AddResult struct {
 
 type DeleteOptions struct {
 	DeleteFiles bool
+	OnlyPhase   grab.Phase
 }
 
 type Payload struct {

@@ -1,6 +1,7 @@
 package sabnzbd_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -453,5 +454,25 @@ func TestNewNeedsItsParts(t *testing.T) {
 		if _, err := sabnzbd.New(config); err == nil {
 			t.Errorf("%s was accepted", name)
 		}
+	}
+}
+
+type retryFirst struct{ api.Commander }
+
+func (c retryFirst) Delete(ctx context.Context, grabID string, options api.DeleteOptions) error {
+	if _, err := c.Retry(ctx, grabID); err != nil {
+		return err
+	}
+	return c.Commander.Delete(ctx, grabID, options)
+}
+
+func TestDeleteFailedSparesAGrabRetriedMeanwhile(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, func(config *sabnzbd.Config) { config.Commander = retryFirst{config.Commander} })
+	id := c.add(t, "tv")
+	c.rig.FailNZB(t, id, outcome.ReleaseVerdict{}, "x")
+	c.get(t, "mode=history&name=delete&value=failed&del_files=1")
+	if phase := c.rig.Snapshot(t, id).State.Phase; phase != grab.PhaseQueued {
+		t.Errorf("phase %s", phase)
 	}
 }

@@ -181,18 +181,18 @@ func TestAddRefuses(t *testing.T) {
 func TestAddKeepsOneGrabPerTorrent(t *testing.T) {
 	t.Parallel()
 	rig := apitest.NewRig(t)
-	first := accepted(t, rig, torrentRequest("tv"))
+	first := accepted(t, rig, torrentRequest("books"))
 	if first.LookupKey != apitest.Hash {
 		t.Errorf("lookup key %q", first.LookupKey)
 	}
-	if again := accepted(t, rig, torrentRequest("TV")); again.ID != first.ID {
+	if again := accepted(t, rig, torrentRequest("BOOKS")); again.ID != first.ID {
 		t.Errorf("a repeated add made %s beside %s", again.ID, first.ID)
 	}
-	if other := add(t, rig, torrentRequest("books")); other.Status != api.AddRefusedDuplicate {
+	if other := add(t, rig, torrentRequest("tv")); other.Status != api.AddRefusedDuplicate {
 		t.Errorf("another category: status %d", other.Status)
 	}
 	rig.RejectTorrent(t, first.ID, "infringing file")
-	replacement := accepted(t, rig, torrentRequest("tv"))
+	replacement := accepted(t, rig, torrentRequest("books"))
 	if replacement.ID == first.ID {
 		t.Fatal("a failed grab was handed back instead of being replaced")
 	}
