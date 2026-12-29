@@ -104,9 +104,6 @@ func (d *guardedDialer) dialPublic(ctx context.Context, network, address string)
 
 func (d *guardedDialer) addresses(ctx context.Context, host string) ([]netip.Addr, error) {
 	if literal, err := netip.ParseAddr(host); err == nil {
-		if literal.Is4In6() {
-			return nil, &BlockedAddressError{Address: literal}
-		}
 		return []netip.Addr{literal}, nil
 	}
 	found, err := d.resolve(ctx, host)
