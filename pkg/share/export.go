@@ -28,17 +28,21 @@ type Export struct {
 	cache *facetcache.Cache
 	log   zerolog.Logger
 
+	interrupt context.CancelFunc
+
 	closeOnce sync.Once
 	closeErr  error
 }
 
 // NewExport builds the catalog filesystem and, unless disabled, the on-disk
 // read cache in front of it. g owns the export: its context bounds the
-// streaming sessions the cache opens, and the cache closes when g stops.
+// streaming sessions the cache opens, and the cache closes when g stops. The
+// first protocol server to stop ends those sessions too, because a server
+// waits for its reads before it returns.
 // Create g before the groups of the servers that use the export, so they
 // stop first.
 func NewExport(g *task.Group, catalog *library.Library, cfg config.ShareCache, log zerolog.Logger) (*Export, error) {
-	ctx := g.Context()
+	ctx, interrupt := context.WithCancel(g.Context())
 	streams := &streamer{ctx: ctx, library: catalog}
 	tree := newFilesystem(catalog, streams.open)
 
@@ -46,7 +50,7 @@ func NewExport(g *task.Group, catalog *library.Library, cfg config.ShareCache, l
 		// The default. Say it at debug only; an Info line on every start would
 		// report the absence of an opt-in feature.
 		log.Debug().Msg("Share cache disabled; reads stream straight from the debrid")
-		return &Export{fsys: tree, log: log}, nil
+		return &Export{fsys: tree, log: log, interrupt: interrupt}, nil
 	}
 
 	cache := &facetcache.Cache{
@@ -64,6 +68,7 @@ func NewExport(g *task.Group, catalog *library.Library, cfg config.ShareCache, l
 	}
 	fsys, err := cache.FileSystem()
 	if err != nil {
+		interrupt()
 		return nil, fmt.Errorf("start share cache in %s: %w", cfg.Dir, err)
 	}
 
@@ -74,7 +79,7 @@ func NewExport(g *task.Group, catalog *library.Library, cfg config.ShareCache, l
 		Str("cached", humanBytes(stats.CachedBytes)).
 		Msg("Share cache started")
 
-	e := &Export{fsys: fsys, cache: cache, log: log}
+	e := &Export{fsys: fsys, cache: cache, log: log, interrupt: interrupt}
 	if err = g.Go("budget", func(ctx context.Context) error {
 		e.watchBudget(ctx)
 		return nil
@@ -97,11 +102,16 @@ func (e *Export) FileSystem() facetfs.FileSystem { return e.fsys }
 // export's group calls it when it stops, after the protocol servers.
 func (e *Export) Close() error {
 	e.closeOnce.Do(func() {
+		e.interrupt()
 		if e.cache != nil {
 			e.closeErr = e.cache.Close()
 		}
 	})
 	return e.closeErr
+}
+
+func (e *Export) servedUntil(ctx context.Context) func() bool {
+	return context.AfterFunc(ctx, e.interrupt)
 }
 
 // watchBudget reports a cache that stays over its budget. Whole-file eviction

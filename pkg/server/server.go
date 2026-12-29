@@ -300,7 +300,7 @@ func (s *Server) Start(g *task.Group) error {
 	if err = g.Go("shutdown", func(ctx context.Context) error {
 		defer cancelRequests()
 		<-ctx.Done()
-		return s.shutdown(ctx, srv, &handlers, cancelRequests)
+		return s.shutdown(ctx, srv, &handlers, stopping{cancel: cancelRequests, overrun: g.Overrun})
 	}); err != nil {
 		cancelRequests()
 		_ = listener.Close()
@@ -310,14 +310,16 @@ func (s *Server) Start(g *task.Group) error {
 }
 
 // shutdown drains srv: in-flight requests get the grace period, then the
-// streams still open are closed and their handlers waited for. Both waits are
-// bounded by the server's slice of the stop context (drainSlice), which the stop
-// context bounds in turn, so the manager keeps the rest of the budget.
+// streams still open are closed and their handlers waited for. The server's
+// slice of the stop context (drainSlice) ends the grace period, and lets the
+// services behind the server start stopping, but not the wait: a handler still
+// running keeps the server's group open, so nothing it uses is closed under it
+// and a stop that cannot finish is reported by the generation as a failure.
 func (s *Server) shutdown(
 	ctx context.Context,
 	srv *http.Server,
 	handlers *handlerTracker,
-	cancelRequests context.CancelFunc,
+	open stopping,
 ) error {
 	s.logger.Info().Msg("Shutting down gracefully...")
 	stop, release := s.stopContext(ctx)
@@ -328,16 +330,23 @@ func (s *Server) shutdown(
 	defer cancel()
 	err := srv.Shutdown(graceCtx)
 	if !errors.Is(err, context.DeadlineExceeded) {
+		handlers.wait(drain, open.overrun)
 		return err
 	}
 	s.logger.Warn().Dur("grace", s.shutdownGrace).
 		Msg("Closing requests still open after the shutdown grace period")
-	cancelRequests()
+	open.cancel()
 	closeErr := srv.Close()
-	if waitErr := handlers.wait(drain); waitErr != nil {
-		return errors.Join(closeErr, fmt.Errorf("handlers still running at the end of the drain: %w", waitErr))
-	}
+	handlers.wait(drain, func() {
+		s.logger.Error().Msg("Requests still running at the end of the drain; waiting for them to return")
+		open.overrun()
+	})
 	return closeErr
+}
+
+type stopping struct {
+	cancel  context.CancelFunc
+	overrun func()
 }
 
 // stopContext is the context that bounds the shutdown: the one the generation
@@ -390,23 +399,23 @@ func (h *handlerTracker) done() {
 	}
 }
 
-// wait refuses new requests and waits until the running ones return, or until
-// ctx ends, in which case it reports ctx's error.
-func (h *handlerTracker) wait(ctx context.Context) error {
+// wait refuses new requests and waits until the running ones return. When ctx
+// ends first it calls late once and keeps waiting.
+func (h *handlerTracker) wait(ctx context.Context, late func()) {
 	h.mu.Lock()
 	h.stopping = true
 	if h.running == 0 {
 		h.mu.Unlock()
-		return nil
+		return
 	}
 	idle := make(chan struct{})
 	h.idle = idle
 	h.mu.Unlock()
 	select {
 	case <-idle:
-		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		late()
+		<-idle
 	}
 }
 

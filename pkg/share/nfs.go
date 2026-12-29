@@ -37,6 +37,7 @@ func NewNFS(catalog *library.Library, export *Export, cfg config.NFS, dataDir st
 }
 
 func (s *NFSServer) Start(ctx context.Context) error {
+	defer s.export.servedUntil(ctx)()
 	networks, err := parseNetworks(s.config.AllowedNetworks)
 	if err != nil {
 		return fmt.Errorf("invalid NFS allowed networks: %w", err)

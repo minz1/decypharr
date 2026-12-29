@@ -11,12 +11,13 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/task"
 )
 
-// A handler that never returns cannot hold the shutdown past the stop
-// context's deadline: both the grace period and the wait for handlers are
-// bounded by it, not by fixed timeouts.
-func TestShutdownIsBoundedByTheStopContext(t *testing.T) {
+// A handler that never returns fails the stop at its deadline, and the server's
+// group stays open until the handler returns, so nothing the handler uses is
+// closed under it and no reload proceeds over it.
+func TestAStuckHandlerFailsTheStopAndHoldsTheGroup(t *testing.T) {
 	t.Parallel()
 	addr, port := freeAddr(t)
 	svc, _ := testService(t, func(cfg *config.Config) {
@@ -33,11 +34,10 @@ func TestShutdownIsBoundedByTheStopContext(t *testing.T) {
 	g := newGroup(t)
 	entered := make(chan struct{})
 	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
 	srv.router = chi.NewRouter()
 	srv.router.Get("/", func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
-		<-release // ignores the request context: only the stop deadline can end the wait
+		<-release // ignores the request context
 		_, _ = io.WriteString(w, "late")
 	})
 	if err := srv.Start(g); err != nil {
@@ -46,17 +46,18 @@ func TestShutdownIsBoundedByTheStopContext(t *testing.T) {
 	go getWhenListening(t, "http://"+addr+"/")
 	<-entered
 
-	started := time.Now()
-	g.Close()
+	if err := g.Stop(stop); !errors.Is(err, task.ErrStopTimeout) {
+		t.Fatalf("Stop = %v, want ErrStopTimeout", err)
+	}
+	select {
+	case <-g.Done():
+		t.Fatal("the group finished while a handler was still running")
+	default:
+	}
+	close(release)
 	select {
 	case <-g.Done():
 	case <-time.After(stopTimeout):
-		t.Fatal("a stuck handler held the shutdown past the stop deadline")
-	}
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
-		t.Fatalf("shutdown took %v with a 300ms stop deadline", elapsed)
-	}
-	if err := g.Err(); err != nil && !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("unexpected failure: %v", err)
+		t.Fatal("the group outlived its last handler")
 	}
 }

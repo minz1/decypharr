@@ -102,7 +102,7 @@ func TestBuildServicesRunsAndDrainsTheRealTree(t *testing.T) {
 	gen := run.generation()
 	waitServing(t, gen)
 	paths := taskPaths(gen)
-	for _, want := range []string{"generation/service:stores", "generation/http:serve"} {
+	for _, want := range []string{"generation/service/core:runtime", "generation/http:serve"} {
 		if !slices.Contains(paths, want) {
 			t.Errorf("tasks %v lack %s", paths, want)
 		}
@@ -132,7 +132,7 @@ func TestRealServicesStopServerBeforeService(t *testing.T) {
 		defer close(sampled)
 		for {
 			paths := taskPaths(gen)
-			serviceGone := !slices.Contains(paths, "generation/service:stores")
+			serviceGone := !slices.Contains(paths, "generation/service/core:runtime")
 			serverRuns := slices.ContainsFunc(paths, func(path string) bool {
 				return strings.HasPrefix(path, "generation/http:")
 			})

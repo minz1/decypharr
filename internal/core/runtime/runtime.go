@@ -133,7 +133,19 @@ func (r *Runtime) Wait(ctx context.Context) error {
 	}
 	bounded, cancel := task.Detached(ctx, r.timing.StopTimeout)
 	defer cancel()
-	return r.Stop(bounded)
+	err := r.Stop(bounded)
+	if err != nil {
+		r.log.Error().Err(err).Msg("The core did not stop cleanly; waiting for what still runs")
+	}
+	r.Drain()
+	return err
+}
+
+func (r *Runtime) Drain() {
+	<-r.begun
+	if group := r.running(); group != nil {
+		<-group.Done()
+	}
 }
 
 func (r *Runtime) Start(ctx context.Context) error {

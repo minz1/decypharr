@@ -30,6 +30,7 @@ func (s *SMBServer) Start(ctx context.Context) error {
 	if s.config.Username == "" || s.config.Password == "" {
 		return errors.New("SMB requires a username and password: the server grants no anonymous access")
 	}
+	defer s.export.servedUntil(ctx)()
 
 	networks, err := parseNetworks(s.config.AllowedNetworks)
 	if err != nil {

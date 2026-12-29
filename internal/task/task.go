@@ -158,11 +158,20 @@ type Group struct {
 	wg       sync.WaitGroup
 	done     chan struct{} // closed when the shutdown sequence ends
 	failed   chan struct{} // closed when a task fails the group
+	last     []finalizer
 
 	shutdownStarted bool // the ordered shutdown has been started (guarded by mu)
 
 	hurry     chan struct{} // closed to make the shutdown sequence stop waiting
 	hurryOnce sync.Once
+
+	overrun     chan struct{}
+	overrunOnce sync.Once
+}
+
+type finalizer struct {
+	name string
+	fn   func() error
 }
 
 // NewRoot returns a running group whose context derives from ctx.
@@ -183,6 +192,7 @@ func newGroup(parent context.Context, path string, logger zerolog.Logger) *Group
 		done:     make(chan struct{}),
 		failed:   make(chan struct{}),
 		hurry:    make(chan struct{}),
+		overrun:  make(chan struct{}),
 	}
 }
 
@@ -260,6 +270,40 @@ func (g *Group) transition(to State) bool {
 // was stopped. A Fatal error fails g.
 func (g *Group) Go(name string, fn func(ctx context.Context) error) error {
 	return g.start(name, fn, false)
+}
+
+func (g *Group) Finally(name string, fn func() error) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.state != Running || g.ctx.Err() != nil {
+		return ErrStopped
+	}
+	g.last = append(g.last, finalizer{name: name, fn: fn})
+	return nil
+}
+
+func (g *Group) Root() *Group {
+	for g.parent != nil {
+		g = g.parent
+	}
+	return g
+}
+
+func (g *Group) Overrun() {
+	g.overrunOnce.Do(func() { close(g.overrun) })
+}
+
+func (g *Group) finalize() {
+	g.mu.Lock()
+	last := g.last
+	g.mu.Unlock()
+	for _, held := range slices.Backward(last) {
+		err := g.call(held.name, func(context.Context) error { return held.fn() })
+		if err != nil {
+			g.logger.Error().Err(err).Str("task", g.path+":"+held.name).Msg("Finalizer failed")
+			g.recordDirty(err)
+		}
+	}
 }
 
 // GoCritical is Go for a task the group cannot run without, such as a
@@ -507,15 +551,18 @@ func (g *Group) startShutdown() {
 
 // shutdown is the one ordered sequence every stop and failure runs, once
 // per group: close each child, newest first, and wait for it; then cancel
-// g's own tasks with cause and wait for them; then settle g's state, detach
-// g from its parent and close Done. hurry skips the waiting between
-// children, so a deadline still reaches every task. No child can be added
-// once g has left Running, so children is complete.
+// g's own tasks with cause and wait for them; then run what Finally
+// registered, settle g's state, detach g from its parent and close Done.
+// hurry skips the waiting between children, so a deadline still reaches every
+// task, and a child that called Overrun is not waited for before the next one
+// closes. Neither skips the wait for every child before the finalizers run.
+// No child can be added once g has left Running, so children is complete.
 func (g *Group) shutdown(children []*Group, cause error) {
 	for _, child := range slices.Backward(children) {
 		child.Close()
 		select {
 		case <-child.done:
+		case <-child.overrun:
 		case <-g.hurry:
 		}
 	}
@@ -524,6 +571,7 @@ func (g *Group) shutdown(children []*Group, cause error) {
 	for _, child := range children {
 		<-child.done
 	}
+	g.finalize()
 	g.mu.Lock()
 	g.transition(g.state.settled())
 	g.mu.Unlock()

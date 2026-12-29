@@ -36,10 +36,9 @@ import (
 const (
 	DatabaseName = "decypharr.db"
 
-	stagingDir       = "staging"
-	defaultMountDir  = "mount"
-	coreStopTimeout  = 15 * time.Second
-	storesClosedLast = "stores"
+	stagingDir      = "staging"
+	defaultMountDir = "mount"
+	coreStopTimeout = 15 * time.Second
 )
 
 type Service struct {
@@ -120,10 +119,7 @@ func (s *Service) openStores(g *task.Group) error {
 		return errors.Join(err, held.Close())
 	}
 	s.Store, s.Manifests = held, manifests
-	err = g.Go(storesClosedLast, func(ctx context.Context) error {
-		<-ctx.Done()
-		return errors.Join(manifests.Close(), held.Close())
-	})
+	err = g.Root().Finally("stores", func() error { return errors.Join(manifests.Close(), held.Close()) })
 	if err != nil {
 		return errors.Join(err, manifests.Close(), held.Close())
 	}
@@ -147,6 +143,13 @@ func (s *Service) start(g *task.Group) error {
 	s.Exporter = export.NewReconciler(
 		g.Child("strm"), s.Config, opened, s.openForExport, s.logs.New("strm"))
 	if err = shelf.Go("watch", opened.Watch); err != nil {
+		return err
+	}
+	if err = core.Go("drain", func(ctx context.Context) error {
+		<-ctx.Done()
+		s.Runtime.Drain()
+		return nil
+	}); err != nil {
 		return err
 	}
 	if err = s.Runtime.Start(core.Context()); err != nil {
