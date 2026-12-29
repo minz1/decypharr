@@ -130,8 +130,10 @@ func (p webhookPayload) mediaIDs() []int {
 		}
 	}
 	var ids []int
+	seen := make(map[int]struct{}, len(media))
 	for _, m := range media {
-		if m.ID > 0 && !slices.Contains(ids, m.ID) {
+		if _, known := seen[m.ID]; m.ID > 0 && !known {
+			seen[m.ID] = struct{}{}
 			ids = append(ids, m.ID)
 		}
 	}
