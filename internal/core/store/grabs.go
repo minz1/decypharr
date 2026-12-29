@@ -97,8 +97,18 @@ func (s *Store) CreateGrab(ctx context.Context, st grab.State, payloadJSON strin
 		if err = insertGrab(ctx, tx, st, payload); err != nil {
 			return GrabSnapshot{}, err
 		}
+		if err = replaceFailures(ctx, tx, st); err != nil {
+			return GrabSnapshot{}, err
+		}
 		return mustFindGrab(ctx, tx, st.ID)
 	})
+}
+
+func replaceFailures(ctx context.Context, tx *sql.Tx, st grab.State) error {
+	if st.Admission.OwningArr == "" {
+		return nil
+	}
+	return cancelFailures(ctx, tx, st.CreatedAt, failures{arr: st.Admission.OwningArr, downloadID: st.LookupKey})
 }
 
 func firstError(err, otherwise error) error {
@@ -148,6 +158,9 @@ func (s *Store) DeleteGrab(ctx context.Context, grabID string) (bool, error) {
 		}
 		if phase := current.State.Phase; phase != grab.PhaseDeleting {
 			return false, &ConflictError{entityGrab, grabID, "it is " + phase.String() + ", not deleting"}
+		}
+		if err = cancelFailures(ctx, tx, current.State.UpdatedAt, failures{grabID: grabID}); err != nil {
+			return false, err
 		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM grabs WHERE id = :id", sql.Named("id", grabID))
 		return err == nil, err

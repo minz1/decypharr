@@ -291,14 +291,11 @@ func liveStatus(st grab.State) PlacementStatus {
 }
 
 func cancelSuperseded(ctx context.Context, tx *sql.Tx, c change) error {
-	live := ""
+	which := failures{grabID: c.next.ID}
 	if c.next.Phase == grab.PhaseFailed {
-		live = grab.Intent{Kind: grab.IntentArrFail, GrabID: c.next.ID, FailureSeq: c.next.FailureSeq}.DedupeKey()
+		which.except = grab.Intent{
+			Kind: grab.IntentArrFail, GrabID: c.next.ID, FailureSeq: c.next.FailureSeq,
+		}.DedupeKey()
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE outbox_intents SET state = 'cancelled', last_error = :reason,
-			updated_at_ns = :now
-		WHERE kind = 'arr_fail' AND state = 'pending' AND grab_id = :grab AND dedupe_key != :live`,
-		sql.Named("reason", reasonSuperseded), sql.Named("now", nanos(c.at)),
-		sql.Named("grab", c.next.ID), sql.Named("live", live))
-	return err
+	return cancelFailures(ctx, tx, c.at, which)
 }

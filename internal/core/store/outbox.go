@@ -188,6 +188,27 @@ func (s *Store) ListIntents(ctx context.Context, filter OutboxFilter) ([]OutboxI
 	})
 }
 
+func (s *Store) ArrFailStillCurrent(ctx context.Context, intentID int64) (bool, error) {
+	name := strconv.FormatInt(intentID, 10)
+	return reading(ctx, s, "check intent "+name, func(tx *sql.Tx) (bool, error) {
+		held, found, err := first(
+			collect(ctx, tx, scanIntent, selectIntents+"WHERE id = :id", sql.Named("id", intentID)),
+		)
+		switch {
+		case err != nil:
+			return false, err
+		case !found:
+			return false, &NotFoundError{entityIntent, name}
+		case held.Intent.Kind != grab.IntentArrFail:
+			return false, fmt.Errorf("a %s intent tells no arr about a failure", held.Intent.Kind)
+		case held.State != IntentRunning:
+			return false, nil
+		}
+		gone, err := superseded(ctx, tx, held.Intent)
+		return err == nil && !gone, err
+	})
+}
+
 func (s *Store) moveIntent(
 	ctx context.Context, id int64, to IntentState, now time.Time,
 	edit func(*sql.Tx, OutboxIntent) (OutboxIntent, error),
@@ -240,10 +261,31 @@ func superseded(ctx context.Context, tx *sql.Tx, intent grab.Intent) (bool, erro
 	if intent.Kind != grab.IntentArrFail {
 		return false, nil
 	}
-	owed, err := count(ctx, tx,
-		"SELECT count(*) FROM grabs WHERE id = :id AND phase = 'failed' AND failure_seq = :seq",
-		sql.Named("id", intent.GrabID), sql.Named("seq", intent.FailureSeq))
+	owed, err := count(ctx, tx, `SELECT count(*) FROM grabs AS failed
+		WHERE id = :id AND phase = 'failed' AND failure_seq = :seq AND owning_arr = :arr AND lookup_key = :download
+			AND NOT EXISTS (SELECT 1 FROM grabs AS other WHERE other.id != failed.id
+				AND other.owning_arr = failed.owning_arr AND other.lookup_key = failed.lookup_key
+				AND other.phase NOT IN ('failed', 'deleting'))`,
+		sql.Named("id", intent.GrabID), sql.Named("seq", intent.FailureSeq),
+		sql.Named("arr", intent.Arr), sql.Named("download", intent.DownloadID))
 	return owed == 0, err
+}
+
+type failures struct {
+	grabID     string
+	except     string
+	arr        string
+	downloadID string
+}
+
+func cancelFailures(ctx context.Context, tx *sql.Tx, now time.Time, which failures) error {
+	_, err := tx.ExecContext(ctx, `UPDATE outbox_intents SET state = 'cancelled', last_error = :reason,
+			updated_at_ns = :now
+		WHERE kind = 'arr_fail' AND state IN ('pending', 'running') AND dedupe_key != :except
+			AND (grab_id = :grab OR (payload_json ->> '$.arr' = :arr AND payload_json ->> '$.download_id' = :download))`,
+		sql.Named("reason", reasonSuperseded), sql.Named("now", nanos(now)), sql.Named("except", which.except),
+		sql.Named("grab", which.grabID), sql.Named("arr", which.arr), sql.Named("download", which.downloadID))
+	return err
 }
 
 func saveIntent(ctx context.Context, tx *sql.Tx, held OutboxIntent) error {

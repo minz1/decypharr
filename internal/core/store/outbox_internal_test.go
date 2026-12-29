@@ -322,9 +322,7 @@ func TestAFailureInFlightIsNotRetriedOnceTheGrabMovedOn(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if held, _, err := s.GetIntent(t.Context(), leased[0].ID); err != nil || held.State != IntentRunning {
-				t.Fatalf("moving on changed a delivery in flight: %+v, %v", held, err)
-			}
+			wantInFlight(t, s, leased[0].ID, len(tc.moveOn) == 0)
 			if err := tc.again(s, leased[0].ID); err != nil {
 				t.Fatal(err)
 			}
@@ -333,6 +331,17 @@ func TestAFailureInFlightIsNotRetriedOnceTheGrabMovedOn(t *testing.T) {
 				t.Errorf("the failure is %+v, %v; want it %s", held, err, tc.want)
 			}
 		})
+	}
+}
+
+func wantInFlight(tb testing.TB, s *Store, id int64, running bool) {
+	tb.Helper()
+	want := IntentCancelled
+	if running {
+		want = IntentRunning
+	}
+	if held, _, err := s.GetIntent(tb.Context(), id); err != nil || held.State != want {
+		tb.Fatalf("the delivery in flight is %+v, %v; want it %s", held, err, want)
 	}
 }
 

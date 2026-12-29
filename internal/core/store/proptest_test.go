@@ -165,6 +165,7 @@ type world struct {
 	made     int
 	slots    [propSlots]*tracked
 	removed  map[string]bool
+	replaced map[string]bool
 	library  map[string]bool
 	intents  map[int64]store.OutboxIntent
 	flying   []store.OutboxIntent
@@ -206,8 +207,12 @@ func (w *world) create(o op, protocol grab.Protocol) {
 	} else {
 		admission.OwningArr = "sonarr"
 	}
+	key := fmt.Sprintf("%s%d", protocol, o.slot)
+	if o.v > 1 {
+		key = string(protocol) + "-shared"
+	}
 	st, err := grab.New(grab.NewParams{
-		ID: id, LookupKey: fmt.Sprintf("%s%d", protocol, o.slot), Protocol: protocol, ReleaseName: "Release",
+		ID: id, LookupKey: key, Protocol: protocol, ReleaseName: "Release",
 		Admission: admission, At: w.now,
 	})
 	if err != nil {
@@ -218,7 +223,23 @@ func (w *world) create(o op, protocol grab.Protocol) {
 		w.failf("create: %v", err)
 		return
 	}
+	w.checkReplaced(st)
 	w.slots[o.slot] = &tracked{state: st, absent: map[grab.AttemptID]bool{}}
+}
+
+func (w *world) checkReplaced(st grab.State) {
+	fails, err := w.db.ListIntents(w.t.Context(), store.OutboxFilter{
+		Kinds:  []grab.IntentKind{grab.IntentArrFail},
+		States: []store.IntentState{store.IntentPending, store.IntentRunning},
+	})
+	if err != nil {
+		w.failf("list failures: %v", err)
+	}
+	for _, fail := range fails {
+		if fail.Intent.Arr == st.Admission.OwningArr && fail.Intent.DownloadID == st.LookupKey {
+			w.failf("%+v would fail the replacement %s", fail, st.ID)
+		}
+	}
 }
 
 func (w *world) move(o op, ev grab.Event) {
@@ -637,17 +658,41 @@ func (w *world) checkFailures(st grab.State, keys map[string]store.OutboxIntent)
 		if want := st.Admission.OwningArr != "" && seq <= st.FailureSeq; owed != want {
 			w.failf("grab %s failure %d of %d is owed: %v, want %v", st.ID, seq, st.FailureSeq, owed, want)
 		}
-		current := st.Phase == grab.PhaseFailed && seq == st.FailureSeq
-		if owed && !current && intent.State == store.IntentPending {
-			w.failf("grab %s in %v would still tell the arr about failure %d", st.ID, st.Phase, seq)
-		}
-		if owed && current && intent.State == store.IntentCancelled {
-			w.failf("grab %s never tells the arr about failure %d", st.ID, seq)
-		}
-		if owed && current && intent.Intent.Verdict != st.FailureVerdict {
-			w.failf("grab %s tells the arr %v, not %v", st.ID, intent.Intent.Verdict, st.FailureVerdict)
+		if owed {
+			w.checkFailure(st, intent)
 		}
 	}
+}
+
+func (w *world) checkFailure(st grab.State, intent store.OutboxIntent) {
+	key, seq := intent.Intent.DedupeKey(), intent.Intent.FailureSeq
+	current := st.Phase == grab.PhaseFailed && seq == st.FailureSeq
+	wanted := current && w.wantedElsewhere(st)
+	if wanted {
+		w.replaced[key] = true
+	}
+	if !current && len(store.IntentSuccessors(intent.State)) > 0 {
+		w.failf("grab %s in %v would still tell the arr about failure %d", st.ID, st.Phase, seq)
+	}
+	if current && intent.State == store.IntentCancelled && !w.replaced[key] {
+		w.failf("grab %s never tells the arr about failure %d", st.ID, seq)
+	}
+	if current && intent.Intent.Verdict != st.FailureVerdict {
+		w.failf("grab %s tells the arr %v, not %v", st.ID, intent.Intent.Verdict, st.FailureVerdict)
+	}
+	still, err := w.db.ArrFailStillCurrent(w.t.Context(), intent.ID)
+	if err != nil || still != (current && !wanted && intent.State == store.IntentRunning) {
+		w.failf("failure %d of grab %s, wanted elsewhere %v and %s, is current: %v, %v",
+			seq, st.ID, wanted, intent.State, still, err)
+	}
+}
+
+func (w *world) wantedElsewhere(st grab.State) bool {
+	return slices.ContainsFunc(w.slots[:], func(g *tracked) bool {
+		return g != nil && g.state.ID != st.ID && g.state.LookupKey == st.LookupKey &&
+			g.state.Admission.OwningArr == st.Admission.OwningArr &&
+			g.state.Phase != grab.PhaseFailed && g.state.Phase != grab.PhaseDeleting
+	})
 }
 
 func (w *world) checkPlacements(g *tracked, held store.GrabSnapshot, keys map[string]store.OutboxIntent) {
@@ -709,8 +754,13 @@ func (w *world) checkReferences(grabs []store.GrabSnapshot, items []store.Librar
 func replay(t *testing.T, ops []op, reached map[grab.Phase]int) []string {
 	t.Helper()
 	w := &world{
-		t: t, now: time.Unix(1_800_000_000, 0), removed: map[string]bool{}, library: map[string]bool{},
-		intents: map[int64]store.OutboxIntent{}, reached: reached,
+		t:        t,
+		now:      time.Unix(1_800_000_000, 0),
+		removed:  map[string]bool{},
+		replaced: map[string]bool{},
+		library:  map[string]bool{},
+		intents:  map[int64]store.OutboxIntent{},
+		reached:  reached,
 	}
 	if slices.ContainsFunc(ops, func(o op) bool { return o.name == "reopen_db" }) {
 		w.path = filepath.Join(t.TempDir(), "decypharr.db")
