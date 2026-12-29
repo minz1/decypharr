@@ -499,7 +499,7 @@ func TestAClientNZBGrabRunsProcessPastANegativeHint(t *testing.T) {
 	t.Run("process misses", func(t *testing.T) {
 		t.Parallel()
 		r := runNZBHint(t, nzbHintCase{category: "sonarr", negative: nzbLocalNegative, process: processMissing})
-		assertParseFailed(t, r.msg, "failed to process nzb")
+		assertParseFailedAs(t, r.msg, grab.FailBadRelease, "failed to process nzb")
 		if strings.Contains(r.msg.ev.Reason, "hearsay") {
 			t.Fatalf("failure reason %q names the hint, want the provider's answer", r.msg.ev.Reason)
 		}
@@ -533,7 +533,7 @@ func TestAWatchFolderNZBBypassesTheHint(t *testing.T) {
 		if got := r.processed.Load(); got != 1 {
 			t.Fatalf("Process ran %d times, want once", got)
 		}
-		assertParseFailed(t, r.msg, "failed to process nzb")
+		assertParseFailedAs(t, r.msg, grab.FailBadRelease, "failed to process nzb")
 		g := grab.Grab{Entry: r.call.grab.Entry, State: r.call.grab.State}
 		if r.m.arrOwnsFailure(g) {
 			t.Fatal("a watch-folder failure is owned by an Arr")

@@ -214,9 +214,26 @@ func parsedGroups() map[string]*parser.FileGroup {
 
 func assertParseFailed(t *testing.T, msg entryMsg, reason string) {
 	t.Helper()
+	assertParseFailedAs(t, msg, grab.FailEntry, reason)
+}
+
+func assertParseFailedAs(t *testing.T, msg entryMsg, fail grab.FailEffect, reason string) {
+	t.Helper()
 	if msg.ev == nil || msg.ev.Kind != grab.EvParseResult || msg.ev.Outcome != grab.OutcomePermanent ||
-		msg.ev.Fail != grab.FailEntry || !strings.Contains(msg.ev.Reason, reason) {
+		msg.ev.Fail != fail || !strings.Contains(msg.ev.Reason, reason) {
 		t.Fatalf("parse result = %+v, want a permanent failure mentioning %q", msg.ev, reason)
+	}
+}
+
+func assertParseThrottled(t *testing.T, msg entryMsg, reason string) {
+	t.Helper()
+	if msg.ev == nil || msg.ev.Kind != grab.EvParseResult || msg.ev.Outcome != grab.OutcomeThrottled ||
+		!strings.HasPrefix(msg.ev.Reason, reason) || msg.update == nil {
+		t.Fatalf("parse result = %+v, want a throttled outcome because %q", msg.ev, reason)
+	}
+	var e storage.Entry
+	if msg.update(&e); e.LastError != msg.ev.Reason {
+		t.Fatalf("record says %q, want the retry's reason %q", e.LastError, msg.ev.Reason)
 	}
 }
 
@@ -230,11 +247,7 @@ func TestParseChildThrottlesAParseThatRanOutOfTime(t *testing.T) {
 			},
 		)
 
-		msg := m.parseChild(t.Context(), call)
-
-		if msg.ev == nil || msg.ev.Kind != grab.EvParseResult || msg.ev.Outcome != grab.OutcomeThrottled {
-			t.Fatalf("parse result = %+v, want a throttled outcome", msg.ev)
-		}
+		assertParseThrottled(t, m.parseChild(t.Context(), call), "usenet parse failed: NZB parse ran out of time")
 	})
 }
 
@@ -275,7 +288,7 @@ func TestParseChildReportsNothingOnceStopped(t *testing.T) {
 	}
 }
 
-func TestParseChildFailsAProcessRunThatOutlivesItsBudget(t *testing.T) {
+func TestParseChildRetriesAProcessRunThatOutlivesItsBudget(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		m, call := newParseChildCall(
@@ -295,7 +308,7 @@ func TestParseChildFailsAProcessRunThatOutlivesItsBudget(t *testing.T) {
 			return nil, usenet.ProcessResult{}, processErr
 		}
 
-		assertParseFailed(t, m.parseChild(t.Context(), call), "failed to process nzb")
+		assertParseThrottled(t, m.parseChild(t.Context(), call), "failed to process nzb: context deadline exceeded")
 		if !errors.Is(processErr, context.DeadlineExceeded) {
 			t.Fatalf("Process ended with %v, want its budget deadline", processErr)
 		}

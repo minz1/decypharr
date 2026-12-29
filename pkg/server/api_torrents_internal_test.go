@@ -129,6 +129,39 @@ func TestGetTorrentsFailureCauseOnlyWhileFailed(t *testing.T) {
 	}
 }
 
+func TestGetTorrentsSaysWhyANZBWaitsToBeRetried(t *testing.T) {
+	t.Parallel()
+	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
+	s := &Server{manager: mgr, config: store}
+	const reason = "usenet parse failed: connection reset"
+	st := grab.State{Key: "wait", Phase: grab.PhaseSubmitting, NZB: true}
+	st, _, err := grab.Transition(st, grab.Event{
+		Kind: grab.EvParseResult, Outcome: grab.OutcomeThrottled, Reason: reason, At: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &storage.Entry{InfoHash: "wait", Name: "wait", Protocol: config.ProtocolNZB, LastError: reason}
+	if err = grab.Encode(grab.Grab{State: st, Entry: e}); err != nil {
+		t.Fatal(err)
+	}
+	if err = mgr.Queue().Add(e); err != nil {
+		t.Fatal(err)
+	}
+
+	w := httptest.NewRecorder()
+	s.handleGetTorrents(w, httptest.NewRequest(http.MethodGet, "/api/torrents", nil))
+	var got struct {
+		Torrents []map[string]any `json:"torrents"`
+	}
+	if err = json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Torrents) != 1 || got.Torrents[0]["phase"] != "throttled" || got.Torrents[0]["last_error"] != reason {
+		t.Fatalf("listed %v, want the waiting NZB with its reason", got.Torrents)
+	}
+}
+
 func TestGetTorrentsArrFailOnlyWhileTold(t *testing.T) {
 	t.Parallel()
 	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })

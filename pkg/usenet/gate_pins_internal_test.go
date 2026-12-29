@@ -599,8 +599,8 @@ func TestPinFinishBoundary(t *testing.T) {
 			err: "processing interrupted: context canceled",
 		},
 		{
-			name: "deadline passed", payload: mkvPayload(), expired: true, status: NZBStatusFailed,
-			err: "processing interrupted: context deadline exceeded", stored: "context deadline exceeded",
+			name: "deadline passed", payload: mkvPayload(), expired: true, status: NZBStatusParsing,
+			err: "processing interrupted: context deadline exceeded",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

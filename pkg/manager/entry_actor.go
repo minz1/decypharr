@@ -85,6 +85,7 @@ type entryChildCall struct {
 	// settleFrom is when a lookup's wait before a listing may call the torrent absent starts.
 	settleFrom  time.Time
 	allowSelect bool
+	throttles   int
 }
 
 // entryState is one grab's actor state.
@@ -734,10 +735,10 @@ func (a *entryActor) leftPhase(st *entryState, to grab.Phase, fx *keyed.Effects[
 	a.cancelDeadline(st, fx)
 	st.putAt = time.Time{}
 	switch to {
-	case grab.PhaseProvider, grab.PhaseAwaitingLinks, grab.PhaseActing:
+	case grab.PhaseProvider, grab.PhaseAwaitingLinks, grab.PhaseActing, grab.PhaseFailed:
 		a.grabs.setThrottles(st.g.State.Key, 0)
 	case grab.PhaseAbsent, grab.PhaseQueued, grab.PhaseThrottled, grab.PhaseSubmitting, grab.PhaseComplete,
-		grab.PhaseFailed, grab.PhaseDeleting:
+		grab.PhaseDeleting:
 	}
 }
 
@@ -797,6 +798,7 @@ func (a *entryActor) start(
 	call := entryChildCall{
 		kind: e.Child, grab: g, cleanup: e.Cleanup, releases: append([]placementRef(nil), st.releases...),
 		req: st.req, allowSelect: a.grabs.nudgesOf(st.g.State.Key) < maxSelects,
+		throttles: a.grabs.throttlesOf(key),
 	}
 	if e.Child == grab.ChildLookup {
 		c := a.grabs.submitClockOf(key)

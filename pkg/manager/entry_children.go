@@ -101,8 +101,11 @@ func (m *Manager) parseChild(ctx context.Context, call entryChildCall) entryMsg 
 			Err(err).
 			Str("name", entry.Name).
 			Msg("NZB parse ran out of time; the grab waits and tries again")
-		return eventMsg(grab.Event{Kind: grab.EvParseResult, Outcome: grab.OutcomeThrottled})
+		return parseThrottled(fmt.Errorf("usenet parse failed: %w", err))
 	case err != nil:
+		if result := (usenet.ProcessResult{Outcome: parsed.Outcome}); m.retriesNZB(call, result, err) {
+			return m.retryNZB(entry, fmt.Errorf("usenet parse failed: %w", err))
+		}
 		cause := m.parseFailCause(parsed.Outcome, content)
 		m.logger.Warn().
 			Err(err).
@@ -133,16 +136,10 @@ func (m *Manager) parseChild(ctx context.Context, call entryChildCall) entryMsg 
 	case stopped(ctx):
 		return entryMsg{}
 	case err != nil:
-		m.logger.Warn().
-			Err(err).
-			Str("name", entry.Name).
-			Object("outcome", result.Outcome).
-			Bool("gate_missing", result.GateMissing).
-			Msg("NZB process failed")
 		if result.GateMissing {
 			m.hearsay.ReportNZB(subject, false)
 		}
-		return parseFailedWith(fmt.Errorf("failed to process nzb: %w", err), m.parseFailCause(result.Outcome, content))
+		return m.processFailed(call, result, err, content)
 	case len(processed.Files) == 0:
 		return parseFailed(errors.New("nzb has no files"))
 	}
@@ -154,16 +151,74 @@ func (m *Manager) parseChild(ctx context.Context, call entryChildCall) entryMsg 
 	return msg
 }
 
+func (m *Manager) processFailed(
+	call entryChildCall,
+	result usenet.ProcessResult,
+	err error,
+	content []byte,
+) entryMsg {
+	entry := call.grab.Entry
+	reason := fmt.Errorf("failed to process nzb: %w", err)
+	if m.retriesNZB(call, result, err) {
+		return m.retryNZB(entry, reason)
+	}
+	m.logger.Warn().
+		Err(err).
+		Str("name", entry.Name).
+		Object("outcome", result.Outcome).
+		Bool("gate_missing", result.GateMissing).
+		Msg("NZB process failed")
+	if failErr := m.usenet.Fail(entry.InfoHash, err); failErr != nil {
+		m.logger.Warn().Err(failErr).Str("name", entry.Name).Msg("Failed to release the failed NZB")
+	}
+	failed := parseFailedWith(reason, m.parseFailCause(result.Outcome, content))
+	if result.GateMissing {
+		failed.ev.Fail = grab.FailBadRelease
+	}
+	return failed
+}
+
+func (m *Manager) retriesNZB(call entryChildCall, result usenet.ProcessResult, err error) bool {
+	return result.Transient(err) && m.queue.Contains(call.grab.Entry.InfoHash) &&
+		throttledRetryDelay(call.throttles+1) < maxThrottledRetryDelay
+}
+
+func (m *Manager) retryNZB(entry *storage.Entry, reason error) entryMsg {
+	m.logger.Warn().Err(reason).Str("name", entry.Name).Msg("NZB failed for now; the grab waits and tries again")
+	m.discardNZB(entry)
+	return parseThrottled(reason)
+}
+
+func (m *Manager) discardNZB(entry *storage.Entry) {
+	if m.usenet == nil || !entry.IsNZB() {
+		return
+	}
+	if err := m.usenet.Discard(entry.InfoHash); err != nil {
+		m.logger.Warn().Err(err).Str("name", entry.Name).Msg("Failed to discard an unfinished NZB")
+	}
+}
+
+func parseThrottled(reason error) entryMsg {
+	msg := eventMsg(grab.Event{Kind: grab.EvParseResult, Outcome: grab.OutcomeThrottled, Reason: reason.Error()})
+	msg.update = func(e *storage.Entry) { e.LastError = reason.Error() }
+	return msg
+}
+
 func parseFailed(err error) entryMsg { return parseFailedWith(err, "") }
 
 func parseFailedWith(err error, cause string) entryMsg {
-	return eventMsg(grab.Event{Kind: grab.EvParseResult, Outcome: grab.OutcomePermanent, Fail: grab.FailEntry,
+	fail := grab.FailEntry
+	if cause != "" || errors.Is(err, customerror.ErrUsenetCorruptContent) {
+		fail = grab.FailBadRelease
+	}
+	return eventMsg(grab.Event{Kind: grab.EvParseResult, Outcome: grab.OutcomePermanent, Fail: fail,
 		Reason: err.Error(), Cause: cause})
 }
 
 // applyParsedNZB records a processed NZB on its grab's record; it may run twice (a save retried).
 func applyParsedNZB(e *storage.Entry, nzb *storage.NZB) {
 	e.Magnet = ""
+	e.LastError = ""
 	e.Name, e.OriginalFilename = nzb.Name, nzb.Name
 	e.Size, e.Bytes = nzb.TotalSize, nzb.TotalSize
 	e.Status = storage.EntryStatusDownloading
@@ -436,6 +491,7 @@ func (m *Manager) cleanupChild(ctx context.Context, call entryChildCall) entryMs
 		m.logger.Warn().Err(err).Str("name", entry.Name).Msg("Failed to remove a deleted grab's files; retrying")
 		return entryMsg{}
 	}
+	m.discardNZB(entry)
 	return eventMsg(grab.Event{Kind: grab.EvCleanupDone})
 }
 
