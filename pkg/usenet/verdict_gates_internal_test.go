@@ -16,9 +16,11 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/nntp"
+	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
 	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 	"github.com/sirrobot01/decypharr/pkg/usenet/internal/gate"
 	"github.com/sirrobot01/decypharr/pkg/usenet/parser"
 )
@@ -64,8 +66,9 @@ func TestVerdictOfGateErrorsIsNone(t *testing.T) {
 		t.Fatalf("ProcessResult.Outcome.Verdict = %v, want none", result.Outcome.Verdict)
 	}
 
-	proven := fmt.Errorf("%w: %w", nntp.ErrAllProvidersFailed,
+	notFound := fmt.Errorf("%w: %w", nntp.ErrAllProvidersFailed,
 		&nntp.Error{Type: nntp.ErrorTypeArticleNotFound, Code: 430, Message: "no such article"})
+	proven := reader.ArticleError(0, 1, answertest.Missing(t), notFound)
 	head := classifyHeadReadError("Movie.mkv", proven)
 	if head.Kind() != gate.KindMissing {
 		t.Fatalf("classifyHeadReadError kind = %v, want missing", head.Kind())

@@ -236,11 +236,14 @@ func (sf *SegmentFetcher) finishClaim(segIdx int, answer nntp.Answer, err error)
 		return err
 	case sf.fillHole(segIdx, answer, err):
 		return nil
-	case nntp.IsArticleNotFoundError(err):
-		off := sf.cache.SegmentOffset(segIdx)
-		err = &MissingSegmentError{Offset: off, Length: sf.cache.SegmentOffset(segIdx+1) - off, Err: err}
 	}
-	sf.cache.MarkFailed(segIdx, err)
+	off := sf.cache.SegmentOffset(segIdx)
+	err = ArticleError(off, sf.cache.SegmentOffset(segIdx+1)-off, answer, err)
+	if ProvenMissing(err) || nntp.IsYencDecodeError(err) {
+		sf.cache.MarkFailed(segIdx, err)
+	} else {
+		sf.cache.ReleaseFetching(segIdx)
+	}
 	return err
 }
 
@@ -794,7 +797,23 @@ var (
 type MissingSegmentError struct {
 	Offset int64
 	Length int64
+	Answer nntp.Answer
 	Err    error
+}
+
+var errProvenMissing = errors.New("article missing on every provider")
+
+func ProvenMissing(err error) bool { return errors.Is(err, errProvenMissing) }
+
+func ArticleError(offset, length int64, answer nntp.Answer, err error) error {
+	switch {
+	case !nntp.IsArticleNotFoundError(err):
+		return err
+	case answer.Kind() == nntp.AnswerMissing:
+		return &MissingSegmentError{Offset: offset, Length: length, Answer: answer, Err: err}
+	}
+	return nntp.NewConnectionError(
+		fmt.Errorf("segment at offset %d not found, but not every provider could say so: %w", offset, err))
 }
 
 func (e *MissingSegmentError) Error() string {
@@ -802,6 +821,10 @@ func (e *MissingSegmentError) Error() string {
 }
 
 func (e *MissingSegmentError) Unwrap() error { return e.Err }
+
+func (e *MissingSegmentError) Is(target error) bool {
+	return target == errProvenMissing && e.Answer.Kind() == nntp.AnswerMissing
+}
 
 type segmentError struct {
 	msg string

@@ -382,6 +382,13 @@ func TestPinCheckHeadSignature(t *testing.T) {
 	}
 }
 
+func unprovenMissReply(command, _ string) string {
+	if command == "BODY" {
+		return "423 no such article number"
+	}
+	return ""
+}
+
 func TestPinVerifyFileHeadRoutes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -425,6 +432,16 @@ func TestPinVerifyFileHeadRoutes(t *testing.T) {
 		{
 			name: "analyzer, connection error", file: gateFile(len(mkvPayload())), payload: mkvPayload(),
 			reply: bodyDownReply, bodies: true, want: kindPin{kind: gate.KindUnchecked, err: "400", isNot: neitherSentinel()},
+		},
+		{
+			name: "cursor, unproven miss", file: gateFile(len(mkvPayload())), payload: mkvPayload(), bare: true,
+			reply: unprovenMissReply, bodies: true,
+			want: kindPin{kind: gate.KindUnchecked, err: "423", isNot: neitherSentinel()},
+		},
+		{
+			name: "analyzer, unproven miss", file: gateFile(len(mkvPayload())), payload: mkvPayload(),
+			reply: unprovenMissReply, bodies: true,
+			want: kindPin{kind: gate.KindUnchecked, err: "423", isNot: neitherSentinel()},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

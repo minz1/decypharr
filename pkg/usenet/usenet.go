@@ -1097,7 +1097,7 @@ func (c trackedCursor) ReadAtContext(ctx context.Context, p []byte, off int64) (
 	if n > 0 {
 		c.u.markRecovered(c.failureKey, off, int64(n))
 	}
-	if err != nil && ctx.Err() == nil && nntp.IsArticleNotFoundError(err) {
+	if ctx.Err() == nil {
 		c.u.markFailed(c.failureKey, err)
 	}
 	return n, err
@@ -1164,7 +1164,7 @@ func (h *FileHandle) ReadAtContext(ctx context.Context, p []byte, off int64) (in
 	if err != nil && ctx.Err() != nil {
 		return n, ctx.Err()
 	}
-	if err != nil && nntp.IsArticleNotFoundError(err) {
+	if ArticleMissing(err) {
 		return n, customerror.NewArticleNotFoundError(err)
 	}
 	return n, err
@@ -1272,7 +1272,7 @@ func (u *Usenet) Stream(ctx context.Context, nzoID, filename string, start, end 
 	}
 
 	// Wrap error to mark as permanent
-	if err != nil && nntp.IsArticleNotFoundError(err) {
+	if ArticleMissing(err) {
 		return customerror.NewArticleNotFoundError(err)
 	}
 

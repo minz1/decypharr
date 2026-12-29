@@ -7,7 +7,6 @@ import (
 	"github.com/puzpuzpuz/xsync/v4"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
-	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
@@ -27,12 +26,9 @@ func (f failedFile) expired(now time.Time) bool {
 	return !now.Before(f.until.Add(failedFileMaxRetry))
 }
 
-func (f failedFile) refusal() error {
-	if nntp.IsArticleNotFoundError(f.err) || customerror.IsArticleNotFoundError(f.err) {
-		return customerror.NewArticleNotFoundError(f.err)
-	}
-	return customerror.NewSilentError(f.err).Permanent()
-}
+func ArticleMissing(err error) bool { return reader.ProvenMissing(err) }
+
+func (f failedFile) refusal() error { return customerror.NewArticleNotFoundError(f.err) }
 
 func (f failedFile) recoveredBy(off, n int64) bool {
 	missing, ok := errors.AsType[*reader.MissingSegmentError](f.err)
@@ -40,6 +36,9 @@ func (f failedFile) recoveredBy(off, n int64) bool {
 }
 
 func (u *Usenet) markFailed(key string, err error) {
+	if !ArticleMissing(err) {
+		return
+	}
 	now := time.Now()
 	u.failedFiles.Compute(key, func(old failedFile, loaded bool) (failedFile, xsync.ComputeOp) {
 		wait := failedFileRetry

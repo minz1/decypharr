@@ -91,7 +91,7 @@ func (u *Usenet) verifyFileHead(ctx context.Context, file *storage.NZBFile) gate
 		switch {
 		case err == nil:
 			return checkHeadSignature(file.Name, head)
-		case !errors.Is(err, parser.ErrPrefixReadUnsupported):
+		case !errors.Is(err, parser.ErrPrefixReadUnsupported) && !nntp.IsArticleNotFoundError(err):
 			return classifyHeadReadError(file.Name, err)
 		}
 	}
@@ -130,7 +130,7 @@ func checkHeadSignature(name string, head []byte) gate.Result {
 }
 
 func classifyHeadReadError(name string, err error) gate.Result {
-	if nntp.IsArticleNotFoundError(err) {
+	if ArticleMissing(err) {
 		return gate.Missing(fmt.Errorf("head article of %q missing: %w", name, customerror.ErrUsenetSegmentMissing))
 	}
 	if errors.Is(err, nntp.ErrNoDecodedData) {
