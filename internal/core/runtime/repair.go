@@ -14,6 +14,7 @@ import (
 
 type RepairReport struct {
 	RunID     string
+	Checked   int
 	Broken    []string
 	Recovered []string
 	Unknown   []string
@@ -38,12 +39,36 @@ type finding struct {
 func (r *Runtime) Repair(
 	ctx context.Context, source store.SightingSource, itemIDs ...string,
 ) (RepairReport, error) {
+	return r.RepairAs(ctx, rand.Text(), source, itemIDs...)
+}
+
+func (r *Runtime) RepairAs(
+	ctx context.Context, runID string, source store.SightingSource, itemIDs ...string,
+) (RepairReport, error) {
 	if r.config.Prober == nil {
 		return RepairReport{}, errors.New("repair: no prober is configured")
 	}
 	r.repairing.Lock()
 	defer r.repairing.Unlock()
-	report := RepairReport{RunID: rand.Text()}
+	if err := ctx.Err(); err != nil {
+		return RepairReport{RunID: runID}, err
+	}
+	bounded, stop := context.WithCancel(ctx)
+	defer stop()
+	if r.config.OnRepairStart != nil {
+		r.config.OnRepairStart(source, runID, stop)
+	}
+	report, err := r.repair(bounded, runID, source, itemIDs)
+	if r.config.OnRepair != nil {
+		r.config.OnRepair(source, report, err)
+	}
+	return report, err
+}
+
+func (r *Runtime) repair(
+	ctx context.Context, runID string, source store.SightingSource, itemIDs []string,
+) (RepairReport, error) {
+	report := RepairReport{RunID: runID}
 	items, err := r.store.ListLibraryItems(ctx)
 	if err != nil {
 		return report, fmt.Errorf("repair: %w", err)
@@ -59,6 +84,7 @@ func (r *Runtime) Repair(
 		}
 		found = append(found, seen)
 	}
+	report.Checked = len(found)
 	var problems []error
 	unseen := map[string]bool{}
 	for i := range found {

@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -147,7 +146,7 @@ func identify(itemID string, found []plannedFile, held []store.LibraryFileSnapsh
 	files := slices.Clone(found)
 	given := make([]offer, len(files))
 	for i, file := range files {
-		name := utils.PathElement(path.Base(cmp.Or(file.Name, file.RelPath)), "file")
+		name := elementName(file.Name, file.RelPath)
 		given[i] = offer{name: name, relPath: file.RelPath, size: file.SizeBytes}
 	}
 	names, paths, taken := newReserved(), newReserved(), map[string]bool{}

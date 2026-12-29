@@ -56,6 +56,7 @@ type Runtime struct {
 	items     itemLocks
 	mounts    mounts
 	parsing   chan struct{}
+	fetching  chan struct{}
 	changes   changes
 	pruning   sync.Mutex
 	repairing sync.Mutex
@@ -82,6 +83,7 @@ func New(config Config) (*Runtime, error) {
 		items:     itemLocks{held: map[string]*itemLock{}},
 		mounts:    mounts{held: map[string]mountHold{}},
 		parsing:   make(chan struct{}, config.Limits.UsenetRuns),
+		fetching:  make(chan struct{}, config.Limits.Downloads),
 		changes:   changes{listeners: map[int]chan LibraryChange{}},
 		begun:     make(chan struct{}),
 	}
@@ -116,6 +118,13 @@ func (r *Runtime) Breaker() *outbox.Breaker { return r.executor.Breaker() }
 func (r *Runtime) Run(ctx context.Context) error {
 	if err := r.Start(ctx); err != nil {
 		return err
+	}
+	return r.Wait(ctx)
+}
+
+func (r *Runtime) Wait(ctx context.Context) error {
+	if r.running() == nil {
+		return errors.New("wait for the core runtime: it is not running")
 	}
 	select {
 	case <-ctx.Done():
@@ -206,6 +215,16 @@ func (r *Runtime) running() *task.Group {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.group
+}
+
+func (r *Runtime) Actors() []keyed.Info {
+	r.mu.Lock()
+	actors := r.actors
+	r.mu.Unlock()
+	if actors == nil {
+		return nil
+	}
+	return []keyed.Info{actors.Snapshot()}
 }
 
 func (r *Runtime) heldSince() time.Time {

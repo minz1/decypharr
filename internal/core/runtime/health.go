@@ -160,14 +160,11 @@ func (p *StandardProber) probeArticles(ctx context.Context, item store.LibraryIt
 	if err != nil {
 		return unsure("the manifest is unreadable")
 	}
-	segments := map[string][]meta.Segment{}
-	for _, file := range manifest.Files {
-		segments[file.Name] = file.Segments
-	}
+	posted := MatchManifest(manifest, item.Files)
 	var out []FileHealth
 	for _, file := range item.Files {
 		if !file.Deleted {
-			out = append(out, p.probeFile(ctx, file.ID, segments[file.Name]))
+			out = append(out, p.probeFile(ctx, file.ID, posted[file.ID].Segments))
 		}
 	}
 	return out

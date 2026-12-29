@@ -49,6 +49,8 @@ func project(phase grab.Phase, provider grab.ProviderPhase, progress float64) pr
 	return view
 }
 
+func StateName(st grab.State) string { return project(st.Phase, st.ProviderPhase, st.Progress).state }
+
 func providerState(provider grab.ProviderPhase) string {
 	switch provider {
 	case grab.ProviderQueued:

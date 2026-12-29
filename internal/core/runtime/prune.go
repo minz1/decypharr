@@ -36,6 +36,14 @@ func (r *Runtime) Prune(ctx context.Context) (PruneReport, error) {
 	}
 	r.pruning.Lock()
 	defer r.pruning.Unlock()
+	report, err := r.prune(ctx)
+	if r.config.OnPrune != nil && ctx.Err() == nil {
+		r.config.OnPrune(report, err)
+	}
+	return report, err
+}
+
+func (r *Runtime) prune(ctx context.Context) (PruneReport, error) {
 	items, err := r.store.ListLibraryItems(ctx)
 	if err != nil {
 		return PruneReport{}, fmt.Errorf("prune: %w", err)

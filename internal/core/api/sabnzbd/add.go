@@ -1,31 +1,15 @@
 package sabnzbd
 
 import (
-	"bytes"
 	"context"
-	"encoding/xml"
-	"errors"
-	"io"
 	"net/http"
-	"path"
-	"strconv"
 	"strings"
 
-	"golang.org/x/net/html/charset"
-
 	"github.com/sirrobot01/decypharr/internal/core/api"
-	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
-const (
-	fieldUpload   = "name"
-	nzbExtension  = ".nzb"
-	passwordOpen  = "{{"
-	passwordClose = "}}"
-	decimal       = 10
-	int64Bits     = 64
-)
+const fieldUpload = "name"
 
 type addReply struct {
 	Status bool     `json:"status"`
@@ -113,18 +97,12 @@ func (h *handler) admit(ctx context.Context, c call, load loader) (string, strin
 	if problem != "" {
 		return "", problem
 	}
-	size, err := inspect(doc.content)
+	base := api.AddRequest{Category: c.category(), Password: c.form.Value("password")}
+	request, err := base.WithNZB(doc.filename, doc.content)
 	if err != nil {
 		return "", doc.filename + ": " + err.Error()
 	}
-	name, password := releaseName(doc.filename)
-	if explicit := c.form.Value("password"); explicit != "" {
-		password = explicit
-	}
-	request := api.AddRequest{
-		Protocol: grab.ProtocolNZB, Category: c.category(), ReleaseName: name,
-		Source: doc.content, Size: size, Password: password,
-	}
+	name := request.ReleaseName
 	if requested := profile.DownloadAction(c.value("action")); requested.Valid() {
 		request.DownloadAction = requested
 	}
@@ -137,65 +115,4 @@ func (h *handler) admit(ctx context.Context, c call, load loader) (string, strin
 		return "", name + ": " + result.Detail
 	}
 	return result.Grab.State.ID, ""
-}
-
-func releaseName(filename string) (string, string) {
-	name := path.Base(strings.ReplaceAll(filename, `\`, "/"))
-	if strings.EqualFold(path.Ext(name), nzbExtension) {
-		name = name[:len(name)-len(nzbExtension)]
-	}
-	stem, rest, found := strings.Cut(name, passwordOpen)
-	if !found || !strings.HasSuffix(rest, passwordClose) || strings.TrimSpace(stem) == "" {
-		return strings.TrimSpace(name), ""
-	}
-	return strings.TrimSpace(stem), strings.TrimSuffix(rest, passwordClose)
-}
-
-func inspect(content []byte) (int64, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(content))
-	decoder.CharsetReader = charset.NewReaderLabel
-	var size int64
-	rooted, segments := false, 0
-	for {
-		token, stop := decoder.Token()
-		if stop != nil {
-			return concluded(stop, rooted, segments, size)
-		}
-		element, ok := token.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		if !rooted {
-			if element.Name.Local != "nzb" {
-				return 0, errors.New("not an nzb document")
-			}
-			rooted = true
-		}
-		if element.Name.Local == "segment" {
-			segments++
-			size += segmentBytes(element)
-		}
-	}
-}
-
-func concluded(stop error, rooted bool, segments int, size int64) (int64, error) {
-	switch {
-	case !rooted:
-		return 0, errors.New("not an nzb document")
-	case errors.Is(stop, io.EOF) && segments == 0:
-		return 0, errors.New("the nzb has no segments")
-	}
-	return size, nil
-}
-
-func segmentBytes(element xml.StartElement) int64 {
-	for _, attribute := range element.Attr {
-		if attribute.Name.Local != "bytes" {
-			continue
-		}
-		if value, err := strconv.ParseInt(attribute.Value, decimal, int64Bits); err == nil && value > 0 {
-			return value
-		}
-	}
-	return 0
 }

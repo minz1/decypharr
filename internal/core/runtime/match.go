@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"slices"
@@ -8,6 +9,8 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/core/provider"
 	"github.com/sirrobot01/decypharr/internal/core/store"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
+	"github.com/sirrobot01/decypharr/internal/utils"
 )
 
 const unmatched = -1
@@ -134,4 +137,31 @@ func (r reserved) distinct(name string) string {
 	}
 	r.take(out)
 	return out
+}
+
+func MatchManifest(manifest meta.Manifest, held []store.LibraryFileSnapshot) map[string]meta.File {
+	files := make([]meta.File, 0, len(manifest.Files))
+	given := make([]offer, 0, len(manifest.Files))
+	for _, file := range manifest.Files {
+		if !file.Deleted {
+			files = append(files, file)
+			given = append(given, offer{name: elementName(file.Name, file.Name), relPath: file.Name, size: file.Size})
+		}
+	}
+	rules := append([]likeness{sameManifestName}, sameContent()...)
+	out := make(map[string]meta.File, len(held))
+	for i, at := range pair(held, given, rules) {
+		if at != unmatched {
+			out[held[i].ID] = files[at]
+		}
+	}
+	return out
+}
+
+func sameManifestName(held store.LibraryFileSnapshot, given offer) bool {
+	return held.Name == given.relPath
+}
+
+func elementName(name, relPath string) string {
+	return utils.PathElement(path.Base(cmp.Or(name, relPath)), "file")
 }

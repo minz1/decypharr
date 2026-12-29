@@ -88,7 +88,7 @@ func TestTheObserverSeesEveryPhase(t *testing.T) {
 	moves := make(chan string, 16)
 	simulate(t, func(h *harness) {
 		h.config.OnMove = func(from, to grab.State) { moves <- from.Phase.String() + ">" + to.Phase.String() }
-	}, func(t *testing.T, h *harness) {
+	}, func(_ *testing.T, h *harness) {
 		id := h.add(torrentOf(hash))
 		after(time.Second)
 		h.expect(id, grab.PhaseComplete)
@@ -107,14 +107,12 @@ func TestProviderFilesAreMatchedToTheirLibraryFiles(t *testing.T) {
 	t.Parallel()
 	held := []store.LibraryFileSnapshot{
 		{
-			LibraryFile: store.LibraryFile{
-				ID:        "a",
-				Name:      "Show.S01E01.mkv",
-				RelPath:   "Season 1/Show.S01E01.mkv",
-				SizeBytes: 11,
-			},
+			ID:        "a",
+			Name:      "Show.S01E01.mkv",
+			RelPath:   "Season 1/Show.S01E01.mkv",
+			SizeBytes: 11,
 		},
-		{LibraryFile: store.LibraryFile{ID: "b", Name: "Renamed.srt", RelPath: "Renamed.srt", SizeBytes: 5}},
+		{ID: "b", Name: "Renamed.srt", RelPath: "Renamed.srt", SizeBytes: 5},
 	}
 	matched, err := runtime.MatchFiles(filesJSON(t, releaseFiles()), held)
 	if err != nil || len(matched) != 1 || matched["a"].Link != "one" {
