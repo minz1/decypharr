@@ -1029,7 +1029,7 @@ func (u *Usenet) statAvailability(ctx context.Context, fileName string, messageI
 	}
 
 	if !result.AllAvailable() {
-		notFoundCount := result.TotalCount - result.FoundCount - result.ErrorCount
+		notFoundCount := result.TotalCount - result.FoundCount - result.ErrorCount - result.CancelledCount
 		if result.ErrorCount > 0 && notFoundCount == 0 {
 			return gate.Unchecked(fmt.Errorf(
 				"%d of %d sampled articles could not be checked", result.ErrorCount, result.TotalCount))
@@ -1040,6 +1040,7 @@ func (u *Usenet) statAvailability(ctx context.Context, fileName string, messageI
 			Int("available_segments", result.FoundCount).
 			Int("missing_segments", notFoundCount).
 			Int("error_count", result.ErrorCount).
+			Int("cancelled_count", result.CancelledCount).
 			Msg("File is unavailable - one or more segments are missing")
 		return gate.Missing(customerror.ErrUsenetSegmentMissing)
 	}

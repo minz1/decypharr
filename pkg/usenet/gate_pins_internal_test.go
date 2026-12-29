@@ -915,3 +915,37 @@ func TestDeviationReaderErrorWrappingASentinelIsUnchecked(t *testing.T) {
 		t.Fatalf("VerifyFileHead = %v, want the reader error with its chain", verifyErr)
 	}
 }
+
+func TestTheMissingWarningCountsUncheckedArticlesApartFromErrors(t *testing.T) {
+	t.Parallel()
+	ids := make([]string, 60)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("<bail-%d@gate>", i)
+	}
+	held := make(chan struct{})
+	rig := newPinRig(t, func(command, messageID string) string {
+		if command != "STAT" {
+			return ""
+		}
+		switch at := slices.Index(ids, "<"+strings.Trim(messageID, "<>")+">"); {
+		case at == 0:
+			return "430 no such article"
+		case at >= 10:
+			<-held
+		}
+		return "223 0 " + messageID
+	})
+	t.Cleanup(func() { close(held) })
+
+	if r := rig.u.statAvailability(t.Context(), "Movie.mkv", ids); r.Kind() != gate.KindMissing {
+		t.Fatalf("gate = %v (%v), want missing", r.Kind(), r.Err())
+	}
+	rig.assertWarns(t, map[string]int{warnFileUnavailable: 1})
+	for _, field := range []string{
+		"sampled_segments=60", "missing_segments=1", "available_segments=9", "error_count=0", "cancelled_count=50",
+	} {
+		if !rig.warns.has(field) {
+			t.Errorf("warning lacks field %s: %v", field, rig.warns.warnings())
+		}
+	}
+}

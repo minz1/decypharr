@@ -1645,8 +1645,8 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 		return &BatchStatResult{}, nil
 	}
 
-	workCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	workCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	// Per-chunk batch size is adaptive: we want enough chunks to keep
 	// every pool worker busy on this BatchStat call, but not so few IDs
@@ -1686,12 +1686,12 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 	// Tasks write disjoint index ranges of allResults; the only shared
 	// mutable state is the early-bailout cancel.
 	markChunkErr := func(startIdx, n int, e error) {
+		e = errorUnlessBailedOut(workCtx, e)
 		for i := startIdx; i < startIdx+n; i++ {
 			allResults[i].Available = false
 			allResults[i].Error = e
 		}
 	}
-	var bailOnce sync.Once
 	var wg sync.WaitGroup
 	for _, ch := range chunks {
 		wg.Add(1)
@@ -1703,9 +1703,7 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 				markChunkErr(ch.startIdx, len(ch.messageIDs), taskErr)
 				return
 			}
-			for i := range results {
-				allResults[ch.startIdx+i] = results[i]
-			}
+			copyStatResults(workCtx, allResults[ch.startIdx:], results)
 			// Bail out the rest of the sample as soon as one segment is
 			// definitively missing — not-found on every provider, so the
 			// terminal classification carries an ArticleNotFound error.
@@ -1713,7 +1711,7 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 			// this chunk before we get here, so this never short-circuits
 			// failover.
 			if slices.ContainsFunc(results, isDefinitiveMiss) {
-				bailOnce.Do(cancel)
+				cancel(errStatBailout)
 			}
 		})
 		if err != nil {
@@ -1729,6 +1727,24 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 	return summarizeStatResults(allResults), nil
 }
 
+var errStatBailout = errors.New("not checked: another article is already missing")
+
+func errorUnlessBailedOut(workCtx context.Context, err error) error {
+	if !IsArticleNotFoundError(err) && errors.Is(context.Cause(workCtx), errStatBailout) {
+		return errStatBailout
+	}
+	return err
+}
+
+func copyStatResults(workCtx context.Context, dst, results []StatResult) {
+	for i, r := range results {
+		if !r.Available {
+			r.Error = errorUnlessBailedOut(workCtx, r.Error)
+		}
+		dst[i] = r
+	}
+}
+
 func isDefinitiveMiss(r StatResult) bool {
 	return !r.Available && IsArticleNotFoundError(r.Error)
 }
@@ -1742,6 +1758,8 @@ func summarizeStatResults(results []StatResult) *BatchStatResult {
 		switch {
 		case r.Available:
 			summary.FoundCount++
+		case errors.Is(r.Error, errStatBailout):
+			summary.CancelledCount++
 		case r.Error != nil && !IsArticleNotFoundError(r.Error):
 			summary.ErrorCount++
 		}
