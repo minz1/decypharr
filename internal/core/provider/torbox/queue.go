@@ -1,7 +1,6 @@
 package torbox
 
 import (
-	"cmp"
 	"context"
 	"net/url"
 	"slices"
@@ -181,33 +180,6 @@ func (c *Client) queueListing(id string, match func(queuedEntry) bool) provider.
 	}
 }
 
-func (c *Client) queueAndActiveListing(id, hash string) provider.Lister {
-	return func(ctx context.Context) provider.ListResult {
-		entries, fault := c.queue(ctx)
-		if fault.Failed() {
-			return provider.ListFailure(c.Scope(), fault)
-		}
-		active := c.List(ctx)
-		if active.Failure.Kind() != outcome.ObsInvalid {
-			return active
-		}
-		if !active.Settled {
-			return provider.ListResult{Reason: cmp.Or(active.Reason, "TorBox active listing was unsettled")}
-		}
-		out := provider.ListResult{Settled: true}
-		inQueue := slices.ContainsFunc(entries, func(entry queuedEntry) bool {
-			return strings.EqualFold(entry.Hash, hash)
-		})
-		inActive := slices.ContainsFunc(active.Torrents, func(t provider.ListedTorrent) bool {
-			return strings.EqualFold(t.InfoHash, hash)
-		})
-		if inQueue || inActive {
-			out.Torrents = []provider.ListedTorrent{{ProviderTorrentID: id}}
-		}
-		return out
-	}
-}
-
 func (c *Client) DeleteTorrent(ctx context.Context, placement outcome.PlacementContext) outcome.Observation {
 	id := placement.ProviderTorrentID
 	if hash, ok := strings.CutPrefix(id, queuedHashPrefix); ok {
@@ -236,6 +208,11 @@ func (c *Client) deleteActive(ctx context.Context, torrentID int) provider.Fault
 	return c.control(ctx, "/api/torrents/controltorrent", operation)
 }
 
+func (c *Client) QueuedHash(providerTorrentID string) (string, bool) {
+	hash, ok := strings.CutPrefix(providerTorrentID, queuedHashPrefix)
+	return hash, ok && hash != ""
+}
+
 func (c *Client) deleteQueuedHash(
 	ctx context.Context,
 	placement outcome.PlacementContext,
@@ -252,27 +229,12 @@ func (c *Client) deleteQueuedHash(
 		case found > 0:
 			return c.withdraw(ctx, found)
 		}
-		active := c.List(ctx)
-		if active.Failure.Kind() != outcome.ObsInvalid {
-			if active.Failure.Kind() == outcome.ObsAccountError {
-				return provider.Fault{Kind: provider.FaultAccount, Reason: active.Failure.Reason()}
-			}
-			return provider.TransientFault(active.Failure.Reason())
-		}
-		if !active.Settled {
-			return provider.TransientFault(cmp.Or(active.Reason, "TorBox active listing was unsettled"))
-		}
-		for _, t := range active.Torrents {
-			if !strings.EqualFold(t.InfoHash, hash) {
-				continue
-			}
-			if n, ok := number(t.ProviderTorrentID); ok {
-				return c.deleteActive(ctx, n)
-			}
-		}
-		return provider.Fault{Kind: provider.FaultMissing, Reason: "TorBox lists no queued or active add"}
+		return provider.Fault{Kind: provider.FaultMissing, Reason: "TorBox lists no queued add"}
 	}
-	deleted := c.Delete(ctx, placement, remove, c.queueAndActiveListing(placement.ProviderTorrentID, hash))
+	listing := c.queueListing(placement.ProviderTorrentID, func(entry queuedEntry) bool {
+		return strings.EqualFold(entry.Hash, hash)
+	})
+	deleted := c.Delete(ctx, placement, remove, listing)
 	if deleted.Kind() == outcome.ObsConfirmedAbsent {
 		c.queued.dropHashIfMatches(hash, placement.ProviderTorrentID)
 	}

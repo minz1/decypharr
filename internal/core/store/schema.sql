@@ -117,7 +117,8 @@ CREATE TABLE outbox_intents (
     next_attempt_ns    INTEGER NOT NULL,
     last_error         TEXT NOT NULL DEFAULT '',
     created_at_ns      INTEGER NOT NULL,
-    updated_at_ns      INTEGER NOT NULL
+    updated_at_ns      INTEGER NOT NULL,
+    checkpoint_json    TEXT NOT NULL DEFAULT ''
 ) STRICT;
 CREATE INDEX idx_outbox_due ON outbox_intents(state, next_attempt_ns, created_at_ns, id);
 

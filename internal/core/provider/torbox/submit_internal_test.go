@@ -377,7 +377,7 @@ func TestDeletingAQueuedAdd(t *testing.T) {
 		"by hash, gone":    {"queued-hash:" + hash, data("[]"), data("[]"), data("null"), time.Hour, absent, 0, 0},
 		"by hash, no data": {"queued-hash:" + hash, data("null"), data("[]"), data("null"), time.Hour, absent, 0, 0},
 		"by hash, moved to active": {
-			"queued-hash:" + hash, data("[]"), activeRow, data("null"), time.Hour, absent, 0, 1,
+			"queued-hash:" + hash, data("[]"), activeRow, data("null"), time.Hour, absent, 0, 0,
 		},
 		"by hash, fresh": {
 			"queued-hash:" + hash, data("[]"), data("[]"), data("null"), time.Second, outcome.ObsNotYetVisible, 0, 0,

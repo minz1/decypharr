@@ -1,0 +1,194 @@
+package outbox
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path"
+	"slices"
+	"strings"
+
+	"github.com/sirrobot01/decypharr/internal/core/arr"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
+	"github.com/sirrobot01/decypharr/internal/core/store"
+)
+
+type ArrClient interface {
+	FailGrab(ctx context.Context, request arr.FailGrabRequest) arr.DeliveryResult
+	ImportedFiles(ctx context.Context, downloadID string) ([]arr.ImportedFile, arr.DeliveryResult)
+	Reacquire(ctx context.Context, request arr.ReacquireRequest) arr.DeliveryResult
+	RestoreMonitoring(ctx context.Context, episodeIDs []int) arr.DeliveryResult
+}
+
+func (e *Executor) arrOf(name string) (ArrClient, profile.ArrConfig, bool) {
+	found, ok := e.profiles.ByName(name)
+	if !ok || found.Arr == nil {
+		return nil, profile.ArrConfig{}, false
+	}
+	client := e.arrs[found.Name]
+	return client, *found.Arr, client != nil
+}
+
+func (e *Executor) arrFail(ctx context.Context, held store.OutboxIntent) decision {
+	intent := held.Intent
+	if current := e.stillFailed(ctx, held.ID); !current.Done() {
+		return fromDelivery(current)
+	}
+	client, config, configured := e.arrOf(intent.Arr)
+	switch {
+	case !configured:
+		return cancel("the arr is not configured")
+	case !config.AutoFailBadReleases:
+		return cancel("the arr does not auto-fail bad releases")
+	case !arr.AuthorizesBlocklist(intent.Verdict):
+		return cancel("no verdict authorizes a blocklist")
+	}
+	return fromDelivery(client.FailGrab(ctx, arr.FailGrabRequest{
+		DownloadID: intent.DownloadID, Verdict: intent.Verdict,
+		Confirm: func(ctx context.Context) arr.DeliveryResult { return e.stillFailed(ctx, held.ID) },
+	}))
+}
+
+func (e *Executor) stillFailed(ctx context.Context, intentID int64) arr.DeliveryResult {
+	current, err := e.store.ArrFailStillCurrent(ctx, intentID)
+	switch {
+	case err != nil:
+		return arr.DeliveryResult{Kind: arr.Retryable, Reason: fmt.Sprintf("check the failure is current: %v", err)}
+	case !current:
+		return arr.DeliveryResult{Kind: arr.Withdrawn, Reason: "the grab moved on from this failure"}
+	}
+	return arr.DeliveryResult{Kind: arr.Delivered}
+}
+
+func (e *Executor) reacquire(ctx context.Context, held store.OutboxIntent) decision {
+	intent := held.Intent
+	client, _, configured := e.arrOf(intent.Arr)
+	if !configured {
+		return cancel("the arr is not configured")
+	}
+	var progress arr.ReacquireProgress
+	if held.CheckpointJSON != "" {
+		if err := json.Unmarshal([]byte(held.CheckpointJSON), &progress); err != nil {
+			return dead(fmt.Sprintf("read the checkpoint: %v", err))
+		}
+	}
+	if !progress.Deleted {
+		var stop decision
+		var stopped bool
+		if progress, stop, stopped = e.beforeDelete(ctx, client, held, progress); stopped {
+			return stop
+		}
+	}
+	return fromDelivery(client.Reacquire(ctx, arr.ReacquireRequest{Progress: progress, Save: e.checkpoint(held.ID)}))
+}
+
+func (e *Executor) beforeDelete(
+	ctx context.Context, client ArrClient, held store.OutboxIntent, progress arr.ReacquireProgress,
+) (arr.ReacquireProgress, decision, bool) {
+	intent := held.Intent
+	item, found, err := e.store.GetLibraryItem(ctx, intent.ItemID)
+	if err != nil {
+		return progress, retry(fmt.Sprintf("read the library item: %v", err)), true
+	}
+	at := slices.IndexFunc(item.Files, func(f store.LibraryFileSnapshot) bool { return f.ID == intent.FileID })
+	stale := ""
+	switch {
+	case !found || at < 0:
+		stale = "the library file is gone"
+	case item.Files[at].Deleted:
+		stale = "the library file was deleted"
+	case !item.Bad:
+		stale = "the library item recovered"
+	}
+	if stale != "" {
+		if restored := client.RestoreMonitoring(ctx, progress.MonitoredIDs); !restored.Done() {
+			return progress, fromDelivery(restored), true
+		}
+		return progress, cancel(stale), true
+	}
+	state, err := e.breaker.Check(ctx, intent.TargetBucket())
+	if err != nil {
+		return progress, retry(fmt.Sprintf("read the breaker sightings: %v", err)), true
+	}
+	if state.Tripped {
+		open := fmt.Sprintf("the circuit breaker is open: %d distinct sightings", state.Distinct)
+		return progress, deferUntil(state.ClearsAt, open), true
+	}
+	if progress.Prepared {
+		return progress, decision{}, false
+	}
+	imports, looked := client.ImportedFiles(ctx, intent.ItemID)
+	if !looked.Done() {
+		return progress, fromDelivery(looked), true
+	}
+	progress, problem := bind(item.Files[at], item.Files, imports)
+	if problem != "" {
+		return progress, dead(problem), true
+	}
+	return progress, decision{}, false
+}
+
+func (e *Executor) checkpoint(intentID int64) func(context.Context, arr.ReacquireProgress) arr.DeliveryResult {
+	return func(ctx context.Context, progress arr.ReacquireProgress) arr.DeliveryResult {
+		payload, err := json.Marshal(progress)
+		var saved bool
+		if err == nil {
+			_, saved, err = e.store.SetIntentCheckpoint(context.WithoutCancel(ctx), intentID, string(payload), e.now())
+		}
+		switch {
+		case err != nil:
+			return arr.DeliveryResult{Kind: arr.Retryable, Reason: fmt.Sprintf("save the checkpoint: %v", err)}
+		case !saved:
+			return arr.DeliveryResult{Kind: arr.Withdrawn, Reason: "the intent is no longer running"}
+		}
+		return arr.DeliveryResult{Kind: arr.Delivered}
+	}
+}
+
+func foldedPath(name string) string {
+	return strings.ToLower(strings.ReplaceAll(name, `\`, "/"))
+}
+
+func names(dropped, rel string) bool {
+	if !strings.Contains(rel, "/") {
+		return path.Base(dropped) == rel
+	}
+	return dropped == rel || strings.HasSuffix(dropped, "/"+rel)
+}
+
+func bind(
+	file store.LibraryFileSnapshot, siblings []store.LibraryFileSnapshot, imports []arr.ImportedFile,
+) (arr.ReacquireProgress, string) {
+	rel := foldedPath(file.RelPath)
+	claimed := func(dropped string) bool {
+		return slices.ContainsFunc(siblings, func(other store.LibraryFileSnapshot) bool {
+			claim := foldedPath(other.RelPath)
+			return other.ID != file.ID && len(claim) >= len(rel) &&
+				(dropped == claim || strings.HasSuffix(dropped, "/"+claim))
+		})
+	}
+	named := slices.DeleteFunc(slices.Clone(imports), func(i arr.ImportedFile) bool {
+		dropped := foldedPath(i.DroppedPath)
+		return !names(dropped, rel) || claimed(dropped)
+	})
+	if len(named) == 0 {
+		return arr.ReacquireProgress{}, "the arr history shows no import of " + file.RelPath
+	}
+	newest := named[0]
+	for _, candidate := range named {
+		if foldedPath(candidate.DroppedPath) != foldedPath(newest.DroppedPath) {
+			return arr.ReacquireProgress{}, "the arr imported several files that could be " + file.RelPath
+		}
+		if candidate.HistoryID > newest.HistoryID {
+			newest = candidate
+		}
+	}
+	progress := arr.ReacquireProgress{FileID: newest.FileID}
+	for _, imported := range imports {
+		if imported.FileID == newest.FileID && !slices.Contains(progress.MediaIDs, imported.MediaID) {
+			progress.MediaIDs = append(progress.MediaIDs, imported.MediaID)
+		}
+	}
+	slices.Sort(progress.MediaIDs)
+	return progress, ""
+}
