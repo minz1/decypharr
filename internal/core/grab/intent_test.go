@@ -64,8 +64,8 @@ func TestIntentKeysAndBuckets(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got grab.Intent
-			if err = json.Unmarshal(text, &got); err != nil || got != tc.intent {
-				t.Errorf("%s became %+v, %v", text, got, err)
+			if err = json.Unmarshal(text, &got); err == nil {
+				t.Errorf("%s was decoded outside the store as %+v", text, got)
 			}
 		})
 	}

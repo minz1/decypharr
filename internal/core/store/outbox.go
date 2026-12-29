@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/outcome/persisted"
 	"github.com/sirrobot01/decypharr/internal/state"
 )
 
@@ -301,9 +302,17 @@ func encodeIntent(intent grab.Intent) (string, error) {
 }
 
 func decodeIntent(payload []byte) (grab.Intent, error) {
-	var intent grab.Intent
-	err := json.Unmarshal(payload, &intent)
-	return intent, err
+	var wire struct {
+		grab.Intent
+
+		Verdict string `json:"verdict"`
+	}
+	if err := json.Unmarshal(payload, &wire); err != nil {
+		return grab.Intent{}, err
+	}
+	verdict, err := persisted.DecodeVerdict(wire.Verdict)
+	wire.Intent.Verdict = verdict
+	return wire.Intent, err
 }
 
 func scanIntent(row scanner) (OutboxIntent, error) {

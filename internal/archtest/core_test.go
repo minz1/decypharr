@@ -194,64 +194,30 @@ func isError(typ types.Type) bool {
 }
 
 func verdictDecodeGuard(t tree) []string {
-	t.standard.mu.Lock()
-	defer t.standard.mu.Unlock()
-	guarded := t.sources(func(name string) bool {
-		return isProduction(name) && under(name, coreDir, adapterDir) &&
-			!under(name, coreDir+"store/", coreDir+"outbox/", coreDir+"outcome/")
-	})
-	packages := moduleImporter{t, map[string]*types.Package{}}
-	infos := map[string]*types.Info{}
 	var out []string
-	for _, s := range guarded {
-		dir := path.Dir(s.name)
-		if infos[dir] == nil {
-			infos[dir] = &types.Info{
-				Types: map[ast.Expr]types.TypeAndValue{},
-				Defs:  map[*ast.Ident]types.Object{},
-				Uses:  map[*ast.Ident]types.Object{},
-			}
-			packages.check(dir, false, infos[dir])
+	for _, s := range t.sources(isProduction) {
+		switch {
+		case under(s.name, coreDir+"outcome/"):
+			out = append(out, verdictDecoders(s)...)
+		case !under(s.name, coreDir+"store/", coreDir+"outbox/") &&
+			len(s.importNames(modulePath+"/"+coreDir+"outcome/persisted")) > 0:
+			out = append(out, s.name+": stored verdict read outside store/outbox; mint verdicts from sealed evidence")
 		}
-		out = append(out, verdictDecodes(s, infos[dir])...)
 	}
 	return out
 }
 
-func verdictDecodes(s source, info *types.Info) []string {
-	return messages(inspect([]source{s}, func(s source, node ast.Node) string {
-		switch n := node.(type) {
-		case *ast.SelectorExpr:
-			if n.Sel.Name == "UnmarshalText" && holdsReleaseVerdict(info.TypeOf(n.X)) {
-				return "ReleaseVerdict.UnmarshalText outside store/outbox; mint verdicts from sealed evidence"
-			}
-		case *ast.CallExpr:
-			sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr)
-			if !ok || selected(s, sel, "encoding/json", "Unmarshal") == "" || len(n.Args) < 2 {
-				return ""
-			}
-			if holdsReleaseVerdict(info.TypeOf(n.Args[1])) {
-				return "json.Unmarshal into ReleaseVerdict outside store/outbox; mint verdicts from sealed evidence"
-			}
+func verdictDecoders(s source) []string {
+	var out []string
+	for _, decl := range s.file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil && strings.HasPrefix(fn.Name.Name, "Unmarshal") {
+			out = append(
+				out,
+				s.at(fn)+": "+fn.Name.Name+" lets any package decode a sealed value; use outcome/persisted",
+			)
 		}
-		return ""
-	}))
-}
-
-func holdsReleaseVerdict(typ types.Type) bool {
-	if !known(typ) {
-		return false
 	}
-	typ = types.Unalias(typ)
-	if ptr, ok := typ.(*types.Pointer); ok {
-		typ = types.Unalias(ptr.Elem())
-	}
-	named, ok := typ.(*types.Named)
-	if !ok || named.Obj() == nil || named.Obj().Pkg() == nil {
-		return false
-	}
-	return named.Obj().Name() == "ReleaseVerdict" &&
-		named.Obj().Pkg().Path() == modulePath+"/internal/core/outcome/internal/sealed"
+	return out
 }
 
 func destructiveCallGuard(t tree) []string {

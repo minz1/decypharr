@@ -1,6 +1,7 @@
 package outcome_test
 
 import (
+	"encoding"
 	"encoding/json"
 	"math"
 	"slices"
@@ -182,7 +183,7 @@ func TestOnlyAMissingAnswerCondemnsTheArticles(t *testing.T) {
 	}
 }
 
-func TestReleaseVerdictRoundTrips(t *testing.T) {
+func TestAReleaseVerdictIsWrittenButNeverDecoded(t *testing.T) {
 	t.Parallel()
 	for want, verdict := range map[string]outcome.ReleaseVerdict{
 		`""`:                  {},
@@ -193,15 +194,20 @@ func TestReleaseVerdictRoundTrips(t *testing.T) {
 		if err != nil || string(text) != want {
 			t.Errorf("Marshal(%v) = %s, %v; want %s", verdict, text, err, want)
 		}
-		got := outcome.VerdictOnRelease(outcome.ProviderRejected(named(), why))
-		if err = json.Unmarshal(text, &got); err != nil || got != verdict {
-			t.Errorf("Unmarshal(%s) = %v, %v; want %v", text, got, err, verdict)
+	}
+	for _, text := range []string{`"articles_missing"`, `"provider_rejected"`, `{"kind":1}`, `{"Kind":2}`, `1`} {
+		var got struct {
+			Verdict outcome.ReleaseVerdict `json:"verdict"`
+		}
+		if err := json.Unmarshal([]byte(`{"verdict":`+text+`}`), &got); got.Verdict != (outcome.ReleaseVerdict{}) {
+			t.Errorf("Unmarshal(%s) made the verdict %v, %v", text, got.Verdict, err)
 		}
 	}
-	for _, text := range []string{`"none"`, `"unknown"`, `"ARTICLES_MISSING"`, `" "`, `1`, `{}`} {
-		var got outcome.ReleaseVerdict
-		if err := json.Unmarshal([]byte(text), &got); err == nil || got != (outcome.ReleaseVerdict{}) {
-			t.Errorf("Unmarshal(%s) = %v, %v; want a refusal", text, got, err)
-		}
+	var verdict any = new(outcome.ReleaseVerdict)
+	if _, ok := verdict.(encoding.TextUnmarshaler); ok {
+		t.Error("a release verdict can be read from text")
+	}
+	if _, ok := verdict.(json.Unmarshaler); ok {
+		t.Error("a release verdict can be read from JSON")
 	}
 }

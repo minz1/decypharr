@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
-	"github.com/sirrobot01/decypharr/internal/core/outcome"
-	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 )
 
 func TestPlacementRefNeedsAFullIdentity(t *testing.T) {
@@ -97,39 +95,6 @@ func TestPlacementRefRoundTripsThroughJSON(t *testing.T) {
 		kept := ref
 		if err = json.Unmarshal([]byte(text), &kept); err == nil || kept != ref {
 			t.Errorf("%s: Unmarshal(%s) = %+v, %v; want a refusal that changes nothing", name, text, kept, err)
-		}
-	}
-}
-
-func TestIntentRoundTripsThroughJSON(t *testing.T) {
-	t.Parallel()
-	ref, err := grab.NewPlacementRef("realdebrid", "main", "ABC", 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, given := range map[string]grab.Intent{
-		"arr fail": {
-			Kind: grab.IntentArrFail, GrabID: "g", Placement: ref,
-			Verdict: outcome.ArticlesMissing(answertest.Missing(t)), Reason: "gone",
-		},
-		"directory cleanup": {Kind: grab.IntentDirCleanup, GrabID: "g"},
-	} {
-		text, marshalErr := json.Marshal(given)
-		if marshalErr != nil {
-			t.Fatal(marshalErr)
-		}
-		var got grab.Intent
-		if err = json.Unmarshal(text, &got); err != nil || got != given {
-			t.Errorf("%s: %s became %+v, %v; want %+v", name, text, got, err, given)
-		}
-	}
-	for _, text := range []string{
-		`{"kind":"arr_fail","verdict":"none"}`,
-		`{"kind":"provider_delete","placement":{"provider":"realdebrid","attempt_id":7}}`,
-	} {
-		var got grab.Intent
-		if err = json.Unmarshal([]byte(text), &got); err == nil {
-			t.Errorf("Unmarshal(%s) = %+v, want a refusal", text, got)
 		}
 	}
 }

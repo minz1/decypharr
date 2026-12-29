@@ -257,40 +257,48 @@ func (c *Client) RemoveAll(dir string) error { return os.RemoveAll(dir) }
 }
 
 func verdictDecodePlants() map[string]plant {
-	forged := func(pkg string) string {
-		return "package " + pkg + `
+	const (
+		forged = `package x
 
-import (
-	"encoding/json"
+import stored "github.com/sirrobot01/decypharr/internal/core/outcome/persisted"
 
-	"github.com/sirrobot01/decypharr/internal/core/outcome"
-)
-
-func f() {
-	var v outcome.ReleaseVerdict
-	_ = v.UnmarshalText([]byte("articles_missing"))
-	_ = json.Unmarshal([]byte("\"articles_missing\""), &v)
-}
+func f() { _, _ = stored.DecodeVerdict("articles_missing") }
 `
-	}
+		decoder = `package x
+
+func UnmarshalText(text []byte) error { return nil }
+
+func (v *ReleaseVerdict) UnmarshalText(text []byte) error { return nil }
+
+func (v *ReleaseVerdict) UnmarshalJSON(text []byte) error { return nil }
+`
+	)
 	return map[string]plant{
-		"verdict decoded outside store and outbox": {
+		"stored verdict read outside store and outbox": {
 			guard: "v3 verdict decoding",
 			files: map[string]string{
-				"internal/core/grab/x.go":               forged("grab"),
-				"internal/core/usenet/x.go":             forged("usenet"),
-				"internal/v3/x.go":                      forged("v3"),
-				"internal/core/store/x.go":              forged("store"),
-				"internal/core/outbox/x.go":             forged("outbox"),
-				"internal/core/grab/x_internal_test.go": forged("grab"),
+				"internal/core/grab/x.go":               forged,
+				"internal/core/usenet/x.go":             forged,
+				"internal/v3/x.go":                      forged,
+				"pkg/x/x.go":                            forged,
+				"internal/core/store/x.go":              forged,
+				"internal/core/outbox/deep/x.go":        forged,
+				"internal/core/grab/x_internal_test.go": forged,
 			},
 			want: []string{
-				"internal/core/grab/x.go:11: ReleaseVerdict.UnmarshalText",
-				"internal/core/grab/x.go:12: json.Unmarshal into ReleaseVerdict",
-				"internal/core/usenet/x.go:11: ReleaseVerdict.UnmarshalText",
-				"internal/core/usenet/x.go:12: json.Unmarshal into ReleaseVerdict",
-				"internal/v3/x.go:11: ReleaseVerdict.UnmarshalText",
-				"internal/v3/x.go:12: json.Unmarshal into ReleaseVerdict",
+				"internal/core/grab/x.go: stored verdict", "internal/core/usenet/x.go: stored verdict",
+				"internal/v3/x.go: stored verdict", "pkg/x/x.go: stored verdict",
+			},
+		},
+		"sealed verdict decodes itself": {
+			guard: "v3 verdict decoding",
+			files: map[string]string{
+				"internal/core/outcome/internal/sealed/x.go": decoder,
+				"internal/core/store/x.go":                   decoder,
+			},
+			want: []string{
+				"internal/core/outcome/internal/sealed/x.go:5: UnmarshalText",
+				"internal/core/outcome/internal/sealed/x.go:7: UnmarshalJSON",
 			},
 		},
 	}

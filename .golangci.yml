@@ -279,6 +279,16 @@ linters:
           deny:
             - pkg: github.com/sirrobot01/decypharr/internal/core/outcome/internal/sealed
               desc: only internal/core/outcome constructs sealed observations and verdicts
+        "v3 persisted verdicts":
+          files:
+            - "$all"
+            - "!$test"
+            - "!${base-path}/internal/core/store/**"
+            - "!${base-path}/internal/core/outbox/**"
+            - "!${base-path}/internal/core/outcome/**"
+          deny:
+            - pkg: github.com/sirrobot01/decypharr/internal/core/outcome/persisted
+              desc: only the store and the outbox read back a stored verdict; elsewhere a verdict comes from evidence
 
     embeddedstructfieldcheck:
       # Checks that sync.Mutex and sync.RWMutex are not used as embedded fields.

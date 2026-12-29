@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 	"github.com/sirrobot01/decypharr/internal/state/statetest"
 )
 
@@ -362,7 +364,11 @@ func TestListIntentsFilters(t *testing.T) {
 
 func TestATamperedIntentIsNotRead(t *testing.T) {
 	t.Parallel()
-	for _, payload := range []string{"{", `{"kind":"arr_reacquire","item_id":"i","file_id":"other","arr":"sonarr"}`} {
+	for _, payload := range []string{
+		"{", `{"kind":"arr_reacquire","item_id":"i","file_id":"other","arr":"sonarr"}`,
+		`{"kind":"arr_reacquire","item_id":"i","file_id":"f","arr":"sonarr","verdict":"none"}`,
+		`{"kind":"arr_reacquire","item_id":"i","file_id":"f","arr":"sonarr","placement":{"attempt_id":7}}`,
+	} {
 		s := memoryStore(t)
 		enqueue(t, s, reacquire("f", 1))
 		if err := update(t, s, "outbox_intents.payload_json", payload); err != nil {
@@ -370,6 +376,28 @@ func TestATamperedIntentIsNotRead(t *testing.T) {
 		}
 		if leased, err := s.LeaseDueIntents(t.Context(), clockAt(9), 1); err == nil {
 			t.Errorf("%s was leased as %+v", payload, leased)
+		}
+	}
+}
+
+func TestAStoredIntentKeepsItsVerdict(t *testing.T) {
+	t.Parallel()
+	ref, err := grab.NewPlacementRef("realdebrid", "main", torrent, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verdict := range []outcome.ReleaseVerdict{
+		{}, outcome.ArticlesMissing(answertest.Missing(t)), outcome.VerdictOnRelease(rejection()),
+	} {
+		given := grab.Intent{
+			Kind: grab.IntentProviderDelete, GrabID: "g", Placement: ref, Verdict: verdict, Reason: why,
+		}
+		s := memoryStore(t)
+		if kept := enqueue(t, s, OutboxIntent{Intent: given, CreatedAt: clockAt(1)}); kept.Intent != given {
+			t.Errorf("stored %+v, want %+v", kept.Intent, given)
+		}
+		if leased := lease(t, s, 1, 1); len(leased) != 1 || leased[0].Intent != given {
+			t.Errorf("leased %+v, want %+v", leased, given)
 		}
 	}
 }

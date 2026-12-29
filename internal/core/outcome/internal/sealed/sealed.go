@@ -137,14 +137,3 @@ func (v ReleaseVerdict) MarshalText() ([]byte, error) {
 	}
 	return nil, fmt.Errorf("unknown release verdict %d", v.kind)
 }
-
-func (v *ReleaseVerdict) UnmarshalText(text []byte) error {
-	for _, kind := range []VerdictKind{VerdictNone, VerdictArticlesMissing, VerdictProviderRejected} {
-		known := ReleaseVerdict{kind: kind}
-		if name, err := known.MarshalText(); err == nil && string(name) == string(text) {
-			*v = known
-			return nil
-		}
-	}
-	return fmt.Errorf("unknown release verdict %q", text)
-}

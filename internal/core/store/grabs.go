@@ -9,6 +9,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/outcome/persisted"
 )
 
 type PlacementStatus string
@@ -234,7 +235,7 @@ func scanGrab(row scanner) (grabRow, error) {
 	if st.Phase, err = grab.ParsePhase(phase); err != nil {
 		return grabRow{}, err
 	}
-	if err = st.FailureVerdict.UnmarshalText([]byte(verdict)); err != nil {
+	if st.FailureVerdict, err = persisted.DecodeVerdict(verdict); err != nil {
 		return grabRow{}, err
 	}
 	st.PhaseSince, st.StalledSince, st.FailureAt = instant(phaseSince), instant(stalledSince), instant(failureAt)
