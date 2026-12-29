@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -107,18 +108,21 @@ type rdRow struct {
 
 // debrid is a fake Real-Debrid REST API and the CDN its unrestricted links point at.
 type debrid struct {
-	mu       sync.Mutex
-	next     int
-	releases map[string]release
-	torrents []*rdTorrent
-	outages  []outage
-	names    []string
-	seen     []string
-	deletes  []string
-	rejected []string
+	mu         sync.Mutex
+	next       int
+	releases   map[string]release
+	torrents   []*rdTorrent
+	outages    []outage
+	faults     map[string]int
+	names      []string
+	seen       []string
+	deletes    []string
+	rejected   []string
+	addHeld    chan struct{}
+	addWaiting chan struct{}
 }
 
-func newDebrid() *debrid { return &debrid{releases: map[string]release{}} }
+func newDebrid() *debrid { return &debrid{releases: map[string]release{}, faults: map[string]int{}} }
 
 func (d *debrid) script(hash string, plan release) {
 	d.mu.Lock()
@@ -199,6 +203,49 @@ func (d *debrid) live(id string) bool {
 	return held != nil && !held.deleted
 }
 
+// liveIDs lists every non-deleted torrent id currently held by the fake provider.
+func (d *debrid) liveIDs() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []string
+	for _, held := range d.torrents {
+		if !held.deleted {
+			out = append(out, held.id)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// consumedFaults returns the number of times each injected outage route:status fired.
+func (d *debrid) consumedFaults() map[string]int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.faults)
+}
+
+// holdAdd pauses POST /torrents/addMagnet after creating the torrent and before replying.
+func (d *debrid) holdAdd() <-chan struct{} {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.addHeld = make(chan struct{})
+	d.addWaiting = make(chan struct{})
+	return d.addWaiting
+}
+
+func (d *debrid) releaseAdd() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.addHeld != nil {
+		close(d.addHeld)
+		d.addHeld = nil
+	}
+	if d.addWaiting != nil {
+		close(d.addWaiting)
+		d.addWaiting = nil
+	}
+}
+
 func (d *debrid) rejections() []string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -221,17 +268,25 @@ func (d *debrid) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route := r.Method + " " + strings.TrimPrefix(r.URL.Path, rdPrefix)
 	id := path.Base(r.URL.Path)
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	d.seen = append(d.seen, route)
 	if r.Method == http.MethodDelete {
 		d.deletes = append(d.deletes, id)
 	}
 	if d.interrupted(w, route) {
+		d.mu.Unlock()
 		return
 	}
+	if route == routeAdd {
+		status, body, held := d.add(r.PostForm.Get("magnet"))
+		d.mu.Unlock()
+		if held != nil && !hang(r, held) {
+			return
+		}
+		reply(w, status, body)
+		return
+	}
+	defer d.mu.Unlock()
 	switch {
-	case route == routeAdd:
-		d.add(w, r.PostForm.Get("magnet"))
 	case strings.HasPrefix(route, routeInfo):
 		d.info(w, id)
 	case strings.HasPrefix(route, routeSelect):
@@ -257,6 +312,7 @@ func (d *debrid) interrupted(w http.ResponseWriter, route string) bool {
 		if cut.left > 0 {
 			cut.left--
 		}
+		d.faults[fmt.Sprintf("%s:%d", cut.route, cut.status)]++
 		switch cut.status {
 		case http.StatusFound:
 			w.Header().Set("Location", rdPrefix+"/elsewhere")
@@ -275,25 +331,22 @@ func (d *debrid) interrupted(w http.ResponseWriter, route string) bool {
 	return false
 }
 
-func (d *debrid) add(w http.ResponseWriter, magnet string) {
+func (d *debrid) add(magnet string) (int, string, chan struct{}) {
 	if len(d.names) > 0 {
 		answer := d.names[0]
 		d.names = d.names[1:]
-		reply(w, http.StatusCreated, `{"id":"`+answer+`","uri":""}`)
-		return
+		return http.StatusCreated, `{"id":"` + answer + `","uri":""}`, nil
 	}
 	link, err := url.Parse(magnet)
 	if err != nil {
-		reply(w, http.StatusBadRequest, `{"error":"magnet_invalid","error_code":30}`)
-		return
+		return http.StatusBadRequest, `{"error":"magnet_invalid","error_code":30}`, nil
 	}
 	query := link.Query()
 	hash := strings.ToLower(strings.TrimPrefix(query.Get("xt"), "urn:btih:"))
 	plan, scripted := d.releases[hash]
 	if plan.reject {
 		d.rejected = append(d.rejected, hash)
-		reply(w, http.StatusUnavailableForLegalReasons, infringingFile)
-		return
+		return http.StatusUnavailableForLegalReasons, infringingFile, nil
 	}
 	name := query.Get("dn")
 	if !scripted || len(plan.files) == 0 {
@@ -304,7 +357,15 @@ func (d *debrid) add(w http.ResponseWriter, magnet string) {
 		id: fmt.Sprintf("RD%04d", d.next), hash: hash, name: name, release: plan, added: time.Now(),
 	}
 	d.torrents = append(d.torrents, held)
-	reply(w, http.StatusCreated, `{"id":"`+held.id+`","uri":"`+rdBase+`/torrents/info/`+held.id+`"}`)
+	var wait chan struct{}
+	if d.addHeld != nil {
+		wait = d.addHeld
+		if d.addWaiting != nil {
+			close(d.addWaiting)
+			d.addWaiting = nil
+		}
+	}
+	return http.StatusCreated, `{"id":"` + held.id + `","uri":"` + rdBase + `/torrents/info/` + held.id + `"}`, wait
 }
 
 func (d *debrid) find(id string) *rdTorrent {

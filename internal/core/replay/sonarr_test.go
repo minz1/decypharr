@@ -37,6 +37,7 @@ type sonarr struct {
 	records  []arrRecord
 	failures map[string]int
 	answers  []int
+	answered int
 	route    string
 	held     chan struct{}
 	waiting  chan struct{}
@@ -79,6 +80,12 @@ func (s *sonarr) release() {
 	}
 }
 
+func (s *sonarr) consumedAnswers() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.answered
+}
+
 func (s *sonarr) failed(downloadID string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -105,6 +112,7 @@ func (s *sonarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		status := s.answers[0]
 		s.answers = s.answers[1:]
 		if status != http.StatusOK {
+			s.answered++
 			s.mu.Unlock()
 			w.WriteHeader(status)
 			return
@@ -149,13 +157,16 @@ func (s *sonarr) signalHeld() {
 // hang waits until held is closed, and reports false if the caller gave up first.
 func hang(r *http.Request, held <-chan struct{}) bool {
 	if held == nil {
-		return true
+		return r.Context().Err() == nil
+	}
+	if r.Context().Err() != nil {
+		return false
 	}
 	select {
-	case <-held:
-		return true
 	case <-r.Context().Done():
 		return false
+	case <-held:
+		return r.Context().Err() == nil
 	}
 }
 
