@@ -61,8 +61,9 @@ func openCooldownStore(path string, logger zerolog.Logger) (*cooldownStore, erro
 }
 
 func (s *cooldownStore) load(now time.Time) ([]cooldownRow, error) {
-	var live, ended []cooldownRow
-	err := s.kv.ForEach(func(_ string, value []byte) error {
+	var live []cooldownRow
+	var ended []string
+	err := s.kv.ForEach(func(key string, value []byte) error {
 		var row cooldownRow
 		if err := json.Unmarshal(value, &row); err != nil {
 			s.logger.Warn().Err(err).Msg("Skipped an unreadable re-insert cooldown row")
@@ -73,7 +74,7 @@ func (s *cooldownStore) load(now time.Time) ([]cooldownRow, error) {
 		}
 		maps.DeleteFunc(row.Providers, func(_ string, until time.Time) bool { return !until.After(now) })
 		if len(row.Providers) == 0 {
-			ended = append(ended, row)
+			ended = append(ended, key)
 			return nil
 		}
 		live = append(live, row)
@@ -82,8 +83,8 @@ func (s *cooldownStore) load(now time.Time) ([]cooldownRow, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read cooldown store: %w", err)
 	}
-	for _, row := range ended {
-		s.remove(row)
+	for _, key := range ended {
+		s.removeKey(key)
 	}
 	return live, nil
 }
@@ -108,13 +109,25 @@ func (s *cooldownStore) remove(row cooldownRow) {
 	if s == nil {
 		return
 	}
-	err := s.write(row, func(key string) error {
-		if err := s.kv.Delete(key); !errors.Is(err, appendstore.ErrKeyNotFound) {
-			return err
-		}
-		return nil
-	})
+	key, err := row.storeKey()
 	if err != nil {
+		s.logger.Warn().
+			Err(err).
+			Msg("Failed to drop a re-insert cooldown; a restart may skip the provider until it ends")
+		return
+	}
+	s.removeKey(key)
+}
+
+func (s *cooldownStore) removeKey(key string) {
+	if s == nil {
+		return
+	}
+	delErr := s.kv.Delete(key)
+	if errors.Is(delErr, appendstore.ErrKeyNotFound) {
+		delErr = nil
+	}
+	if err := errors.Join(delErr, s.kv.Sync()); err != nil {
 		s.logger.Warn().
 			Err(err).
 			Msg("Failed to drop a re-insert cooldown; a restart may skip the provider until it ends")

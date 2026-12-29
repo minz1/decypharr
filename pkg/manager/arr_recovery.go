@@ -370,11 +370,28 @@ func (m *Manager) recheckBad(ctx context.Context, infohash string) {
 		if until, waiting := m.fixer.repairs.untried(infohash, time.Now()); waiting {
 			m.logger.Info().Str("infohash", infohash).Time("until", until).
 				Msg("A provider is still untried; leaving the bad mark and the grab")
+			m.scheduleBadRecheckAt(infohash, until)
 			return
 		}
 		m.wantRecheck(entry)
 	case repair.VerdictInconclusive:
 	}
+}
+
+func (m *Manager) scheduleBadRecheckAt(infohash string, until time.Time) {
+	if m.work == nil {
+		return
+	}
+	delay := max(time.Until(until), m.badRecheckDelay)
+	_ = m.work.Go("recheck-bad-entry-after-cooldown", func(ctx context.Context) error {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return nil
+		}
+		m.recheckBad(ctx, infohash)
+		return nil
+	})
 }
 
 // badEntry returns the entry while it still exists and is marked bad, else nil.

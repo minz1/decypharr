@@ -656,7 +656,7 @@ func (t *scriptedTransport) recover(ctx context.Context, err error, attempt int)
 func TestOpenSessionMissingFileIsPermanent(t *testing.T) {
 	t.Parallel()
 	m := &Manager{}
-	_, _, _, err := m.openSession(
+	_, _, _, _, _, err := m.openSession(
 		t.Context(),
 		&storage.Entry{Name: "release", Files: map[string]*storage.File{}},
 		"gone.mkv",

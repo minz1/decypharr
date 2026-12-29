@@ -181,3 +181,16 @@ func TestADeferredProviderInAMixedFolderIsNotCountedForAnother(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgedProvidersSkipsInconclusiveProvider(t *testing.T) {
+	t.Parallel()
+	results := []fileResult{
+		{provider: "broken", broken: true},
+		{provider: "timedout"},
+		{provider: "healthy", healthy: true},
+	}
+	got := judgedProviders(results)
+	if !slices.Equal(got, []string{"broken", "healthy"}) {
+		t.Fatalf("judgedProviders = %v, want [broken healthy]", got)
+	}
+}

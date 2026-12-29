@@ -627,3 +627,55 @@ func TestTheCooldownFileIsInvisibleToThePreviousStorage(t *testing.T) {
 		t.Fatalf("the storage touched the cooldown file: %v", err)
 	}
 }
+
+func TestUpgradePruningLegacyCooldownKeyPreservesLiveEntryRow(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), cooldownFileName)
+	raw, err := kvstore.Open(path, appendstore.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyKey := droppedHash + "\x00a"
+	legacyVal, _ := json.Marshal(struct {
+		InfoHash string    `json:"infohash"`
+		Provider string    `json:"provider"`
+		Until    time.Time `json:"until"`
+	}{InfoHash: droppedHash, Provider: "a", Until: time.Now().Add(time.Hour)})
+	if err = raw.Put(legacyKey, legacyVal, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var table repairTable
+	if err = table.open(path, time.Now(), zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	table.refuse(droppedHash, "a", time.Now())
+	if err = table.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var reloaded repairTable
+	if err = reloaded.open(path, time.Now(), zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := reloaded.cooling(droppedHash, "a", time.Now()); !ok {
+		t.Fatal("live cooldown was lost on first reload after upgrade")
+	}
+	if err = reloaded.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var third repairTable
+	if err = third.open(path, time.Now(), zerolog.Nop()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := third.cooling(droppedHash, "a", time.Now()); !ok {
+		t.Fatal("live cooldown was deleted on second reload by a leftover legacy row")
+	}
+	if err = third.close(); err != nil {
+		t.Fatal(err)
+	}
+}

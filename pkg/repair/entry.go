@@ -63,7 +63,7 @@ func (r *Service) probeEntry(
 
 	now := r.clock()
 	broken := stampObservations(r.brokenFiles(c, results), previous, stored, runID, now)
-	outcome := withholdDeferred(rollup{status: final, broken: broken, providers: distinctProviders(results)},
+	outcome := withholdDeferred(rollup{status: final, broken: broken, providers: judgedProviders(results)},
 		results, previous, stored, h.HeldBucket)
 	final, broken = outcome.status, outcome.broken
 
@@ -159,14 +159,36 @@ type probeResult struct {
 	waiting string
 }
 
-func distinctProviders(results []fileResult) []string {
+func judgedProviders(results []fileResult) []string {
 	var providers []string
 	for _, result := range results {
-		if result.provider != "" && !slices.Contains(providers, result.provider) {
+		if result.provider == "" || slices.Contains(providers, result.provider) {
+			continue
+		}
+		if providerJudged(results, result.provider) {
 			providers = append(providers, result.provider)
 		}
 	}
 	return providers
+}
+
+func providerJudged(results []fileResult, provider string) bool {
+	sawHealthy := false
+	allHealthy := true
+	for _, result := range results {
+		if result.provider != provider {
+			continue
+		}
+		if result.broken {
+			return true
+		}
+		if result.healthy {
+			sawHealthy = true
+		} else {
+			allHealthy = false
+		}
+	}
+	return sawHealthy && allHealthy
 }
 
 func brokenFileKey(file storage.BrokenFile) string { return file.InfoHash + "\x00" + file.FileName }

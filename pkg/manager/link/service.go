@@ -95,12 +95,20 @@ func (s *Service) folder(entry *storage.Entry) string {
 	return entry.GetFolder(naming)
 }
 
+func linkFlightKey(entry *storage.Entry, filename string) string {
+	var placementID string
+	if placement := entry.GetActiveProvider(); placement != nil {
+		placementID = placement.ID
+	}
+	return entry.InfoHash + "\x00" + entry.ActiveProvider + "\x00" + placementID + "\x00" + filename
+}
+
 // GetLink fetches and validates a download link for a file in an entry.
 // Links are cached at the account level; this service only tracks validation state.
 func (s *Service) GetLink(ctx context.Context, entry *storage.Entry, filename string) (types.DownloadLink, error) {
-	// Deduplicate concurrent requests for the same file. One caller giving
-	// up does not cancel the fetch for the others.
-	key := entry.InfoHash + ":" + filename
+	// Deduplicate concurrent requests for the same file and placement. One caller
+	// giving up does not cancel the fetch for the others.
+	key := linkFlightKey(entry, filename)
 	dl, _, err := s.flights.Do(ctx, key, func(ctx context.Context) (types.DownloadLink, error) {
 		return s.fetchAndValidate(ctx, entry, filename, 0)
 	})
@@ -119,7 +127,7 @@ func (s *Service) Refresh(
 	if bad.Filename == "" {
 		return types.DownloadLink{}, NewPermanentError(ErrEmptyLink, "empty_link")
 	}
-	key := entry.InfoHash + ":" + bad.Filename
+	key := linkFlightKey(entry, bad.Filename)
 	dl, _, err := s.flights.Do(ctx, key, func(ctx context.Context) (types.DownloadLink, error) {
 		return s.invalidateAndRefetch(ctx, entry, bad.Filename, bad, 0)
 	})

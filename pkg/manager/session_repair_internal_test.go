@@ -70,7 +70,7 @@ func newPlacedStreamManager(t *testing.T, held *storage.Entry) *Manager {
 
 func openTransport(t *testing.T, m *Manager, held *storage.Entry) *httpTransport {
 	t.Helper()
-	s, _, _, err := m.openSession(t.Context(), held, "a.mkv", 0, RewindOwnerApplication)
+	s, _, _, _, _, err := m.openSession(t.Context(), held, "a.mkv", 0, RewindOwnerApplication)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,5 +131,115 @@ func TestAStreamDoesNotReadANewPlacementAtTheOldOffset(t *testing.T) {
 	}
 	if reopened := openTransport(t, m, held); reopened.base != 0 || reopened.limit != 0 {
 		t.Fatalf("reopened at base %d limit %d, want the new placement's layout", reopened.base, reopened.limit)
+	}
+}
+
+func TestOpenStreamWithStaleSnapshotResolvesStoredFile(t *testing.T) {
+	t.Parallel()
+	stored := placedEntry("new", nil)
+	m := newPlacedStreamManager(t, stored)
+	m.activeStreams = xsync.NewMap[string, *ActiveStream]()
+	stale := &storage.Entry{
+		InfoHash:       stored.InfoHash,
+		Name:           stored.Name,
+		Protocol:       stored.Protocol,
+		ActiveProvider: stored.ActiveProvider,
+		Files:          map[string]*storage.File{},
+	}
+
+	stream, err := m.OpenStream(t.Context(), stale, "a.mkv", 0, "test")
+	if err != nil {
+		t.Fatalf("OpenStream with stale snapshot failed: %v", err)
+	}
+	if closeErr := stream.Close(); closeErr != nil {
+		t.Fatalf("Close: %v", closeErr)
+	}
+}
+
+type providerNamedLinks struct {
+	debrid.Client
+
+	cdn      string
+	name     string
+	provider string
+}
+
+func (c *providerNamedLinks) Config() config.Debrid {
+	return config.Debrid{Name: c.name, Provider: c.provider}
+}
+
+func (c *providerNamedLinks) GetDownloadLink(
+	_ context.Context,
+	id string,
+	file *types.File,
+) (types.DownloadLink, error) {
+	return types.DownloadLink{Debrid: c.name, Filename: file.Name, DownloadLink: c.cdn + "/" + id}, nil
+}
+
+func (c *providerNamedLinks) DeleteLink(context.Context, types.DownloadLink) error { return nil }
+
+func TestStreamSwitchesToBoundedRangesAfterRepairOntoTorBox(t *testing.T) {
+	t.Parallel()
+	var gotRanges []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		gotRanges = append(gotRanges, r.Header.Get("Range"))
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte("0123456789"))
+	}))
+	t.Cleanup(server.Close)
+
+	store, err := storage.NewStorage(t.TempDir(), storage.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	initial := placedEntry("rd-1", nil)
+	initial.Files["a.mkv"].Size = 64 * 1024 * 1024
+	if err = store.AddOrUpdate(initial); err != nil {
+		t.Fatal(err)
+	}
+
+	clients := xsync.NewMap[string, debrid.Client]()
+	clients.Store("fake", &providerNamedLinks{cdn: server.URL, name: "fake", provider: "realdebrid"})
+	clients.Store("tb", &providerNamedLinks{cdn: server.URL, name: "tb", provider: "torbox"})
+	m := &Manager{
+		storage: store, clients: clients, streamClient: server.Client(), logger: zerolog.Nop(),
+		linkService: link.New(clients, nil, nil, nil, server.Client(), 0, nil, zerolog.Nop()),
+	}
+
+	transport := openTransport(t, m, initial)
+	body, err := transport.open(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = body.Close()
+
+	repaired := &storage.Entry{
+		InfoHash: droppedHash, Name: "release", Protocol: config.ProtocolTorrent, ActiveProvider: "tb",
+		Files: map[string]*storage.File{"a.mkv": {Name: "a.mkv", Size: 64 * 1024 * 1024}},
+		Providers: map[string]*storage.ProviderEntry{
+			"tb": {
+				Provider: "tb", ID: "tb-1",
+				Files: map[string]*storage.ProviderFile{"a.mkv": {ID: "tb-file"}},
+			},
+		},
+	}
+	if err = store.AddOrUpdate(repaired); err != nil {
+		t.Fatal(err)
+	}
+
+	body, err = transport.open(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = body.Close()
+
+	if len(gotRanges) != 2 || gotRanges[0] != "bytes=0-" || gotRanges[1] == "bytes=0-" {
+		t.Fatalf("ranges = %v, want unbounded for fake then bounded for torbox", gotRanges)
 	}
 }

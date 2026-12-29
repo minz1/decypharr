@@ -456,23 +456,43 @@ type httpTransport struct {
 	base  int64
 	limit int64
 
-	size   int64
-	window int64
+	size       int64
+	window     int64
+	billsRange func(provider string) bool
 
 	mu   sync.Mutex
 	last types.DownloadLink
 }
 
 func (t *httpTransport) open(ctx context.Context, pos int64) (io.ReadCloser, error) {
-	if t.window <= 0 || pos+t.window >= t.size {
-		return t.openRange(ctx, pos, 0)
-	}
-	end := pos + t.window
-	body, err := t.openRange(ctx, pos, end)
+	dl, err := t.getLink(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return &windowedBody{ctx: ctx, t: t, body: body, pos: pos, end: end, window: t.window}, nil
+	t.mu.Lock()
+	t.last = dl
+	t.mu.Unlock()
+
+	window := t.windowFor(dl.Debrid)
+	if window <= 0 || pos+window >= t.size {
+		return t.openRangeWithLink(ctx, dl, pos, 0)
+	}
+	end := pos + window
+	body, err := t.openRangeWithLink(ctx, dl, pos, end)
+	if err != nil {
+		return nil, err
+	}
+	return &windowedBody{ctx: ctx, t: t, body: body, pos: pos, end: end, window: window}, nil
+}
+
+func (t *httpTransport) windowFor(provider string) int64 {
+	if t.billsRange != nil {
+		if t.billsRange(provider) {
+			return sessionWindowMin
+		}
+		return 0
+	}
+	return t.window
 }
 
 type windowedBody struct {
@@ -520,7 +540,14 @@ func (t *httpTransport) openRange(ctx context.Context, pos, end int64) (io.ReadC
 	t.mu.Lock()
 	t.last = dl
 	t.mu.Unlock()
+	return t.openRangeWithLink(ctx, dl, pos, end)
+}
 
+func (t *httpTransport) openRangeWithLink(
+	ctx context.Context,
+	dl types.DownloadLink,
+	pos, end int64,
+) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dl.DownloadLink, nil)
 	if err != nil {
 		return nil, link.NewPermanentError(err, "request_creation_failed")
@@ -756,11 +783,11 @@ func (m *Manager) OpenStreamWithRewindOwner(
 	client string,
 	owner RewindOwner,
 ) (StreamReader, error) {
-	s, source, debrid, err := m.openSession(ctx, entry, filename, offset, owner)
+	s, resolved, file, source, debrid, err := m.openSession(ctx, entry, filename, offset, owner)
 	if err != nil {
 		return nil, err
 	}
-	streamID := m.registerStream(entry, filename, entry.Files[filename], source, debrid, client)
+	streamID := m.registerStream(resolved, filename, file, source, debrid, client)
 	s.onRead = func(resumes int64) { m.touchStream(streamID, resumes) }
 	s.bindClose(func() { m.unregisterStream(streamID) })
 	return s, nil
@@ -775,7 +802,7 @@ func (m *Manager) OpenStreamUntracked(
 	filename string,
 	offset int64,
 ) (StreamReader, error) {
-	s, _, _, err := m.openSession(ctx, entry, filename, offset, RewindOwnerApplication)
+	s, _, _, _, _, err := m.openSession(ctx, entry, filename, offset, RewindOwnerApplication)
 	if err != nil {
 		return nil, err
 	}
@@ -795,7 +822,7 @@ func (m *Manager) OpenStreamUntrackedForCache(
 	filename string,
 	offset int64,
 ) (StreamReader, error) {
-	s, _, _, err := m.openSession(ctx, entry, filename, offset, RewindOwnerDownstream)
+	s, _, _, _, _, err := m.openSession(ctx, entry, filename, offset, RewindOwnerDownstream)
 	if err != nil {
 		return nil, err
 	}
@@ -824,13 +851,13 @@ func (m *Manager) openSession(
 	filename string,
 	offset int64,
 	owner RewindOwner,
-) (*session, string, string, error) {
+) (*session, *storage.Entry, *storage.File, string, string, error) {
 	if entry.Protocol != config.ProtocolNZB {
 		entry = m.currentEntry(entry, filename)
 	}
 	file, ok := entry.Files[filename]
 	if !ok {
-		return nil, "", "", customerror.NewError(
+		return nil, nil, nil, "", "", customerror.NewError(
 			fmt.Errorf(
 				"file %s not found in entry %s",
 				filename,
@@ -843,17 +870,17 @@ func (m *Manager) openSession(
 		).Permanent()
 	}
 	if file.Size <= 0 {
-		return nil, "", "", fmt.Errorf("file %s has invalid size %d", filename, file.Size)
+		return nil, nil, nil, "", "", fmt.Errorf("file %s has invalid size %d", filename, file.Size)
 	}
 	if offset < 0 || offset > file.Size {
-		return nil, "", "", fmt.Errorf("offset %d out of range for %s (size %d)", offset, filename, file.Size)
+		return nil, nil, nil, "", "", fmt.Errorf("offset %d out of range for %s (size %d)", offset, filename, file.Size)
 	}
 
 	var t transport
 	source, debrid := string(config.ProtocolTorrent), entry.ActiveProvider
 	if entry.Protocol == config.ProtocolNZB {
 		if m.usenet == nil {
-			return nil, "", "", fmt.Errorf("usenet client not configured")
+			return nil, nil, nil, "", "", fmt.Errorf("usenet client not configured")
 		}
 		source, debrid = string(config.ProtocolNZB), ""
 		nzoID := entry.InfoHash
@@ -870,6 +897,13 @@ func (m *Manager) openSession(
 	} else {
 		ht := &httpTransport{
 			client: m.streamClient,
+			size:   file.Size,
+			billsRange: func(provider string) bool {
+				if provider == "" {
+					provider = m.currentEntry(entry, filename).ActiveProvider
+				}
+				return m.billsRequestedRange(provider)
+			},
 			getLink: func(ctx context.Context) (types.DownloadLink, error) {
 				return m.streamLink(entry, filename, file, func(current *storage.Entry) (types.DownloadLink, error) {
 					return m.linkService.GetLink(ctx, current, filename)
@@ -885,13 +919,10 @@ func (m *Manager) openSession(
 			ht.base = br[0]
 			ht.limit = file.Size
 		}
-		if m.billsRequestedRange(entry.ActiveProvider) {
-			ht.size, ht.window = file.Size, sessionWindowMin
-		}
 		t = ht
 	}
 
-	return newSession(ctx, t, file.Size, offset), source, debrid, nil
+	return newSession(ctx, t, file.Size, offset), entry, file, source, debrid, nil
 }
 
 func (m *Manager) currentEntry(held *storage.Entry, filename string) *storage.Entry {
@@ -915,9 +946,14 @@ func (m *Manager) streamLink(
 	if err != nil {
 		return dl, err
 	}
-	if !sameLayout(opened, m.currentEntry(held, filename).Files[filename]) {
+	after := m.currentEntry(held, filename)
+	if !sameLayout(opened, after.Files[filename]) {
 		return types.DownloadLink{}, link.NewPermanentError(
 			fmt.Errorf("file %s moved within its torrent since the stream opened", filename), "file_moved")
+	}
+	if dl.Debrid != "" && after.ActiveProvider != "" && dl.Debrid != after.ActiveProvider {
+		return types.DownloadLink{}, link.NewPermanentError(
+			fmt.Errorf("file %s switched providers while resolving link", filename), "file_moved")
 	}
 	return dl, nil
 }

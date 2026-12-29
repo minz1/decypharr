@@ -194,17 +194,24 @@ func (t *repairTable) shorten(key string, providers []string, until, now time.Ti
 	defer t.disk.Unlock()
 	rewrite := false
 	t.mu.Lock()
-	if k := t.keys[key]; k != nil {
-		for _, provider := range providers {
-			current, ok := k.failedUntil[provider]
-			if !ok || !current.After(until) {
-				continue
-			}
-			k.failedUntil[provider] = until
-			if saved, onDisk := t.saved[key][provider]; onDisk && saved.Equal(current) {
-				t.noteSaved(key, provider, until)
-				rewrite = true
-			}
+	currentNow := time.Now()
+	if currentNow.After(now) {
+		now = currentNow
+	}
+	k := t.keys[key]
+	if !until.After(now) || k == nil {
+		t.mu.Unlock()
+		return
+	}
+	for _, provider := range providers {
+		current, ok := k.failedUntil[provider]
+		if !ok || !current.After(until) {
+			continue
+		}
+		k.failedUntil[provider] = until
+		if saved, onDisk := t.saved[key][provider]; onDisk && saved.Equal(current) {
+			t.noteSaved(key, provider, until)
+			rewrite = true
 		}
 	}
 	t.mu.Unlock()
