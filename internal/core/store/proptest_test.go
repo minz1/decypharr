@@ -1,0 +1,663 @@
+package store_test
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"math/rand/v2"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
+	"github.com/sirrobot01/decypharr/internal/core/store"
+	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
+	"github.com/sirrobot01/decypharr/internal/proptest"
+)
+
+const (
+	propSeeds    = 250
+	propShards   = 5
+	propOps      = 60
+	propSlots    = 2
+	propVariants = 4
+	provider     = "realdebrid"
+	account      = "main"
+)
+
+type op struct {
+	name string
+	slot int
+	v    int
+}
+
+func (o op) String() string { return fmt.Sprintf("%s(%d,%d)", o.name, o.slot, o.v) }
+
+type handler struct {
+	weight   int
+	harmless bool
+	run      func(*world, op)
+}
+
+func handlers() map[string]handler {
+	poll := func(build func(outcome.PlacementContext) outcome.Observation) func(*world, op) {
+		return func(w *world, o op) { w.poll(o, build, false) }
+	}
+	reasoned := func(build func(outcome.PlacementContext, string) outcome.Observation) func(*world, op) {
+		return poll(func(p outcome.PlacementContext) outcome.Observation { return build(p, "why") })
+	}
+	submitted := func(build func(outcome.PlacementContext, string) outcome.Observation) func(*world, op) {
+		return func(w *world, o op) {
+			w.move(o, grab.SubmitObserved{
+				Observation: build(outcome.PlacementContext{Provider: provider}, "why"), At: w.now,
+			})
+		}
+	}
+	event := func(build func(*world) grab.Event) func(*world, op) {
+		return func(w *world, o op) { w.move(o, build(w)) }
+	}
+	return map[string]handler{
+		"create_torrent":   {6, true, func(w *world, o op) { w.create(o, grab.ProtocolTorrent) }},
+		"create_nzb":       {3, true, func(w *world, o op) { w.create(o, grab.ProtocolNZB) }},
+		"submit_start":     {12, true, event(func(w *world) grab.Event { return grab.SubmitStarted{At: w.now} })},
+		"submit_rejected":  {1, false, submitted(outcome.ProviderRejected)},
+		"submit_throttled": {1, true, submitted(outcome.Throttled)},
+		"submit_transient": {1, true, submitted(outcome.TransientError)},
+		"submit_invalid": {1, true, event(func(w *world) grab.Event {
+			return grab.SubmitObserved{At: w.now}
+		})},
+		"attach_placement": {14, false, (*world).attach},
+		"poll_invalid": {1, true, poll(func(outcome.PlacementContext) outcome.Observation {
+			return outcome.Observation{}
+		})},
+		"poll_queued": {2, true, poll(func(p outcome.PlacementContext) outcome.Observation {
+			return outcome.Queued(p, 0)
+		})},
+		"poll_downloading": {3, true, func(w *world, o op) {
+			w.poll(o, func(p outcome.PlacementContext) outcome.Observation {
+				return outcome.Downloading(p, float64(o.v)/propVariants)
+			}, false)
+		}},
+		"poll_finalizing":      {3, true, poll(outcome.FinalizingNoLinks)},
+		"poll_ready":           {8, true, poll(outcome.Ready)},
+		"poll_not_yet_visible": {2, true, reasoned(outcome.NotYetVisible)},
+		"poll_absent":          {2, true, reasoned(outcome.ConfirmedAbsent)},
+		"poll_absent_for_good": {1, false, func(w *world, o op) {
+			w.poll(o, func(p outcome.PlacementContext) outcome.Observation {
+				return outcome.ConfirmedAbsent(p, "why")
+			}, true)
+		}},
+		"poll_rejected":      {2, false, reasoned(outcome.ProviderRejected)},
+		"poll_throttled":     {2, true, reasoned(outcome.Throttled)},
+		"poll_transient_err": {2, true, reasoned(outcome.TransientError)},
+		"poll_account_err":   {2, true, reasoned(outcome.AccountError)},
+		"stale_attempt_poll": {4, true, (*world).stalePoll},
+		"stale_commit":       {3, true, (*world).staleCommit},
+		"usenet_ready": {3, true, event(func(w *world) grab.Event {
+			return grab.UsenetReady{NZBMetaID: "meta", At: w.now}
+		})},
+		"usenet_fail_missing": {1, false, event(func(w *world) grab.Event {
+			return grab.UsenetFailed{Verdict: outcome.ArticlesMissing(answertest.Missing(w.t)), At: w.now}
+		})},
+		"usenet_fail_plain": {1, false, event(func(w *world) grab.Event { return grab.UsenetFailed{At: w.now} })},
+		"action_complete":   {9, true, event(func(w *world) grab.Event { return grab.ActionCompleted{At: w.now} })},
+		"action_retryable":  {1, true, event(func(w *world) grab.Event { return grab.ActionFailed{At: w.now} })},
+		"action_fail": {1, false, event(func(w *world) grab.Event {
+			return grab.ActionFailed{Permanent: true, At: w.now}
+		})},
+		"retry_request":  {3, true, event(func(w *world) grab.Event { return grab.RetryRequested{At: w.now} })},
+		"deadline":       {2, false, (*world).expire},
+		"delete_request": {3, false, (*world).remove},
+		"publish":        {6, true, (*world).publish},
+		"outbox":         {6, true, (*world).drain},
+		"reopen_db":      {0, true, (*world).reopen},
+	}
+}
+
+func generate(seed int64) []op {
+	r := rand.New(rand.NewPCG(uint64(seed), 0))
+	all := handlers()
+	if seed%4 == 0 {
+		crashing := all["reopen_db"]
+		crashing.weight = 4
+		all["reopen_db"] = crashing
+	}
+	var bag []string
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		bag = append(bag, slices.Repeat([]string{name}, all[name].weight)...)
+	}
+	ops := make([]op, propOps)
+	for i := range ops {
+		ops[i] = op{bag[r.IntN(len(bag))], r.IntN(propSlots), r.IntN(propVariants)}
+	}
+	return ops
+}
+
+func simplify(o op) []op {
+	var out []op
+	if o.v > 0 {
+		out = append(out, op{o.name, o.slot, 0})
+	}
+	if o.slot > 0 {
+		out = append(out, op{o.name, 0, o.v})
+	}
+	return out
+}
+
+type tracked struct {
+	state   grab.State
+	earlier []grab.State
+	held    []grab.PlacementRef
+	absent  map[grab.AttemptID]bool
+	verdict outcome.VerdictKind
+}
+
+type world struct {
+	t        *testing.T
+	db       *store.Store
+	path     string
+	now      time.Time
+	made     int
+	slots    [propSlots]*tracked
+	removed  map[string]bool
+	library  map[string]bool
+	intents  map[int64]store.OutboxIntent
+	reached  map[grab.Phase]int
+	problems []string
+}
+
+func (w *world) failf(format string, args ...any) {
+	w.problems = append(w.problems, fmt.Sprintf(format, args...))
+}
+
+func (w *world) open() {
+	var err error
+	if w.path == "" {
+		w.db, err = store.OpenMemory(w.t.Context())
+	} else {
+		w.db, err = store.Open(w.t.Context(), w.path)
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) create(o op, protocol grab.Protocol) {
+	if w.slots[o.slot] != nil {
+		return
+	}
+	w.made++
+	id := fmt.Sprintf("g%d", w.made)
+	admission := grab.Admission{
+		ProfileName:    "sonarr",
+		Category:       "tv",
+		DownloadAction: profile.ActionSymlink,
+		DownloadDir:    "/downloads/tv/" + id,
+	}
+	if o.v == 0 {
+		admission.Manual = true
+	} else {
+		admission.OwningArr = "sonarr"
+	}
+	st, err := grab.New(grab.NewParams{
+		ID: id, LookupKey: fmt.Sprintf("%s%d", protocol, o.slot), Protocol: protocol, ReleaseName: "Release",
+		Admission: admission, At: w.now,
+	})
+	if err != nil {
+		w.failf("admit: %v", err)
+		return
+	}
+	if _, err = w.db.CreateGrab(w.t.Context(), st, ""); err != nil {
+		w.failf("create: %v", err)
+		return
+	}
+	w.slots[o.slot] = &tracked{state: st, absent: map[grab.AttemptID]bool{}}
+}
+
+func (w *world) move(o op, ev grab.Event) {
+	g := w.slots[o.slot]
+	if g == nil {
+		return
+	}
+	next, intents, err := grab.Transition(g.state, ev)
+	if err != nil {
+		if _, refused := errors.AsType[*grab.RefusedEventError](err); !refused || next != g.state || intents != nil {
+			w.failf("%v: refused with %v but answered %+v, %+v", o, err, next, intents)
+		}
+		return
+	}
+	done, err := w.db.CommitTransition(w.t.Context(),
+		store.CommitTransitionParams{From: g.state, Next: next, Intents: intents})
+	if err != nil {
+		w.failf("%v: commit: %v", o, err)
+		return
+	}
+	w.advance(g, done.Grab.State, ev)
+}
+
+func (w *world) advance(g *tracked, next grab.State, ev grab.Event) {
+	if next.FailureSeq > g.state.FailureSeq {
+		g.verdict = permitted(ev)
+	}
+	if _, retried := ev.(grab.RetryRequested); retried {
+		g.verdict = outcome.VerdictNone
+	}
+	if next != g.state {
+		g.earlier = append(g.earlier, g.state)
+	}
+	g.state = next
+	w.reached[next.Phase]++
+}
+
+func permitted(ev grab.Event) outcome.VerdictKind {
+	var obs outcome.Observation
+	switch e := ev.(type) {
+	case grab.UsenetFailed:
+		return e.Verdict.Kind()
+	case grab.SubmitObserved:
+		obs = e.Observation
+	case grab.ProviderObserved:
+		obs = e.Observation
+	}
+	if obs.Kind() == outcome.ObsProviderRejected {
+		return outcome.VerdictProviderRejected
+	}
+	return outcome.VerdictNone
+}
+
+func (w *world) attach(o op) {
+	g := w.slots[o.slot]
+	if g == nil {
+		return
+	}
+	done, err := w.db.AttachPlacement(w.t.Context(), store.AttachPlacementParams{
+		From: g.state, Provider: provider, AccountID: account, ProviderTorrentID: fmt.Sprintf("T%d", o.v),
+		ProviderPhase: grab.ProviderQueued, AddedAt: w.now, At: w.now,
+	})
+	if err != nil {
+		if _, refused := errors.AsType[*grab.RefusedEventError](err); !refused || g.state.Protocol != grab.ProtocolNZB {
+			w.failf("%v: attach: %v", o, err)
+		}
+		return
+	}
+	g.held = append(g.held, done.Placement)
+	w.advance(g, done.Grab.State, grab.PlacementAttached{})
+}
+
+func named(ref grab.PlacementRef) outcome.PlacementContext {
+	return outcome.PlacementContext{
+		Provider: ref.Provider(), AccountID: ref.AccountID(), ProviderTorrentID: ref.ProviderTorrentID(),
+	}
+}
+
+func (w *world) poll(o op, build func(outcome.PlacementContext) outcome.Observation, exhausted bool) {
+	g := w.slots[o.slot]
+	if g == nil {
+		return
+	}
+	active := g.state.Active
+	obs := build(named(active))
+	w.move(o, grab.ProviderObserved{Placement: active, Observation: obs, RecoveryExhausted: exhausted, At: w.now})
+	if obs.Kind() == outcome.ObsConfirmedAbsent && !g.state.Active.Named() {
+		g.absent[active.AttemptID()] = true
+	}
+}
+
+func (w *world) stalePoll(o op) {
+	g := w.slots[o.slot]
+	if g == nil {
+		return
+	}
+	for _, ref := range append([]grab.PlacementRef{{}}, g.held...) {
+		if ref == g.state.Active && ref.Named() {
+			continue
+		}
+		for _, obs := range []outcome.Observation{
+			outcome.ProviderRejected(named(ref), "why"), outcome.Ready(named(ref)),
+			outcome.ConfirmedAbsent(named(ref), "why"), outcome.Throttled(named(ref), "why"),
+		} {
+			next, intents, err := grab.Transition(g.state,
+				grab.ProviderObserved{Placement: ref, Observation: obs, RecoveryExhausted: true, At: w.now})
+			if next != g.state || intents != nil || err != nil {
+				w.failf("a stale %v on %+v = %+v, %+v, %v", obs, ref, next, intents, err)
+			}
+		}
+	}
+}
+
+func (w *world) staleCommit(o op) {
+	g := w.slots[o.slot]
+	if g == nil || len(g.earlier) == 0 {
+		return
+	}
+	from := g.earlier[o.v%len(g.earlier)]
+	next, intents, err := grab.Transition(from, grab.DeleteRequested{At: w.now})
+	if err != nil {
+		w.failf("delete of an earlier state: %v", err)
+		return
+	}
+	_, err = w.db.CommitTransition(w.t.Context(),
+		store.CommitTransitionParams{From: from, Next: next, Intents: intents})
+	if _, conflict := errors.AsType[*store.ConflictError](err); !conflict {
+		w.failf("a commit from an earlier state = %v, want a conflict", err)
+	}
+}
+
+func (w *world) expire(o op) {
+	g := w.slots[o.slot]
+	if g == nil {
+		return
+	}
+	deadline, ok := grab.NextDeadline(g.state, grab.Deadlines{
+		Submitting: time.Second, Preparing: time.Second, Throttled: time.Second, ThrottledMax: time.Second,
+		Stalled: time.Second, AwaitingLinks: time.Second,
+	}, time.Time{})
+	if !ok {
+		return
+	}
+	if deadline.Due.After(w.now) {
+		w.now = deadline.Due
+	}
+	before := g.state.Phase
+	w.move(o, grab.DeadlineExpired{Deadline: deadline, At: w.now})
+	if g.state.Phase == before {
+		w.failf("%v expired in %v and nothing happened", deadline.Kind, before)
+	}
+}
+
+func (w *world) remove(o op) {
+	g := w.slots[o.slot]
+	if g == nil {
+		return
+	}
+	if g.state.Phase != grab.PhaseDeleting {
+		w.move(o, grab.DeleteRequested{At: w.now})
+		return
+	}
+	if deleted, err := w.db.DeleteGrab(w.t.Context(), g.state.ID); err != nil || !deleted {
+		w.failf("delete grab = %v, %v", deleted, err)
+	}
+	w.removed[g.state.ID] = true
+	w.slots[o.slot] = nil
+}
+
+func (w *world) publish(o op) {
+	g := w.slots[o.slot]
+	if g == nil || (g.state.Phase != grab.PhaseActing && g.state.Phase != grab.PhaseComplete) {
+		return
+	}
+	params := store.PublishLibraryItemParams{
+		ID:        g.state.LookupKey,
+		Protocol:  g.state.Protocol,
+		Name:      g.state.ReleaseName,
+		Category:  g.state.Admission.Category,
+		MountPath: "/mnt/" + g.state.LookupKey,
+		NZBMetaID: g.state.NZBMetaID,
+		Files: []store.LibraryFile{
+			{ID: "file-" + g.state.LookupKey, Name: "a.mkv", RelPath: "a.mkv", SizeBytes: 1},
+		},
+		PublishedAt: w.now,
+	}
+	if g.state.Active.Named() {
+		params.Active = g.state.Active.Key()
+		params.Placements = []store.LibraryPlacement{{Key: params.Active, DownloadedAt: g.state.DownloadedAt}}
+	}
+	if _, err := w.db.PublishLibraryItem(w.t.Context(), params); err != nil {
+		w.failf("publish: %v", err)
+	}
+	w.library[params.ID] = true
+}
+
+func (w *world) drain(o op) {
+	leased, err := w.db.LeaseDueIntents(w.t.Context(), w.now, 2)
+	if err != nil {
+		w.failf("lease: %v", err)
+		return
+	}
+	for i, intent := range leased {
+		if intent.State != store.IntentRunning || intent.NextAttemptAt.After(w.now) || intent.Attempts < 1 {
+			w.failf("leased %+v at %v", intent, w.now)
+		}
+		if i > 0 && (intent.CreatedAt.Before(leased[i-1].CreatedAt) ||
+			intent.CreatedAt.Equal(leased[i-1].CreatedAt) && intent.ID < leased[i-1].ID) {
+			w.failf("leased %d after %d", intent.ID, leased[i-1].ID)
+		}
+		w.deliver(o, intent)
+	}
+}
+
+func (w *world) deliver(o op, intent store.OutboxIntent) {
+	ctx, moved := w.t.Context(), true
+	var err error
+	target := intent.Intent.Target()
+	references, countErr := w.db.PlacementReferenceCount(ctx,
+		target.Provider, target.AccountID, target.ProviderTorrentID)
+	switch {
+	case countErr != nil:
+		err = countErr
+	case intent.Intent.Kind == grab.IntentProviderDelete && references > 0:
+		_, moved, err = w.db.CancelIntent(ctx, intent.ID, "still in use", w.now)
+	case o.v == 0:
+		_, moved, err = w.db.AckIntent(ctx, intent.ID, w.now)
+	case o.v == 1:
+		_, moved, err = w.db.RetryIntent(ctx, intent.ID, w.now.Add(time.Second), "down", w.now)
+	case o.v == 2:
+		_, moved, err = w.db.DeadLetterIntent(ctx, intent.ID, "gave up", w.now)
+	}
+	if err != nil || !moved {
+		w.failf("deliver %+v = %v, %v", intent, moved, err)
+	}
+}
+
+func (w *world) reopen(op) {
+	if err := w.db.Close(); err != nil {
+		w.failf("close: %v", err)
+	}
+	w.open()
+	if _, err := w.db.RecoverRunningIntents(w.t.Context(), w.now); err != nil {
+		w.failf("recover: %v", err)
+	}
+	running, err := w.db.ListIntents(w.t.Context(),
+		store.OutboxFilter{States: []store.IntentState{store.IntentRunning}})
+	if err != nil || len(running) > 0 {
+		w.failf("still running after a restart: %+v, %v", running, err)
+	}
+}
+
+func (w *world) check(o op, harmless bool) {
+	ctx := w.t.Context()
+	grabs, grabErr := w.db.ListGrabs(ctx, store.GrabFilter{})
+	intents, intentErr := w.db.ListIntents(ctx, store.OutboxFilter{})
+	items, itemErr := w.db.ListLibraryItems(ctx)
+	if err := errors.Join(grabErr, intentErr, itemErr); err != nil {
+		w.failf("read back: %v", err)
+		return
+	}
+	w.checkOutbox(o, harmless, intents)
+	keys := map[string]store.OutboxIntent{}
+	for _, intent := range intents {
+		keys[intent.Intent.DedupeKey()] = intent
+	}
+	stored := map[string]store.GrabSnapshot{}
+	for _, held := range grabs {
+		stored[held.State.ID] = held
+	}
+	for _, g := range w.slots {
+		if g != nil {
+			w.checkGrab(g, stored[g.state.ID], keys)
+			delete(stored, g.state.ID)
+		}
+	}
+	if len(stored) > 0 {
+		w.failf("the store holds unknown grabs %+v", stored)
+	}
+	for id := range w.removed {
+		if _, cleaned := keys["dir_cleanup:"+id]; !cleaned {
+			w.failf("grab %s went without its directory cleanup", id)
+		}
+	}
+	w.checkReferences(grabs, items)
+}
+
+func (w *world) checkOutbox(o op, harmless bool, intents []store.OutboxIntent) {
+	if harmless && len(intents) != len(w.intents) {
+		w.failf("%v owes something: %d intents became %d", o, len(w.intents), len(intents))
+	}
+	now := make(map[int64]store.OutboxIntent, len(intents))
+	for _, intent := range intents {
+		now[intent.ID] = intent
+		before, known := w.intents[intent.ID]
+		if known && before.Intent != intent.Intent {
+			w.failf("intent %d changed from %+v to %+v", intent.ID, before.Intent, intent.Intent)
+		}
+		if known && len(store.IntentSuccessors(before.State)) == 0 && before != intent {
+			w.failf("a finished intent changed from %+v to %+v", before, intent)
+		}
+	}
+	for id, before := range w.intents {
+		if _, kept := now[id]; !kept {
+			w.failf("intent %+v disappeared", before)
+		}
+	}
+	w.intents = now
+}
+
+func (w *world) checkGrab(g *tracked, held store.GrabSnapshot, keys map[string]store.OutboxIntent) {
+	st := g.state
+	if held.State != st {
+		w.failf("stored %+v, want %+v", held.State, st)
+	}
+	if st.FailureVerdict.Kind() != g.verdict {
+		w.failf("grab %s carries the verdict %v, want %v", st.ID, st.FailureVerdict, g.verdict)
+	}
+	w.checkFailures(st, keys)
+	w.checkPlacements(g, held, keys)
+	cleanup, cleaned := keys["dir_cleanup:"+st.ID]
+	if cleaned != (st.Phase == grab.PhaseDeleting) {
+		w.failf("grab %s in %v owes a directory cleanup: %v", st.ID, st.Phase, cleaned)
+	}
+	if cleaned && !strings.HasSuffix(cleanup.Intent.DownloadDir, "/tv/"+st.ID) {
+		w.failf("grab %s cleans up %q", st.ID, cleanup.Intent.DownloadDir)
+	}
+}
+
+func (w *world) checkFailures(st grab.State, keys map[string]store.OutboxIntent) {
+	for seq := 1; seq <= st.FailureSeq+1; seq++ {
+		intent, owed := keys[fmt.Sprintf("arr_fail:%s:%d", st.ID, seq)]
+		if want := st.Admission.OwningArr != "" && seq <= st.FailureSeq; owed != want {
+			w.failf("grab %s failure %d of %d is owed: %v, want %v", st.ID, seq, st.FailureSeq, owed, want)
+		}
+		current := st.Phase == grab.PhaseFailed && seq == st.FailureSeq
+		if owed && !current && intent.State == store.IntentPending {
+			w.failf("grab %s in %v would still tell the arr about failure %d", st.ID, st.Phase, seq)
+		}
+		if owed && current && intent.State == store.IntentCancelled {
+			w.failf("grab %s never tells the arr about failure %d", st.ID, seq)
+		}
+		if owed && current && intent.Intent.Verdict != st.FailureVerdict {
+			w.failf("grab %s tells the arr %v, not %v", st.ID, intent.Intent.Verdict, st.FailureVerdict)
+		}
+	}
+}
+
+func (w *world) checkPlacements(g *tracked, held store.GrabSnapshot, keys map[string]store.OutboxIntent) {
+	for i, placement := range held.Placements {
+		attempt := placement.Ref.AttemptID()
+		active := g.state.Active == placement.Ref
+		if placement.Status.Live() != active {
+			w.failf("placement %+v is %s, active %v", placement.Ref, placement.Status, active)
+		}
+		_, deleted := keys[fmt.Sprintf("provider_delete:%s:%d", g.state.ID, attempt)]
+		shared := slices.ContainsFunc(held.Placements, func(other store.PlacementSnapshot) bool {
+			return other.Ref != placement.Ref && other.Ref.Key() == placement.Ref.Key()
+		})
+		if active && deleted {
+			w.failf("the held placement %+v is to be deleted", placement.Ref)
+		}
+		if !active && !deleted && !g.absent[attempt] && !shared {
+			w.failf("placement %d %+v is forgotten at the provider", i, placement.Ref)
+		}
+		if g.absent[attempt] && deleted {
+			w.failf("an absent placement %+v is to be deleted", placement.Ref)
+		}
+	}
+	if len(held.Placements) != len(g.held) {
+		w.failf("grab %s has %d placements, want %d", g.state.ID, len(held.Placements), len(g.held))
+	}
+}
+
+func (w *world) checkReferences(grabs []store.GrabSnapshot, items []store.LibraryItemSnapshot) {
+	want := map[grab.PlacementKey]int{}
+	for v := range propVariants {
+		want[grab.PlacementKey{Provider: provider, AccountID: account, ProviderTorrentID: fmt.Sprintf("T%d", v)}] = 0
+	}
+	for _, held := range grabs {
+		if held.State.Active.Named() {
+			want[held.State.Active.Key()]++
+		}
+	}
+	for _, item := range items {
+		for _, placement := range item.Placements {
+			want[placement.Key]++
+		}
+		if !w.library[item.ID] || len(item.Files) != 1 ||
+			item.Active.Named() != (item.Protocol == grab.ProtocolTorrent) {
+			w.failf("the library holds %+v", item)
+		}
+	}
+	if len(items) != len(w.library) {
+		w.failf("the library holds %d items, want %d", len(items), len(w.library))
+	}
+	for key, count := range want {
+		got, err := w.db.PlacementReferenceCount(w.t.Context(), key.Provider, key.AccountID, key.ProviderTorrentID)
+		if err != nil || got != count {
+			w.failf("%+v has %d references, %v; want %d", key, got, err, count)
+		}
+	}
+}
+
+func replay(t *testing.T, ops []op, reached map[grab.Phase]int) []string {
+	t.Helper()
+	w := &world{
+		t: t, now: time.Unix(1_800_000_000, 0), removed: map[string]bool{}, library: map[string]bool{},
+		intents: map[int64]store.OutboxIntent{}, reached: reached,
+	}
+	if slices.ContainsFunc(ops, func(o op) bool { return o.name == "reopen_db" }) {
+		w.path = filepath.Join(t.TempDir(), "decypharr.db")
+	}
+	w.open()
+	defer func() { _ = w.db.Close() }()
+	all := handlers()
+	for i, o := range ops {
+		w.now = w.now.Add(time.Duration(o.v%2) * time.Second)
+		all[o.name].run(w, o)
+		w.check(o, all[o.name].harmless)
+		if len(w.problems) > 0 {
+			return append([]string{fmt.Sprintf("after step %d, %v:", i+1, o)}, w.problems...)
+		}
+	}
+	return nil
+}
+
+func TestGrabsKeepTheirInvariantsThroughAnySequence(t *testing.T) {
+	t.Parallel()
+	for shard := range int64(propShards) {
+		t.Run(fmt.Sprintf("shard %d", shard), func(t *testing.T) {
+			t.Parallel()
+			reached := make(map[grab.Phase]int)
+			proptest.CheckWhy(t, proptest.Config{Seeds: propSeeds / propShards}, func(seed int64) []op {
+				return generate(seed*propShards - shard)
+			}, func(ops []op) []string { return replay(t, ops, reached) }, simplify)
+			t.Logf("steps ended in %v", reached)
+			for _, phase := range grab.Phases() {
+				if reached[phase] == 0 {
+					t.Errorf("no step ended in %v", phase)
+				}
+			}
+		})
+	}
+}
