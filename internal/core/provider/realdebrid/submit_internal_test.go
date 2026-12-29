@@ -1,6 +1,7 @@
 package realdebrid
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -278,36 +279,50 @@ func TestAReplyAboutAnotherTorrentProvesNothing(t *testing.T) {
 	providertest.Kind(t, c.Poll(t.Context(), held()).Observation, outcome.ObsTransientError)
 }
 
-func TestAnUnreadableTorrentIsNeverAnAcceptedSubmit(t *testing.T) {
+func TestAnUnreadableTorrentIsKeptOnlyThroughAPassingFailure(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		info  providertest.Reply
-		want  outcome.ObservationKind
-		polls int
+		info    providertest.Reply
+		want    outcome.ObservationKind
+		polls   int
+		passing bool
 	}{
-		"unauthorized": {providertest.Status(401, ""), outcome.ObsAccountError, 1},
-		"slot cap":     {providertest.Status(400, `{"error_code":21}`), outcome.ObsThrottled, 1},
-		"blocked":      {providertest.Status(451, ""), outcome.ObsProviderRejected, 1},
-		"unavailable":  {providertest.Status(503, ""), outcome.ObsTransientError, maxConversionPolls},
-		"not found":    {gone(), outcome.ObsTransientError, maxConversionPolls},
-		"reset":        {providertest.Reset(), outcome.ObsTransientError, maxConversionPolls},
+		"unauthorized": {providertest.Status(401, ""), outcome.ObsAccountError, 1, false},
+		"slot cap":     {providertest.Status(400, `{"error_code":21}`), outcome.ObsThrottled, 1, false},
+		"blocked":      {providertest.Status(451, ""), outcome.ObsProviderRejected, 1, false},
+		"unavailable":  {providertest.Status(503, ""), outcome.ObsTransientError, maxConversionPolls, true},
+		"rate limited": {providertest.Status(429, ""), outcome.ObsTransientError, maxConversionPolls, true},
+		"not found":    {gone(), outcome.ObsTransientError, maxConversionPolls, true},
+		"reset":        {providertest.Reset(), outcome.ObsTransientError, maxConversionPolls, true},
 	} {
 		for step, routes := range map[string]providertest.Routes{
 			"info":   {infoRoute: {tc.info}},
 			"select": {infoRoute: {release("waiting_files_selection", `[]`)}, selectRoute: {tc.info}},
 		} {
-			t.Run(name+" at "+step, func(t *testing.T) {
-				t.Parallel()
-				wire, c := client(t, added(`{"id":"AB1"}`).With(routes), nil)
-				got := c.Submit(t.Context(), providertest.Request())
-				providertest.Kind(t, got.Observation, tc.want)
-				if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
-					t.Fatalf("result = %+v", got)
-				}
-				if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
-					t.Fatalf("polls = %d, want %d", polls, tc.polls)
-				}
-			})
+			for _, uncached := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s at %s uncached %t", name, step, uncached), func(t *testing.T) {
+					t.Parallel()
+					wire, c := client(t, added(`{"id":"AB1"}`).With(routes), nil)
+					request := providertest.Request()
+					request.DownloadUncached = uncached
+					got := c.Submit(t.Context(), request)
+					kept := tc.passing && uncached
+					if kept {
+						providertest.Kind(t, got.Observation, outcome.ObsQueued)
+						if !got.Accepted() || got.Placement.ProviderTorrentID != "AB1" || got.Leftover.Named() {
+							t.Fatalf("result = %+v, want the placement kept", got)
+						}
+					} else {
+						providertest.Kind(t, got.Observation, tc.want)
+						if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
+							t.Fatalf("result = %+v", got)
+						}
+					}
+					if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
+						t.Fatalf("polls = %d, want %d", polls, tc.polls)
+					}
+				})
+			}
 		}
 	}
 }

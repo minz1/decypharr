@@ -89,12 +89,18 @@ func (s *submission) pending(fault provider.Fault) (provider.SubmitResult, bool)
 	return s.client.Abandon(s.placement, fault), false
 }
 
+// unreadable decides what a failed status read right after the add means. A refusal ends the submit at once. A
+// passing failure or a 404 inside the settle window proves nothing about a torrent the add has named, so the poll
+// goes on, and once it runs out the placement is kept when uncached downloads are allowed: handing it back would
+// delete the torrent over an outage. Only a cached-only admission gives it up, as it cannot tell it is cached.
 func (s *submission) unreadable(fault provider.Fault) (provider.SubmitResult, bool) {
-	abandoned := s.client.Abandon(s.placement, fault)
 	switch fault.Kind {
 	case provider.FaultAccount, provider.FaultRejected, provider.FaultThrottled:
-		return abandoned, true
+		return s.client.Abandon(s.placement, fault), true
 	case provider.FaultNone, provider.FaultTransient, provider.FaultMissing:
 	}
-	return abandoned, false
+	if s.request.DownloadUncached {
+		return s.client.Accept(s.placement, provider.Reading{State: provider.StateQueued}), false
+	}
+	return s.client.Abandon(s.placement, fault), false
 }
