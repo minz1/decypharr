@@ -247,20 +247,26 @@ linters:
             - pkg: github.com/sirrobot01/appendstore
               desc: v3 uses SQLite via internal/core/store, not appendstore
         "v3 pure grab fsm":
+          list-mode: strict
           files:
             - "${base-path}/internal/core/grab/**"
-          deny:
-            - pkg: database/sql
-              desc: grab FSM is pure; persistence belongs in internal/core/store
-            - pkg: net/http
-              desc: grab FSM is pure; I/O belongs in adapters
-            - pkg: github.com/sirrobot01/decypharr/internal/core/store
-              desc: grab FSM must not depend on store
-            - pkg: github.com/sirrobot01/decypharr/internal/core/outbox
-              desc: grab FSM returns Intent data; outbox executes it
+            - "!$test"
+          allow:
+            - cmp$
+            - encoding/json$
+            - errors$
+            - fmt$
+            - maps$
+            - math$
+            - slices$
+            - strings$
+            - time$
+            - github.com/sirrobot01/decypharr/internal/core/outcome$
+            - github.com/sirrobot01/decypharr/internal/core/profile$
+            - github.com/sirrobot01/decypharr/internal/state$
         "v3 sqlite owner":
           files:
-            - "${base-path}/internal/core/**"
+            - "$all"
             - "!${base-path}/internal/core/store/**"
           deny:
             - pkg: modernc.org/sqlite
