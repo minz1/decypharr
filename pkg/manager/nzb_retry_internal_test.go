@@ -406,6 +406,55 @@ func TestTheProvidersAnswerDecidesWhetherAnNZBIsRetried(t *testing.T) {
 	}
 }
 
+func TestAParseThatKeepsRunningOutOfTimeFailsOnceItsRetriesAreUsed(t *testing.T) {
+	t.Parallel()
+	store := newTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := newNZBRetryRig(t, store)
+		rounds := 0
+		r.m.parseNZBFunc = func(ctx context.Context, _, _ string, _ []byte, _ string) (*parser.Parsed, error) {
+			rounds++
+			return &parser.Parsed{Outcome: missing()}, waitOutBudget(ctx)
+		}
+		const reason = "usenet parse failed: NZB parse ran out of time"
+		r.start()
+		time.Sleep(3 * time.Minute)
+		synctest.Wait()
+		if got := r.lastError(); !strings.HasPrefix(got, reason) || rounds < 2 {
+			t.Fatalf("after %d parses the grab says %q, want it waiting on its time budget", rounds, got)
+		}
+		time.Sleep(time.Hour)
+		r.mustBe("nzb-1", grab.PhaseFailed)
+		if rounds != 2*allNZBAttempts {
+			t.Errorf("parsed %d times, want two rounds in each of %d attempts", rounds, allNZBAttempts)
+		}
+		if got := r.failure(); !strings.HasPrefix(got.Reason, reason) || got.Cause != "" {
+			t.Errorf("failure %+v, want the time budget with no cause", got)
+		}
+		r.assertHeld("", false)
+	})
+}
+
+func TestTheLastParseTimeoutFailsTheGrabNotTheRelease(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		m, call := newParseChildCall(
+			t,
+			func(ctx context.Context, _, _ string, _ []byte, _ string) (*parser.Parsed, error) {
+				return &parser.Parsed{Outcome: missing()}, waitOutBudget(ctx)
+			},
+		)
+		call.throttles = allNZBAttempts - 1
+
+		msg := m.parseChild(t.Context(), call)
+
+		assertParseFailed(t, msg, "NZB parse ran out of time")
+		if msg.ev.Cause != "" {
+			t.Fatalf("cause = %q, want none", msg.ev.Cause)
+		}
+	})
+}
+
 func TestDeletingAFailedNZBLeavesNoRecord(t *testing.T) {
 	t.Parallel()
 	store := newTestStore(t)

@@ -96,12 +96,6 @@ func (m *Manager) parseChild(ctx context.Context, call entryChildCall) entryMsg 
 	switch {
 	case stopped(ctx):
 		return entryMsg{}
-	case errors.Is(err, errParseBudget):
-		m.logger.Warn().
-			Err(err).
-			Str("name", entry.Name).
-			Msg("NZB parse ran out of time; the grab waits and tries again")
-		return parseThrottled(fmt.Errorf("usenet parse failed: %w", err))
 	case err != nil:
 		if result := (usenet.ProcessResult{Outcome: parsed.Outcome}); m.retriesNZB(call, result, err) {
 			return m.retryNZB(entry, fmt.Errorf("usenet parse failed: %w", err))
