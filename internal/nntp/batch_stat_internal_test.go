@@ -162,3 +162,15 @@ func TestBatchStatCountsTheCallersOwnCancelAsErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestBatchStatPreservesProviderErrorOverBailoutCancel(t *testing.T) {
+	t.Parallel()
+	id := "a@batch"
+	var state batchStatState
+	state.recordErr(classifyNNTPError(codeServiceDown, "busy"))
+	state.recordErr(errStatBailout)
+	got := summarizeStatResults([]StatResult{{MessageID: id, Error: state.finalError(id)}})
+	if got.ErrorCount != 1 || got.CancelledCount != 0 {
+		t.Fatalf("errors %d, cancelled %d; want 1 and 0", got.ErrorCount, got.CancelledCount)
+	}
+}

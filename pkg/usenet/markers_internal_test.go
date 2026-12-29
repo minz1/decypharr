@@ -59,7 +59,9 @@ func TestProcessingMarkerStaysInMetadataDirectory(t *testing.T) {
 	if data, readErr := os.ReadFile(source + ".processing"); readErr != nil || string(data) != "id" {
 		t.Fatalf("marker = %q, %v", data, readErr)
 	}
-	u.removeProcessingMarker(source)
+	if removeErr := u.removeProcessingMarker(source); removeErr != nil {
+		t.Fatal(removeErr)
+	}
 	if _, statErr := os.Stat(source + ".processing"); !os.IsNotExist(statErr) {
 		t.Fatalf("marker not removed: %v", statErr)
 	}
@@ -137,5 +139,79 @@ func TestFailLeavesACompletedNZBStreamable(t *testing.T) {
 	}
 	if header, _ := u.nzbStorage.GetNZBHeader("done"); header.Status != NZBStatusCompleted {
 		t.Fatalf("status = %s, want completed", header.Status)
+	}
+}
+
+func TestDiscardFailsWhenMarkerCannotBeRemoved(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	markers, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = markers.Close() })
+	u := &Usenet{
+		nzbStorage:  &NZBStorage{metaDir: t.TempDir(), codec: testCodec(t), logger: zerolog.Nop()},
+		logger:      zerolog.Nop(),
+		metadataDir: dir,
+		markers:     markers,
+	}
+	source := filepath.Join(dir, "id.nzb")
+	if err = os.WriteFile(source, []byte("<nzb/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	blocker := source + ".processing"
+	if err = os.Mkdir(blocker, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(blocker, "child"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nzb := &storage.NZB{ID: "id", Path: source, Status: NZBStatusParsing}
+	if err = u.nzbStorage.AddNZB(nzb); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = u.Discard("id"); err == nil {
+		t.Fatal("Discard() = nil, want marker removal error")
+	}
+	if _, getErr := u.nzbStorage.GetNZBHeader("id"); getErr != nil {
+		t.Fatalf("manifest was deleted despite marker removal error: %v", getErr)
+	}
+}
+
+func TestFailDoesNotResurrectADeletedNZB(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	markers, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = markers.Close() })
+	u := &Usenet{
+		nzbStorage:  &NZBStorage{metaDir: t.TempDir(), codec: testCodec(t), logger: zerolog.Nop()},
+		logger:      zerolog.Nop(),
+		metadataDir: dir,
+		markers:     markers,
+	}
+	for range 20 {
+		nzb := &storage.NZB{ID: "race", Status: NZBStatusParsing}
+		if err = u.nzbStorage.AddNZB(nzb); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan struct{}, 2)
+		go func() {
+			_ = u.Fail("race", errors.New("boom"))
+			done <- struct{}{}
+		}()
+		go func() {
+			_ = u.DiscardUnfinished("race")
+			done <- struct{}{}
+		}()
+		<-done
+		<-done
+		if header, getErr := u.nzbStorage.GetNZBHeader("race"); getErr == nil {
+			t.Fatalf("Fail resurrected deleted NZB record: %+v", header)
+		}
 	}
 }

@@ -350,7 +350,9 @@ func (c *Connection) authenticate() error {
 	}
 
 	if resp.Code != codePasswordRequired {
-		return classifyNNTPError(resp.Code, fmt.Sprintf("unexpected response to AUTHINFO USER: %s", resp.Message))
+		classified := classifyNNTPError(resp.Code, resp.Message)
+		classified.Message = fmt.Sprintf("unexpected response to AUTHINFO USER: %s", resp.Message)
+		return classified
 	}
 
 	// Send AUTHINFO PASS command
@@ -364,7 +366,9 @@ func (c *Connection) authenticate() error {
 	}
 
 	if resp.Code != codeAuthAccepted {
-		return classifyNNTPError(resp.Code, fmt.Sprintf("[%s] authentication failed: %s", c.address, resp.Message))
+		classified := classifyNNTPError(resp.Code, resp.Message)
+		classified.Message = fmt.Sprintf("[%s] authentication failed: %s", c.address, resp.Message)
+		return classified
 	}
 	return nil
 }

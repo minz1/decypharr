@@ -153,9 +153,18 @@ func TestADenialHidesNoFailedDialOfAnotherProvider(t *testing.T) {
 	}
 }
 
-type pipeConn struct{ net.Conn }
+type pipeConn struct {
+	net.Conn
 
-func (c pipeConn) Read(p []byte) (int, error) {
+	onRead func(call int)
+	reads  int
+}
+
+func (c *pipeConn) Read(p []byte) (int, error) {
+	c.reads++
+	if c.onRead != nil {
+		c.onRead(c.reads)
+	}
 	n, err := c.Conn.Read(p)
 	if errors.Is(err, io.ErrClosedPipe) {
 		err = net.ErrClosed
@@ -167,24 +176,36 @@ func TestACancelledPipelineKeepsTheAnswersItGot(t *testing.T) {
 	t.Parallel()
 	clientSide, serverSide := net.Pipe()
 	t.Cleanup(func() { _ = serverSide.Close() })
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	clientReadTwo := make(chan struct{})
+	pc := &pipeConn{
+		Conn: clientSide,
+		onRead: func(call int) {
+			if call == 2 {
+				close(clientReadTwo)
+			}
+		},
+	}
 	conn := &Connection{
-		conn:   pipeConn{clientSide},
-		reader: bufio.NewReader(pipeConn{clientSide}),
+		conn:   pc,
+		reader: bufio.NewReader(pc),
 		writer: bufio.NewWriter(clientSide),
 	}
 	pp := newTestPool(1)
 	poolEntry(pp, conn, 0)
 	client := newAcquireTestClient(t, pp)
 	ids := []string{"a@example", "b@example", "c@example", "d@example"}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	served := make(chan error, 1)
 	go func() {
 		err := readStatCommands(bufio.NewReader(serverSide), len(ids))
 		if err == nil {
 			_, err = io.WriteString(serverSide, "223 0 <a@example>\r\n503 busy\r\n")
 		}
-		cancel()
+		if err == nil {
+			<-clientReadTwo
+			cancel()
+		}
 		served <- err
 	}()
 

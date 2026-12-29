@@ -281,6 +281,7 @@ type Usenet struct {
 	failedFiles              *xsync.Map[string, failedFile]
 	// streamBuffers stores *[]byte so Put does not box the slice header.
 	streamBuffers sync.Pool
+	nzbStateMu    sync.Mutex
 
 	fs *xsync.Map[string, *fsEntry]
 }
@@ -828,8 +829,8 @@ func (u *Usenet) ParseWithID(
 	}
 
 	if addNZBErr := u.nzbStorage.AddNZB(nzb); addNZBErr != nil {
-		u.removeProcessingMarker(nzbPath)
 		_ = os.Remove(nzbPath)
+		_ = u.removeProcessingMarker(nzbPath)
 		return &parser.Parsed{}, fmt.Errorf("failed to save NZB to storage: %w", addNZBErr)
 	}
 
@@ -1487,7 +1488,7 @@ const markerFileMode os.FileMode = 0o600
 // file there; markers never resolve anywhere else (an empty path would
 // otherwise name a file in the working directory).
 func (u *Usenet) processingMarker(nzbPath string) (string, bool) {
-	if nzbPath == "" {
+	if nzbPath == "" || u.markers == nil {
 		return "", false
 	}
 	rel, err := filepath.Rel(u.metadataDir, nzbPath)
@@ -1499,10 +1500,15 @@ func (u *Usenet) processingMarker(nzbPath string) (string, bool) {
 
 // removeProcessingMarker deletes the ".processing" marker of an NZB source
 // file, if it has one.
-func (u *Usenet) removeProcessingMarker(nzbPath string) {
-	if name, ok := u.processingMarker(nzbPath); ok {
-		_ = u.markers.Remove(name)
+func (u *Usenet) removeProcessingMarker(nzbPath string) error {
+	name, ok := u.processingMarker(nzbPath)
+	if !ok {
+		return nil
 	}
+	if err := u.markers.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove NZB processing marker: %w", err)
+	}
+	return nil
 }
 
 func (u *Usenet) markAsProcessing(nzb *storage.NZB) error {
@@ -1524,6 +1530,9 @@ func (u *Usenet) markAsProcessing(nzb *storage.NZB) error {
 // and the removals leaves an orphan .nzb and .processing marker behind: a leak,
 // not data loss.
 func (u *Usenet) markAsCompleted(nzb *storage.NZB) error {
+	u.nzbStateMu.Lock()
+	defer u.nzbStateMu.Unlock()
+
 	source, status := nzb.Path, nzb.Status
 	nzb.Status = NZBStatusCompleted
 	nzb.Path = ""
@@ -1536,7 +1545,9 @@ func (u *Usenet) markAsCompleted(nzb *storage.NZB) error {
 		if err := os.Remove(source); err != nil && !os.IsNotExist(err) {
 			u.logger.Warn().Err(err).Str("path", source).Msg("Failed to delete NZB source file after completion")
 		}
-		u.removeProcessingMarker(source)
+		if err := u.removeProcessingMarker(source); err != nil {
+			u.logger.Warn().Err(err).Str("path", source).Msg("Failed to delete NZB processing marker after completion")
+		}
 	}
 	return nil
 }
@@ -1549,6 +1560,12 @@ func (u *Usenet) failUnlessRetryable(ctx context.Context, nzb *storage.NZB, resu
 }
 
 func (u *Usenet) markAsFailed(nzb *storage.NZB, err error) error {
+	u.nzbStateMu.Lock()
+	defer u.nzbStateMu.Unlock()
+	return u.markAsFailedLocked(nzb, err)
+}
+
+func (u *Usenet) markAsFailedLocked(nzb *storage.NZB, err error) error {
 	// Mark as failed in storage
 	nzb.Status = NZBStatusFailed
 	nzb.FailMessage = err.Error()
@@ -1564,11 +1581,14 @@ func (u *Usenet) markAsFailed(nzb *storage.NZB, err error) error {
 
 // Fail marks an NZB still parsing as failed and drops its source file and marker; any other NZB has nothing to release.
 func (u *Usenet) Fail(id string, cause error) error {
+	u.nzbStateMu.Lock()
+	defer u.nzbStateMu.Unlock()
+
 	nzb, found, err := u.inStatus(id, NZBStatusParsing)
 	if !found {
 		return err
 	}
-	return u.markAsFailed(nzb, cause)
+	return u.markAsFailedLocked(nzb, cause)
 }
 
 func (u *Usenet) Discard(id string) error {
@@ -1580,6 +1600,9 @@ func (u *Usenet) DiscardUnfinished(id string) error {
 }
 
 func (u *Usenet) release(id string, statuses ...string) error {
+	u.nzbStateMu.Lock()
+	defer u.nzbStateMu.Unlock()
+
 	nzb, found, err := u.inStatus(id, statuses...)
 	if !found {
 		return err
@@ -1611,11 +1634,13 @@ func (u *Usenet) dropSource(path string) error {
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove NZB source: %w", err)
 	}
-	u.removeProcessingMarker(path)
-	return nil
+	return u.removeProcessingMarker(path)
 }
 
 func (u *Usenet) Delete(nzoID string) error {
+	u.nzbStateMu.Lock()
+	defer u.nzbStateMu.Unlock()
+
 	nzb, err := u.nzbStorage.GetNZBHeader(nzoID)
 	if err != nil {
 		return fmt.Errorf("failed to get NZB: %w", err)
@@ -1625,6 +1650,9 @@ func (u *Usenet) Delete(nzoID string) error {
 	if nzb.Path != "" {
 		if removeErr := os.Remove(nzb.Path); removeErr != nil && !os.IsNotExist(removeErr) {
 			u.logger.Warn().Err(removeErr).Str("path", nzb.Path).Msg("Failed to delete NZB file from disk")
+		}
+		if markerErr := u.removeProcessingMarker(nzb.Path); markerErr != nil {
+			u.logger.Warn().Err(markerErr).Str("path", nzb.Path).Msg("Failed to delete NZB processing marker from disk")
 		}
 
 		// Delete marker files

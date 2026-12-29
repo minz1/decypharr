@@ -1864,6 +1864,15 @@ func (c *Client) batchStatAcrossProviders(ctx context.Context, messageIDs []stri
 	return results, nil
 }
 
+func (st *batchStatState) recordErr(err error) {
+	st.sawOtherErr = true
+	if st.lastErr != nil && !errors.Is(st.lastErr, context.Canceled) && !errors.Is(st.lastErr, errStatBailout) &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, errStatBailout)) {
+		return
+	}
+	st.lastErr = err
+}
+
 // recordMiss books a provider's non-positive answer (or missing answer) for
 // one message ID.
 func (st *batchStatState) recordMiss(
@@ -1873,13 +1882,13 @@ func (st *batchStatState) recordMiss(
 	batchErr error,
 ) {
 	if queryPos >= len(providerResults) {
-		st.sawOtherErr = true
-		st.lastErr = batchErr
-		if batchErr == nil {
-			st.lastErr = NewConnectionError(
+		err := batchErr
+		if err == nil {
+			err = NewConnectionError(
 				fmt.Errorf("provider %s returned incomplete batch results", provider.Host),
 			)
 		}
+		st.recordErr(err)
 		return
 	}
 	res := providerResults[queryPos]
@@ -1888,16 +1897,15 @@ func (st *batchStatState) recordMiss(
 		excludeForArticleNotFound(&st.exclusions, provider)
 		return
 	}
-	st.sawOtherErr = true
 	switch {
 	case res.Error != nil:
-		st.lastErr = res.Error
+		st.recordErr(res.Error)
 	case batchErr != nil:
-		st.lastErr = batchErr
+		st.recordErr(batchErr)
 	default:
-		st.lastErr = NewConnectionError(
+		st.recordErr(NewConnectionError(
 			fmt.Errorf("provider %s returned an empty STAT result for %s", provider.Host, res.MessageID),
-		)
+		))
 	}
 }
 

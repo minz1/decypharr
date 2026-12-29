@@ -1,9 +1,11 @@
 package nntp
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 
 	"github.com/rs/zerolog"
@@ -95,5 +97,43 @@ func TestARejectedLoginHidesNoFaultOfAnotherProvider(t *testing.T) {
 				t.Fatalf("error %v lost the rejected login", got)
 			}
 		})
+	}
+}
+
+func TestAuth502PermissionDeniedIgnoresHostnameContainingMax(t *testing.T) {
+	t.Parallel()
+	clientConn, serverConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r := bufio.NewReader(serverConn)
+		_, _ = r.ReadString('\n')
+		_, _ = serverConn.Write([]byte("381 password required\r\n"))
+		_, _ = r.ReadString('\n')
+		_, _ = serverConn.Write([]byte("502 Connection refused for this account\r\n"))
+	}()
+
+	conn := &Connection{
+		conn:     clientConn,
+		reader:   bufio.NewReader(clientConn),
+		writer:   bufio.NewWriter(clientConn),
+		address:  "max.news.example:563",
+		username: "u",
+		password: "p",
+	}
+	authErr := conn.authenticate()
+	<-done
+	if authErr == nil {
+		t.Fatal("authenticate() = nil, want 502 permission error")
+	}
+	if IsTransientError(authErr) {
+		t.Fatalf("authenticate() error %v was classified as transient because of hostname", authErr)
+	}
+	if !errors.Is(authErr, &Error{Type: ErrorTypePermissionDenied}) {
+		t.Fatalf("authenticate() error = %v, want ErrorTypePermissionDenied", authErr)
 	}
 }

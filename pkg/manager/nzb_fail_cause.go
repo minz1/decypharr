@@ -60,7 +60,8 @@ func (m *Manager) releaseIsDead(g grab.Grab, err error) bool {
 		m.logger.Warn().Err(headerErr).Str("name", g.Entry.Name).Msg("Post date unknown; not blaming the release")
 		return false
 	}
-	return !header.DatePosted.IsZero() && !m.freshPost(header.DatePosted)
+	return !header.DatePosted.IsZero() && header.DatePosted.Unix() > 0 &&
+		m.clockNow().Sub(header.DatePosted) >= nzbFreshnessWindow
 }
 
 func nzbID(entry *storage.Entry) string {

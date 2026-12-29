@@ -77,14 +77,15 @@ func TestADownloadBlamesTheReleaseOnlyOnceThePostIsOld(t *testing.T) {
 		posted        time.Time
 		blamed        bool
 	}{
-		"old post":              {"nzb-1", "", causeNow().Add(-48 * hour), true},
-		"at the window":         {"nzb-1", "", causeNow().Add(-nzbFreshnessWindow), true},
-		"fresh post":            {"nzb-1", "", causeNow().Add(-5 * hour), false},
-		"post from the future":  {"nzb-1", "", causeNow().Add(hour), false},
-		"undated post":          {"nzb-1", "", time.Unix(0, 0), true},
-		"date never recorded":   {"nzb-1", "", time.Time{}, false},
-		"old post, own hash":    {"other", "", causeNow().Add(-48 * hour), true},
-		"season of an old post": {"season-1", "nzb-1", causeNow().Add(-48 * hour), false},
+		"old post":               {"nzb-1", "", causeNow().Add(-48 * hour), true},
+		"at the window":          {"nzb-1", "", causeNow().Add(-nzbFreshnessWindow), true},
+		"fresh post":             {"nzb-1", "", causeNow().Add(-5 * hour), false},
+		"post from the future":   {"nzb-1", "", causeNow().Add(hour), false},
+		"post far in the future": {"nzb-1", "", causeNow().Add(8 * hour), false},
+		"undated post":           {"nzb-1", "", time.Unix(0, 0), false},
+		"date never recorded":    {"nzb-1", "", time.Time{}, false},
+		"old post, own hash":     {"other", "", causeNow().Add(-48 * hour), true},
+		"season of an old post":  {"season-1", "nzb-1", causeNow().Add(-48 * hour), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
