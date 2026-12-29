@@ -231,6 +231,48 @@ linters:
           deny:
             - pkg: log$
               desc: Use log/slog instead, see https://go.dev/blog/slog
+        "v3 core isolation":
+          files:
+            - "${base-path}/internal/core/**"
+            - "!${base-path}/internal/core/migrate/**"
+          deny:
+            - pkg: github.com/sirrobot01/decypharr/pkg/storage
+              desc: v3 core must not import legacy pkg/storage
+            - pkg: github.com/sirrobot01/decypharr/pkg/manager
+              desc: v3 core must not import legacy pkg/manager
+            - pkg: github.com/sirrobot01/decypharr/pkg/arr
+              desc: v3 core must not import legacy pkg/arr
+            - pkg: github.com/sirrobot01/decypharr/pkg/hearsay
+              desc: hearsay is removed in v3
+            - pkg: github.com/sirrobot01/appendstore
+              desc: v3 uses SQLite via internal/core/store, not appendstore
+        "v3 pure grab fsm":
+          files:
+            - "${base-path}/internal/core/grab/**"
+          deny:
+            - pkg: database/sql
+              desc: grab FSM is pure; persistence belongs in internal/core/store
+            - pkg: net/http
+              desc: grab FSM is pure; I/O belongs in adapters
+            - pkg: github.com/sirrobot01/decypharr/internal/core/store
+              desc: grab FSM must not depend on store
+            - pkg: github.com/sirrobot01/decypharr/internal/core/outbox
+              desc: grab FSM returns Intent data; outbox executes it
+        "v3 sqlite owner":
+          files:
+            - "${base-path}/internal/core/**"
+            - "!${base-path}/internal/core/store/**"
+          deny:
+            - pkg: modernc.org/sqlite
+              desc: only internal/core/store may open SQLite
+        "v3 sealed outcomes":
+          files:
+            - "$all"
+            - "!$test"
+            - "!${base-path}/internal/core/outcome/**"
+          deny:
+            - pkg: github.com/sirrobot01/decypharr/internal/core/outcome/internal/sealed
+              desc: only internal/core/outcome constructs sealed observations and verdicts
 
     embeddedstructfieldcheck:
       # Checks that sync.Mutex and sync.RWMutex are not used as embedded fields.
