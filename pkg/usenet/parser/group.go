@@ -50,6 +50,7 @@ type contentResult struct {
 	partBegin       int64 // yEnc begin offset, if available
 	notFound        bool  // every probed article was missing
 	proof           proof
+	unread          error
 }
 
 type filePartMeta struct {
@@ -77,6 +78,7 @@ type detection struct {
 	allMissing bool
 	withheld   string
 	proofs     []proof
+	unread     error
 }
 
 func (d *detection) add(result contentResult, doubt string) {
@@ -157,11 +159,14 @@ func (p *NZBParser) groupFiles(
 	// each RAR volume gets its own group. This merges them back together.
 	groups = p.mergeObfuscatedRarGroups(groups)
 
-	allowed, refused := p.splitDetections(unknownResults, nzbName)
-	if len(groups) == 0 && len(allowed.proofs) == 0 {
-		return groups, refused
+	found, refused := p.splitDetections(unknownResults, nzbName)
+	if len(groups) == 0 && len(found.proofs) == 0 {
+		found = refused
 	}
-	return groups, allowed
+	for _, result := range unknownResults {
+		found.unread = cmp.Or(found.unread, result.unread)
+	}
+	return groups, found
 }
 
 func (p *NZBParser) splitDetections(results []contentResult, nzbName string) (detection, detection) {
@@ -231,6 +236,9 @@ func (p *NZBParser) batchDetectContentTypes(ctx context.Context, unknownFiles []
 				Err(err).
 				Str("file", f.Filename).
 				Msg("Failed to detect file type by content")
+			if nntp.IsTransientError(err) {
+				result.unread = err
+			}
 		}
 
 		return result

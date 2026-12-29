@@ -70,12 +70,12 @@ func (b nntpArticleBackend) Fetch(
 		}
 		return fetchErr
 	})
-	return body, metadata, answer, err
+	return body, metadata, answer, nntp.UnprovenAsTransient(answer, err)
 }
 
 func (b nntpArticleBackend) Stat(ctx context.Context, messageID string) (nntp.Answer, error) {
 	_, _, answer, err := b.manager.Stat(ctx, nntp.WorkloadDownload, messageID)
-	return answer, err
+	return answer, nntp.UnprovenAsTransient(answer, err)
 }
 
 type articleCacheEntry struct {

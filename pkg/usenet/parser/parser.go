@@ -126,7 +126,7 @@ func (p *NZBParser) Parse(
 	if err != nil {
 		parsed.Outcome = outcomeOf(verdict)
 	}
-	return &parsed, err
+	return &parsed, parsed.explain(verdict, err)
 }
 
 func (p *NZBParser) parse(
@@ -163,7 +163,7 @@ func (p *NZBParser) parse(
 				ctx.Err(),
 			)
 	}
-	parsed.withheld = found.withheld
+	parsed.withheld, parsed.unread = found.withheld, found.unread
 	p.screenGroups(fileGroups, nzb.Name)
 
 	if len(fileGroups) == 0 {
@@ -197,7 +197,8 @@ func (p *NZBParser) Process(
 		return processErr
 	})
 	if err != nil {
-		return result, outcomeOf(verdict.unless(parsed.withheld)), err
+		verdict = verdict.unless(parsed.withheld)
+		return result, outcomeOf(verdict), parsed.explain(verdict, err)
 	}
 	return result, Outcome{}, nil
 }
