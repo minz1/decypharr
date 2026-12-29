@@ -30,7 +30,12 @@ func (r *Runtime) unpack(ctx context.Context, snapshot store.GrabSnapshot, tries
 	if started.Phase != grab.PhaseSubmitting {
 		return r.follow(started)
 	}
-	result := r.parse(ctx, snapshot)
+	bounded, cancel := context.WithTimeout(ctx, r.timing.Deadlines.Preparing)
+	defer cancel()
+	result := r.parse(bounded, snapshot)
+	if result.NZBMetaID == "" && bounded.Err() != nil {
+		result = usenet.PipelineResult{FailureReason: "the release was not read in time", Retryable: true}
+	}
 	if ctx.Err() != nil {
 		return r.at(started.Phase, 0)
 	}

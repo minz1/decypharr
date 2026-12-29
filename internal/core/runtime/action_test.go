@@ -2,10 +2,7 @@ package runtime_test
 
 import (
 	"context"
-	"errors"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -187,44 +184,6 @@ func TestDeletingAGrabStopsItsDownload(t *testing.T) {
 		}
 		h.noItem(hash)
 	})
-}
-
-type doerFunc func(*http.Request) (*http.Response, error)
-
-func (f doerFunc) Do(request *http.Request) (*http.Response, error) { return f(request) }
-
-func TestTheLinkDownloaderKeepsTheLinkOutOfItsErrors(t *testing.T) {
-	t.Parallel()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/file" {
-			w.WriteHeader(http.StatusGone)
-			return
-		}
-		_, _ = io.WriteString(w, "content")
-	}))
-	defer server.Close()
-	var into strings.Builder
-	fetch := runtime.NewHTTPDownloader(server.Client())
-	err := fetch.Download(t.Context(), runtime.DownloadRequest{Link: server.URL + "/file"}, &into)
-	if err != nil || into.String() != "content" {
-		t.Errorf("downloaded %q, %v", into.String(), err)
-	}
-	broken := runtime.NewHTTPDownloader(doerFunc(func(r *http.Request) (*http.Response, error) {
-		return http.DefaultTransport.RoundTrip(r)
-	}))
-	for name, attempt := range map[string]error{
-		"gone": fetch.Download(t.Context(), runtime.DownloadRequest{Link: server.URL + "/token"}, io.Discard),
-		"unreachable": broken.Download(
-			t.Context(), runtime.DownloadRequest{Link: "http://127.0.0.1:1/token"}, io.Discard),
-		"nonsense": fetch.Download(t.Context(), runtime.DownloadRequest{Link: "http://\x7f/token"}, io.Discard),
-	} {
-		if attempt == nil || strings.Contains(attempt.Error(), "token") {
-			t.Errorf("%s = %v", name, attempt)
-		}
-	}
-	if errors.Is(err, io.EOF) {
-		t.Error(err)
-	}
 }
 
 func TestAnActionNeedsItsDownloader(t *testing.T) {

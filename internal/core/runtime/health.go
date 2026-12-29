@@ -20,6 +20,7 @@ const (
 	HealthUnknown Health = iota
 	HealthGood
 	HealthBroken
+	HealthMissing
 )
 
 type FileHealth struct {
@@ -37,6 +38,10 @@ func (f FileHealth) Reason() string { return f.reason }
 func Healthy(fileID string) FileHealth { return FileHealth{fileID: fileID, health: HealthGood} }
 
 func Unsure(fileID, reason string) FileHealth { return FileHealth{fileID: fileID, reason: reason} }
+
+func Missing(fileID, reason string) FileHealth {
+	return FileHealth{fileID: fileID, health: HealthMissing, reason: reason}
+}
 
 func Lost(fileID string, seen outcome.Observation) FileHealth {
 	out := Unsure(fileID, seen.String()+": "+seen.Reason())
@@ -106,12 +111,19 @@ func (p *StandardProber) probePlacement(ctx context.Context, item store.LibraryI
 		if bucketOf(client) != item.Active.Bucket() {
 			continue
 		}
-		seen := client.Poll(ctx, activeContext(item)).Observation
+		polled := client.Poll(ctx, activeContext(item))
+		if seen := polled.Observation; seen.Kind() != outcome.ObsReady {
+			return every(item, func(fileID string) FileHealth { return Lost(fileID, seen) })
+		}
+		absent, err := lacking(polled.FilesJSON, item.Files)
 		return every(item, func(fileID string) FileHealth {
-			if seen.Kind() == outcome.ObsReady {
-				return Healthy(fileID)
+			switch {
+			case err != nil:
+				return Unsure(fileID, "the provider listed no readable files")
+			case absent[fileID]:
+				return Missing(fileID, "the provider has the torrent, but not this file")
 			}
-			return Lost(fileID, seen)
+			return Healthy(fileID)
 		})
 	}
 	return every(item, func(fileID string) FileHealth { return Unsure(fileID, "no client for its provider") })

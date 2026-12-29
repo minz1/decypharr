@@ -60,7 +60,10 @@ type Runtime struct {
 	pruning   sync.Mutex
 	repairing sync.Mutex
 
+	begun chan struct{}
+
 	mu        sync.Mutex
+	abort     context.CancelFunc
 	group     *task.Group
 	actors    *grabActors
 	startedAt time.Time
@@ -77,9 +80,10 @@ func New(config Config) (*Runtime, error) {
 		timetable: timetable{entries: map[string]appointment{}},
 		accounts:  accounts{until: map[string]time.Time{}},
 		items:     itemLocks{held: map[string]*itemLock{}},
-		mounts:    mounts{owners: map[string]string{}},
+		mounts:    mounts{held: map[string]mountHold{}},
 		parsing:   make(chan struct{}, config.Limits.UsenetRuns),
 		changes:   changes{listeners: map[int]chan LibraryChange{}},
+		begun:     make(chan struct{}),
 	}
 	r.commander, err = api.NewStoreCommander(api.CommanderConfig{
 		Store: config.Store, Profiles: config.Profiles, DownloadRoot: config.DownloadRoot, Stager: config.Stager,
@@ -116,6 +120,7 @@ func (r *Runtime) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 	case <-r.running().Failed():
+	case <-r.running().Context().Done():
 	}
 	bounded, cancel := task.Detached(ctx, r.timing.StopTimeout)
 	defer cancel()
@@ -123,25 +128,44 @@ func (r *Runtime) Run(ctx context.Context) error {
 }
 
 func (r *Runtime) Start(ctx context.Context) error {
-	if !r.stage.Transition(stageNew, stageRunning) {
+	starting, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.mu.Lock()
+	first := r.stage.Transition(stageNew, stageRunning)
+	if first {
+		r.abort = cancel
+	}
+	r.mu.Unlock()
+	if !first {
 		return errors.New("start the core runtime: it was started before")
 	}
-	if err := r.start(ctx); err != nil {
-		bounded, cancel := task.Detached(ctx, r.timing.StopTimeout)
-		defer cancel()
+	err := r.start(ctx, starting)
+	close(r.begun)
+	if err == nil && r.stage.Load() != stageRunning {
+		err = errors.New("it was stopped while it started")
+	}
+	if err != nil {
+		bounded, release := task.Detached(ctx, r.timing.StopTimeout)
+		defer release()
 		return fmt.Errorf("start the core runtime: %w", errors.Join(err, r.Stop(bounded)))
 	}
 	return nil
 }
 
-func (r *Runtime) start(ctx context.Context) error {
+func (r *Runtime) start(living, ctx context.Context) error {
 	if err := fsutil.MkdirShared(r.config.DownloadRoot, r.config.DirMode); err != nil {
 		return fmt.Errorf("make the download root: %w", err)
+	}
+	if _, err := r.checkRoot(); err != nil {
+		return err
 	}
 	if err := r.executor.Recover(ctx); err != nil {
 		return err
 	}
-	group := task.NewRoot(ctx, "core", r.log)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	group := task.NewRoot(living, "core", r.log)
 	actors := keyed.New(group, "grabs", keyed.Handler[string, message, flight](&grabHandler{runtime: r}),
 		keyed.Options[message]{Logger: r.log, Class: message.class, CoalesceKey: message.coalesceKey})
 	r.mu.Lock()
@@ -157,8 +181,18 @@ func (r *Runtime) start(ctx context.Context) error {
 }
 
 func (r *Runtime) Stop(ctx context.Context) error {
-	if !r.stage.Transition(stageRunning, stageStopped) && r.stage.Load() != stageStopped {
+	r.mu.Lock()
+	stopping := r.stage.Transition(stageRunning, stageStopped) || r.stage.Load() == stageStopped
+	abort := r.abort
+	r.mu.Unlock()
+	if !stopping || abort == nil {
 		return errors.New("stop the core runtime: it is not running")
+	}
+	abort()
+	select {
+	case <-r.begun:
+	case <-ctx.Done():
+		return fmt.Errorf("stop the core runtime: it is still starting: %w", ctx.Err())
 	}
 	defer r.changes.close()
 	group := r.running()

@@ -7,18 +7,22 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-
-	"github.com/sirrobot01/decypharr/internal/core/provider"
 )
 
 type HTTPDownloader struct {
-	client provider.Doer
+	client *http.Client
 }
 
-func NewHTTPDownloader(client provider.Doer) HTTPDownloader { return HTTPDownloader{client: client} }
+func NewHTTPDownloader(options ...DownloadOption) HTTPDownloader {
+	return HTTPDownloader{client: publicClient(options)}
+}
 
 func (d HTTPDownloader) Download(ctx context.Context, request DownloadRequest, into io.Writer) error {
-	asked, err := http.NewRequestWithContext(ctx, http.MethodGet, request.Link, http.NoBody)
+	target, err := url.Parse(request.Link)
+	if err != nil || target.Scheme != "http" && target.Scheme != "https" || target.Host == "" {
+		return errors.New("the download link is not an http or https URL")
+	}
+	asked, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), http.NoBody)
 	if err != nil {
 		return errors.New("the download link is not a URL")
 	}

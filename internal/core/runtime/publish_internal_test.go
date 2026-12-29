@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -15,7 +16,7 @@ import (
 
 const testHash = "0123456789abcdef0123456789abcdef01234567"
 
-func idle(tb testing.TB, now func() time.Time) *Runtime {
+func idle(tb testing.TB, now func() time.Time, changes ...func(*Config)) *Runtime {
 	tb.Helper()
 	held, err := store.Open(tb.Context(), filepath.Join(tb.TempDir(), "core.db"))
 	if err != nil {
@@ -28,11 +29,18 @@ func idle(tb testing.TB, now func() time.Time) *Runtime {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	built, err := New(Config{
+	config := Config{
 		Store: held, Profiles: registry, DownloadRoot: filepath.Join(tb.TempDir(), "downloads"), MountRoot: "/mnt",
 		Stager: api.NewFileStager(tb.TempDir()), Now: now,
 		StreamURL: func(string, store.LibraryFile) string { return "" },
-	})
+	}
+	for _, change := range changes {
+		change(&config)
+	}
+	if err = os.MkdirAll(config.DownloadRoot, 0o770); err != nil {
+		tb.Fatal(err)
+	}
+	built, err := New(config)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -41,8 +49,14 @@ func idle(tb testing.TB, now func() time.Time) *Runtime {
 
 func acting(tb testing.TB, r *Runtime) store.GrabSnapshot {
 	tb.Helper()
+	return actingOn(tb, r, profile.ActionNone)
+}
+
+func actingOn(tb testing.TB, r *Runtime, action profile.DownloadAction) store.GrabSnapshot {
+	tb.Helper()
 	added, err := r.commander.Add(tb.Context(), api.AddRequest{
 		Protocol: grab.ProtocolTorrent, Category: "manual", ReleaseName: "Movie", InfoHash: testHash,
+		DownloadAction: action,
 	})
 	if err != nil || added.Status != api.AddAccepted {
 		tb.Fatalf("Add = %+v, %v", added, err)
@@ -70,39 +84,33 @@ func acting(tb testing.TB, r *Runtime) store.GrabSnapshot {
 	return held
 }
 
-func TestAnItemPublishedAsItsGrabIsDeletedIsWithdrawn(t *testing.T) {
+func TestAGrabDeletedBeforeItsPublishLeavesTheLibraryAlone(t *testing.T) {
 	t.Parallel()
-	var hook func()
-	r := idle(t, func() time.Time {
-		if run := hook; run != nil {
-			hook = nil
-			run()
-		}
-		return time.Now()
-	})
+	r := idle(t, time.Now)
 	held := acting(t, r)
 	design, err := r.draft(t.Context(), held)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hook = func() {
-		if deleteErr := r.commander.Delete(
-			t.Context(), held.State.ID, api.DeleteOptions{DeleteFiles: true}); deleteErr != nil {
-			t.Error(deleteErr)
-		}
-	}
-	if err = r.publish(t.Context(), held, design); err != nil {
+	defer design.free()
+	if err = r.commander.Delete(t.Context(), held.State.ID, api.DeleteOptions{DeleteFiles: true}); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = r.publish(t.Context(), held, design); err == nil {
+		t.Error("published for a grab that is being deleted")
 	}
 	if _, found, getErr := r.store.GetLibraryItem(t.Context(), testHash); getErr != nil || found {
 		t.Errorf("the item is published: %v, %v", found, getErr)
 	}
-	owed, err := r.store.ListIntents(t.Context(), store.OutboxFilter{ItemID: testHash})
-	if err != nil || len(owed) != 1 || owed[0].Intent.Target().ProviderTorrentID != "R1" {
-		t.Errorf("the withdrawal owes %+v, %v", owed, err)
+	owed, err := r.store.ListIntents(
+		t.Context(),
+		store.OutboxFilter{Kinds: []grab.IntentKind{grab.IntentProviderDelete}},
+	)
+	if err != nil || len(owed) != 1 || owed[0].Intent.GrabID != held.State.ID {
+		t.Errorf("the delete owes %+v, %v", owed, err)
 	}
-	if err = r.publish(t.Context(), held, design); err == nil {
-		t.Error("published for a grab that is being deleted")
+	if !r.movedOn(t.Context(), held.State) {
+		t.Error("the actor would try the action again")
 	}
 }
 
@@ -114,10 +122,10 @@ func TestAPublishRefusesAnItemThatChangedMeanwhile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = r.publish(t.Context(), held, stale); err != nil {
+	if _, err = r.store.PublishLibraryItem(t.Context(), r.edition(held, stale)); err != nil {
 		t.Fatal(err)
 	}
-	if err = r.publish(t.Context(), held, stale); err == nil {
+	if _, err = r.publish(t.Context(), held, stale); err == nil {
 		t.Error("a stale plan was published")
 	}
 	fresh, err := r.draft(t.Context(), held)
@@ -127,8 +135,8 @@ func TestAPublishRefusesAnItemThatChangedMeanwhile(t *testing.T) {
 	if fresh.files[0].ID != stale.files[0].ID || fresh.mountPath != stale.mountPath {
 		t.Errorf("planned %+v, then %+v", stale, fresh)
 	}
-	if err = r.publish(t.Context(), held, fresh); err != nil {
-		t.Error(err)
+	if done, publishErr := r.publish(t.Context(), held, fresh); publishErr != nil || done.Phase != grab.PhaseComplete {
+		t.Errorf("published as %s, %v", done.Phase, publishErr)
 	}
 }
 

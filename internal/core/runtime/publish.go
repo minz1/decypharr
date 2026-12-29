@@ -2,7 +2,6 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"sync"
 	"time"
@@ -85,38 +84,20 @@ func (r *Runtime) SubscribeLibraryChanges() (<-chan LibraryChange, func()) {
 	return r.changes.subscribe()
 }
 
-func (r *Runtime) publish(ctx context.Context, snapshot store.GrabSnapshot, design blueprint) error {
+func (r *Runtime) publish(ctx context.Context, snapshot store.GrabSnapshot, design blueprint) (grab.State, error) {
 	defer r.items.lock(design.itemID)()
 	bounded, cancel := task.Detached(ctx, r.timing.StoreTimeout)
 	defer cancel()
-	st := snapshot.State
-	held, found, err := r.store.GetGrab(bounded, st.ID)
+	done, err := r.store.CompleteGrabAndPublish(bounded, store.CompleteGrabParams{
+		From: snapshot.State, Item: r.edition(snapshot, design), At: r.now(),
+	})
 	if err != nil {
-		return err
-	}
-	if !found || held.State.Phase != grab.PhaseActing || held.State.Active != st.Active {
-		return errors.New("the grab moved on before its files were published")
-	}
-	current, known, err := r.store.GetLibraryItem(bounded, design.itemID)
-	if err != nil {
-		return err
-	}
-	if known != design.known || !current.UpdatedAt.Equal(design.existing.UpdatedAt) {
-		return errors.New("the library item changed while its files were made")
-	}
-	item, err := r.store.PublishLibraryItem(bounded, r.edition(held, design))
-	if err != nil {
-		return err
+		return grab.State{}, err
 	}
 	r.executor.Wake()
-	if withdrawn, withdrawErr := r.withdraw(bounded, held, design, item); withdrawErr != nil || withdrawn {
-		return withdrawErr
-	}
-	if _, err = r.store.ClearUnreferenced(bounded, design.itemID); err != nil {
-		return err
-	}
+	r.moved(bounded, snapshot.State, done.Grab.State)
 	r.changes.announce(LibraryChange{Changed: []string{design.itemID}})
-	return nil
+	return done.Grab.State, nil
 }
 
 func (r *Runtime) edition(held store.GrabSnapshot, design blueprint) store.PublishLibraryItemParams {
@@ -143,34 +124,4 @@ func latest(a, b time.Time) time.Time {
 		return b
 	}
 	return a
-}
-
-func (r *Runtime) withdraw(
-	ctx context.Context, held store.GrabSnapshot, design blueprint, item store.LibraryItemSnapshot,
-) (bool, error) {
-	after, found, err := r.store.GetGrab(ctx, held.State.ID)
-	if err != nil || design.known || found && after.State.Phase == grab.PhaseActing {
-		return false, err
-	}
-	return r.retire(ctx, item, "withdraw", "the grab was deleted while its files were published")
-}
-
-func (r *Runtime) retire(
-	ctx context.Context, item store.LibraryItemSnapshot, why, reason string,
-) (bool, error) {
-	now := r.now()
-	owed := make([]store.OutboxIntent, 0, len(item.Placements))
-	for _, placement := range item.Placements {
-		occurrence := why + ":" + now.UTC().Format(time.RFC3339Nano)
-		owed = append(owed, store.OutboxIntent{
-			Intent: grab.DeleteLibraryPlacement(item.ID, occurrence, placement.Key, reason), CreatedAt: now,
-		})
-	}
-	removed, err := r.store.DeleteLibraryItem(ctx, item.ID, owed...)
-	if err != nil || !removed {
-		return false, err
-	}
-	r.executor.Wake()
-	r.changes.announce(LibraryChange{Removed: []string{item.ID}})
-	return true, nil
 }

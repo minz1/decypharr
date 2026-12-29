@@ -122,6 +122,8 @@ const (
 	defaultOrphanMinAge    = 24 * time.Hour
 	defaultPruneInterval   = time.Hour
 	defaultSwitchGrace     = 10 * time.Minute
+	addSettle              = 30 * time.Second
+	stopShare              = 2
 
 	defaultDirMode  = fs.ModeSetgid | 0o770
 	defaultFileMode = 0o660
@@ -171,6 +173,7 @@ func (t Timing) withDefaults() (Timing, error) {
 			*limit.value = limit.fallback
 		}
 	}
+	t.SubmitGrace = min(t.SubmitGrace, t.StopTimeout/stopShare)
 	return t, nil
 }
 

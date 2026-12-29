@@ -119,11 +119,18 @@ func TestPruneNeverRetiresOnDoubt(t *testing.T) {
 				h.references.seen[hash] = runtime.Referenced
 			}
 		}
-		if report := h.prune(); len(report.Retired) != 0 {
-			t.Errorf("retired %q though it was used again", report.Retired)
+		if report := h.prune(); len(report.Retired) != 0 || !slices.Equal(report.Cleared, []string{hash}) {
+			t.Errorf("reported %+v though it was used again", report)
+		}
+		if got := h.ledger(); len(got) != 0 {
+			t.Errorf("the ledger still counts %q", got)
 		}
 		h.references.hook = nil
 		h.references.set(hash, runtime.Unreferenced)
+		if report := h.prune(); !slices.Equal(report.Marked, []string{hash}) {
+			t.Errorf("reported %+v on the first look since it was used", report)
+		}
+		after(72 * time.Hour)
 		held := h.add(torrentOf(hash))
 		if report := h.prune(); len(report.Retired) != 0 {
 			t.Errorf("retired %q under the grab %s", report.Retired, held)

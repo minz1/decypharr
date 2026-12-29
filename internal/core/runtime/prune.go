@@ -54,19 +54,9 @@ func (r *Runtime) Prune(ctx context.Context) (PruneReport, error) {
 		case ReferenceUnknown:
 			report.Unknown = append(report.Unknown, item.ID)
 		case Referenced:
-			cleared, clearErr := r.store.ClearUnreferenced(ctx, item.ID)
-			if cleared {
-				report.Cleared = append(report.Cleared, item.ID)
-			}
-			problems = append(problems, clearErr)
+			problems = append(problems, r.referenced(ctx, item.ID, &report))
 		case Unreferenced:
-			retired, pruneErr := r.pruneItem(ctx, item.ID)
-			if retired {
-				report.Retired = append(report.Retired, item.ID)
-			} else if pruneErr == nil {
-				report.Marked = append(report.Marked, item.ID)
-			}
-			problems = append(problems, pruneErr)
+			problems = append(problems, r.pruneItem(ctx, item.ID, &report))
 		}
 	}
 	return report, errors.Join(problems...)
@@ -96,27 +86,56 @@ func (r *Runtime) references(
 	return out, nil
 }
 
-func (r *Runtime) pruneItem(ctx context.Context, itemID string) (bool, error) {
+func (r *Runtime) referenced(ctx context.Context, itemID string, report *PruneReport) error {
+	cleared, err := r.store.ClearUnreferenced(ctx, itemID)
+	if cleared {
+		report.Cleared = append(report.Cleared, itemID)
+	}
+	return err
+}
+
+func (r *Runtime) pruneItem(ctx context.Context, itemID string, report *PruneReport) error {
 	defer r.items.lock(itemID)()
 	entry, err := r.store.MarkUnreferenced(ctx, itemID, r.now())
 	if err != nil {
-		return false, err
+		return err
 	}
-	if r.now().Before(entry.UnreferencedSince.Add(r.timing.PruneRetention)) {
-		return false, nil
+	expired := r.now().Add(-r.timing.PruneRetention)
+	if entry.UnreferencedSince.After(expired) {
+		report.Marked = append(report.Marked, itemID)
+		return nil
 	}
 	item, found, err := r.store.GetLibraryItem(ctx, itemID)
 	if err != nil || !found {
-		return false, err
+		return err
 	}
 	again, err := r.references(ctx, []store.LibraryItemSnapshot{item})
 	if err != nil {
-		return false, err
+		return err
 	}
-	if again[itemID] != Unreferenced {
-		return false, nil
+	switch again[itemID] {
+	case Referenced:
+		return r.referenced(ctx, itemID, report)
+	case ReferenceUnknown:
+		report.Unknown = append(report.Unknown, itemID)
+		return nil
+	case Unreferenced:
 	}
+	retired, err := r.store.PruneLibraryItem(ctx, store.PruneLibraryItemParams{
+		ItemID: itemID, ExpectedUpdatedAt: item.UpdatedAt, UnreferencedBefore: expired, At: r.now(),
+		Reason: "nothing has referred to the library item within the retention",
+	})
+	if err != nil {
+		return err
+	}
+	if !retired {
+		report.Marked = append(report.Marked, itemID)
+		return nil
+	}
+	report.Retired = append(report.Retired, itemID)
 	r.log.Info().Str("item_id", itemID).Str("name", item.Name).Time("unreferenced_since", entry.UnreferencedSince).
-		Msg("Retiring a library item nothing refers to")
-	return r.retire(ctx, item, "prune", "nothing has referred to the library item within the retention")
+		Msg("Retired a library item nothing refers to")
+	r.executor.Wake()
+	r.changes.announce(LibraryChange{Removed: []string{itemID}})
+	return nil
 }

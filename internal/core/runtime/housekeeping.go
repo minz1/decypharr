@@ -13,6 +13,11 @@ import (
 
 func (r *Runtime) reap(ctx context.Context, snapshot store.GrabSnapshot, tries int) plan {
 	st := snapshot.State
+	if tries == 0 {
+		if err := r.dropDangling(ctx, st); err != nil && ctx.Err() == nil {
+			r.log.Warn().Err(err).Str("grab_id", st.ID).Msg("Could not look for outputs that point at nothing")
+		}
+	}
 	owed, err := r.store.ListIntents(ctx, store.OutboxFilter{
 		GrabID: st.ID, States: []store.IntentState{store.IntentPending, store.IntentRunning},
 	})

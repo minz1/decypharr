@@ -15,6 +15,7 @@ type signal uint8
 const (
 	signalNone signal = iota
 	signalWake
+	signalNudge
 	signalTick
 	signalNow
 	signalSettled
@@ -28,18 +29,32 @@ type message struct {
 }
 
 func (m message) class() keyed.Class {
-	if m.signal == signalWake {
+	if m.signal == signalWake || m.signal == signalNudge {
 		return keyed.Observation
 	}
 	return keyed.Command
 }
 
-func (m message) coalesceKey() string { return "wake" }
+func (m message) coalesceKey() string {
+	if m.signal == signalNudge {
+		return "nudge"
+	}
+	return "wake"
+}
 
 type plan struct {
-	phase grab.Phase
-	tries int
-	due   time.Time
+	phase  grab.Phase
+	tries  int
+	due    time.Time
+	nudged bool
+}
+
+func (p plan) holds(why signal, now time.Time) bool {
+	if !now.Before(p.due) || p.phase == grab.PhaseDeleting {
+		return false
+	}
+	polling := p.phase == grab.PhaseProvider || p.phase == grab.PhaseAwaitingLinks
+	return why == signalWake || why == signalNudge && (p.nudged || p.tries > 0 || !polling)
 }
 
 func (p plan) idle() bool { return p.due.IsZero() }
@@ -91,7 +106,7 @@ func (h *grabHandler) Activate(context.Context, string) flight { return flight{}
 
 func (h *grabHandler) Handle(_ context.Context, grabID string, held *flight, received message, fx *effects) {
 	switch received.signal {
-	case signalWake, signalTick, signalNow:
+	case signalWake, signalNudge, signalTick, signalNow:
 		if held.aloft {
 			held.pending = max(held.pending, received.signal)
 			h.reconsider(grabID, fx)
@@ -174,10 +189,16 @@ func (r *Runtime) step(ctx context.Context, grabID string, why signal, prior pla
 	if prior.phase != phase {
 		prior = plan{phase: phase}
 	}
-	if why == signalWake && phase != grab.PhaseDeleting && r.now().Before(prior.due) {
+	if prior.holds(why, r.now()) {
 		return prior
 	}
-	switch phase {
+	next := r.advance(ctx, snapshot, why, prior)
+	next.nudged = why == signalNudge
+	return next
+}
+
+func (r *Runtime) advance(ctx context.Context, snapshot store.GrabSnapshot, why signal, prior plan) plan {
+	switch phase := snapshot.State.Phase; phase {
 	case grab.PhaseQueued:
 		return r.obtain(ctx, snapshot, prior.tries)
 	case grab.PhaseThrottled:

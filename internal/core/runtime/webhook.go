@@ -5,10 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/core/arr"
 	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
+	"github.com/sirrobot01/decypharr/internal/core/store"
 )
 
 func (r *Runtime) ImportWebhook(
@@ -22,7 +25,7 @@ func (r *Runtime) ImportWebhook(
 		return nil, errors.New("import webhook: an authorization check is required")
 	}
 	receive := arr.NewWebhookHandler(func(ctx context.Context, event arr.WebhookEvent) error {
-		return r.imported(ctx, owner.Name, event)
+		return r.imported(ctx, owner, event)
 	}, r.log)
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if !authorize(request) {
@@ -33,34 +36,45 @@ func (r *Runtime) ImportWebhook(
 	}), nil
 }
 
-func (r *Runtime) imported(ctx context.Context, owner string, event arr.WebhookEvent) error {
+func (r *Runtime) imported(ctx context.Context, owner profile.Profile, event arr.WebhookEvent) error {
 	if event.Kind != arr.WebhookImport && event.Kind != arr.WebhookImportComplete || event.DownloadID == "" {
 		return nil
 	}
-	found, err := r.store.FindGrabsByLookupKey(ctx, event.DownloadID)
+	grabs, err := r.store.FindGrabsByLookupKey(ctx, event.DownloadID)
 	if err != nil {
 		return err
 	}
-	itemIDs := map[string]bool{}
-	for _, snapshot := range found {
+	for _, snapshot := range grabs {
 		st := snapshot.State
-		if !strings.EqualFold(st.Admission.OwningArr, owner) {
+		live := st.Phase != grab.PhaseComplete && st.Phase != grab.PhaseFailed && st.Phase != grab.PhaseDeleting
+		if live && strings.EqualFold(st.Admission.OwningArr, owner.Name) {
+			r.send(st.ID, message{signal: signalNudge})
+		}
+	}
+	item, found, err := r.importedItem(ctx, owner, event.DownloadID)
+	if err != nil || !found {
+		return err
+	}
+	if _, err = r.store.ClearUnreferenced(ctx, item.ID); err != nil {
+		return err
+	}
+	r.changes.announce(LibraryChange{Changed: []string{item.ID}})
+	return nil
+}
+
+func (r *Runtime) importedItem(
+	ctx context.Context, owner profile.Profile, downloadID string,
+) (store.LibraryItemSnapshot, bool, error) {
+	for _, itemID := range slices.Compact([]string{downloadID, strings.ToLower(downloadID)}) {
+		item, found, err := r.store.GetLibraryItem(ctx, itemID)
+		if err != nil {
+			return store.LibraryItemSnapshot{}, false, err
+		}
+		if !found {
 			continue
 		}
-		itemIDs[st.LookupKey] = true
-		if st.Phase != grab.PhaseComplete && st.Phase != grab.PhaseFailed {
-			r.send(st.ID, message{signal: signalNow})
-		}
+		publisher, known := r.config.Profiles.ByCategory(item.Category)
+		return item, known && publisher.Name == owner.Name, nil
 	}
-	var refreshed []string
-	for itemID := range itemIDs {
-		if _, err = r.store.ClearUnreferenced(ctx, itemID); err != nil {
-			return err
-		}
-		refreshed = append(refreshed, itemID)
-	}
-	if len(refreshed) > 0 {
-		r.changes.announce(LibraryChange{Changed: refreshed})
-	}
-	return nil
+	return store.LibraryItemSnapshot{}, false, nil
 }

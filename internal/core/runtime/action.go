@@ -2,12 +2,8 @@ package runtime
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"os"
-	"path"
 	"path/filepath"
 	"time"
 
@@ -15,11 +11,8 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
 	"github.com/sirrobot01/decypharr/internal/core/store"
-	"github.com/sirrobot01/decypharr/internal/fsutil"
-	"github.com/sirrobot01/decypharr/pkg/strm"
+	"github.com/sirrobot01/decypharr/internal/task"
 )
-
-const partialSuffix = ".partial"
 
 type DownloadRequest struct {
 	ItemID    string
@@ -37,7 +30,7 @@ type Downloader interface {
 func (r *Runtime) act(ctx context.Context, snapshot store.GrabSnapshot, tries int) plan {
 	st := snapshot.State
 	design, err := r.draft(ctx, snapshot)
-	defer r.releaseMount(st.LookupKey)
+	defer design.free()
 	if err == nil && len(design.files) == 0 {
 		return r.actionFailed(ctx, st, "the release has no files to keep")
 	}
@@ -48,12 +41,13 @@ func (r *Runtime) act(ctx context.Context, snapshot store.GrabSnapshot, tries in
 		return r.at(st.Phase, 0)
 	}
 	if err == nil {
-		err = r.publish(ctx, snapshot, design)
+		var completed grab.State
+		if completed, err = r.publish(ctx, snapshot, design); err == nil {
+			return r.follow(completed)
+		}
 	}
-	if err == nil {
-		return r.settle(ctx, st.ID, 0, func(store.GrabSnapshot) change {
-			return change{event: grab.ActionCompleted{At: r.now()}}
-		})
+	if r.movedOn(ctx, st) {
+		return r.at(st.Phase, 0)
 	}
 	r.log.Warn().Err(err).Str("grab_id", st.ID).Int("tries", tries+1).Msg("A post-download action did not finish")
 	if tries+1 < r.config.Limits.ActionAttempts {
@@ -62,16 +56,17 @@ func (r *Runtime) act(ctx context.Context, snapshot store.GrabSnapshot, tries in
 	return r.actionFailed(ctx, st, fmt.Sprintf("the %s action failed: %v", st.Admission.DownloadAction, err))
 }
 
+func (r *Runtime) movedOn(ctx context.Context, st grab.State) bool {
+	bounded, cancel := task.Detached(ctx, r.timing.StoreTimeout)
+	defer cancel()
+	held, found, err := r.store.GetGrab(bounded, st.ID)
+	return err == nil && (!found || held.State.Phase != grab.PhaseActing)
+}
+
 func (r *Runtime) actionFailed(ctx context.Context, st grab.State, reason string) plan {
 	return r.settle(ctx, st.ID, 0, func(store.GrabSnapshot) change {
 		return change{event: grab.ActionFailed{Permanent: true, Reason: reason, At: r.now()}}
 	})
-}
-
-type output struct {
-	root     *os.Root
-	dirMode  fs.FileMode
-	fileMode fs.FileMode
 }
 
 func (r *Runtime) materialize(ctx context.Context, snapshot store.GrabSnapshot, design blueprint) error {
@@ -83,117 +78,29 @@ func (r *Runtime) materialize(ctx context.Context, snapshot store.GrabSnapshot, 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = out.root.Close() }()
-	streams := map[string]bool{}
-	for _, file := range design.files {
+	defer out.close()
+	for _, planned := range r.layout(snapshot.State, design.files) {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		switch admission.DownloadAction {
-		case profile.ActionSymlink:
-			err = out.link(file.RelPath, filepath.Join(design.mountPath, file.Name))
-		case profile.ActionSTRM:
-			err = r.writeStream(ctx, out, snapshot, design, file, streams)
-		case profile.ActionDownload:
-			err = r.download(ctx, out, snapshot, design, file)
-		case profile.ActionNone:
+		switch {
+		case planned.stream:
+			err = r.writeStream(out, planned, design)
+		case admission.DownloadAction == profile.ActionSymlink:
+			err = out.link(planned, filepath.Join(design.mountPath, planned.file.Name))
+		default:
+			err = r.download(ctx, out, snapshot, design, planned)
 		}
 		if err != nil {
-			return fmt.Errorf("file %q: %w", file.RelPath, err)
+			return fmt.Errorf("file %q: %w", planned.name, err)
 		}
 	}
 	return nil
 }
 
-func (r *Runtime) openOutput(ctx context.Context, st grab.State) (output, error) {
-	dir := st.Admission.DownloadDir
-	if err := fsutil.MkdirShared(dir, r.config.DirMode); err != nil {
-		return output{}, err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return output{}, err
-	}
-	held, found, err := r.store.GetGrab(ctx, st.ID)
-	if err == nil && found && held.State.Phase == grab.PhaseActing {
-		return output{root: root, dirMode: r.config.DirMode, fileMode: r.config.FileMode}, nil
-	}
-	closeErr := root.Close()
-	if err == nil {
-		err = errors.New("the grab is no longer acting")
-		_ = os.Remove(dir)
-	}
-	return output{}, errors.Join(err, closeErr)
-}
-
-func (o output) prepare(name string) error {
-	if dir := path.Dir(name); dir != "." {
-		return o.root.MkdirAll(dir, o.dirMode.Perm())
-	}
-	return nil
-}
-
-func (o output) link(name, target string) error {
-	if err := o.prepare(name); err != nil {
-		return err
-	}
-	if current, err := o.root.Readlink(name); err == nil && current == target {
-		return nil
-	}
-	partial := name + partialSuffix
-	if err := o.clear(partial); err != nil {
-		return err
-	}
-	if err := o.root.Symlink(target, partial); err != nil {
-		return err
-	}
-	return o.root.Rename(partial, name)
-}
-
-func (o output) clear(name string) error {
-	if err := o.root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-func (o output) write(name string, fill func(io.Writer) error) error {
-	if err := o.prepare(name); err != nil {
-		return err
-	}
-	partial := name + partialSuffix
-	if err := o.clear(partial); err != nil {
-		return err
-	}
-	file, err := o.root.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, o.fileMode.Perm())
-	if err != nil {
-		return err
-	}
-	if err = errors.Join(fill(file), file.Sync(), file.Close()); err != nil {
-		return errors.Join(err, o.clear(partial))
-	}
-	return o.root.Rename(partial, name)
-}
-
-func (o output) complete(name string, size int64) bool {
-	info, err := o.root.Lstat(name)
-	return err == nil && info.Mode().IsRegular() && size > 0 && info.Size() == size
-}
-
-func (r *Runtime) writeStream(
-	ctx context.Context, out output, snapshot store.GrabSnapshot, design blueprint, file plannedFile,
-	taken map[string]bool,
-) error {
-	if strm.IsSidecar(file.Name) && r.downloader(snapshot.State.Protocol) != nil {
-		return r.download(ctx, out, snapshot, design, file)
-	}
-	name := strm.FileName(file.RelPath, false)
-	if taken[name] {
-		name = strm.FileName(file.RelPath, true)
-	}
-	taken[name] = true
-	return out.write(name, func(into io.Writer) error {
-		_, err := io.WriteString(into, r.config.StreamURL(design.itemID, file.LibraryFile)+"\n")
+func (r *Runtime) writeStream(out output, planned plannedOutput, design blueprint) error {
+	return out.write(planned, func(into io.Writer) error {
+		_, err := io.WriteString(into, r.config.StreamURL(design.itemID, planned.file.LibraryFile)+"\n")
 		return err
 	})
 }
@@ -219,14 +126,14 @@ func (w *countingWriter) Write(data []byte) (int, error) {
 }
 
 func (r *Runtime) download(
-	ctx context.Context, out output, snapshot store.GrabSnapshot, design blueprint, file plannedFile,
+	ctx context.Context, out output, snapshot store.GrabSnapshot, design blueprint, planned plannedOutput,
 ) error {
-	st := snapshot.State
+	st, file := snapshot.State, planned.file
 	fetcher := r.downloader(st.Protocol)
 	if fetcher == nil {
 		return fmt.Errorf("no %s downloader is configured", st.Protocol)
 	}
-	if out.complete(file.RelPath, file.SizeBytes) {
+	if out.complete(planned.name, file.SizeBytes) {
 		return nil
 	}
 	request := DownloadRequest{
@@ -241,7 +148,7 @@ func (r *Runtime) download(
 		}
 		request.Link = link
 	}
-	return out.write(file.RelPath, func(into io.Writer) error {
+	return out.write(planned, func(into io.Writer) error {
 		bounded, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stalled := time.AfterFunc(r.timing.DownloadStall, cancel)

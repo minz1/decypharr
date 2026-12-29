@@ -25,9 +25,14 @@ const (
 	fallbackFolder = "release"
 )
 
+type mountHold struct {
+	itemID string
+	users  int
+}
+
 type mounts struct {
-	mu     sync.Mutex
-	owners map[string]string
+	mu   sync.Mutex
+	held map[string]mountHold
 }
 
 type itemLock struct {
@@ -72,6 +77,13 @@ type blueprint struct {
 	files     []plannedFile
 	existing  store.LibraryItemSnapshot
 	known     bool
+	release   func()
+}
+
+func (b blueprint) free() {
+	if b.release != nil {
+		b.release()
+	}
 }
 
 func (r *Runtime) draft(ctx context.Context, snapshot store.GrabSnapshot) (blueprint, error) {
@@ -89,7 +101,7 @@ func (r *Runtime) draft(ctx context.Context, snapshot store.GrabSnapshot) (bluep
 	if out.known {
 		return out, nil
 	}
-	out.mountPath, err = r.reserveMount(ctx, out.itemID, snapshot.State.ReleaseName)
+	out.mountPath, out.release, err = r.reserveMount(ctx, out.itemID, snapshot.State.ReleaseName)
 	return out, err
 }
 
@@ -131,39 +143,36 @@ func (r *Runtime) manifestFiles(metaID string) ([]plannedFile, error) {
 	return out, nil
 }
 
-func identify(itemID string, files []plannedFile, held []store.LibraryFileSnapshot) []plannedFile {
-	names, paths := map[string]bool{}, map[string]bool{}
+func identify(itemID string, found []plannedFile, held []store.LibraryFileSnapshot) []plannedFile {
+	files := slices.Clone(found)
+	given := make([]offer, len(files))
+	for i, file := range files {
+		name := utils.PathElement(path.Base(cmp.Or(file.Name, file.RelPath)), "file")
+		given[i] = offer{name: name, relPath: file.RelPath, size: file.SizeBytes}
+	}
+	names, paths, taken := newReserved(), newReserved(), map[string]bool{}
+	for i, at := range pair(held, given, append(sameContent(), samePath, sameName)) {
+		taken[held[i].ID] = true
+		if at == unmatched {
+			continue
+		}
+		files[at].ID, files[at].Name, files[at].RelPath = held[i].ID, held[i].Name, held[i].RelPath
+		names.take(held[i].Name)
+		paths.take(held[i].RelPath)
+	}
 	for i := range files {
 		file := &files[i]
-		file.Name = distinct(utils.PathElement(path.Base(cmp.Or(file.Name, file.RelPath)), "file"), names)
-		if !safePath(file.RelPath) || paths[file.RelPath] {
+		if file.ID != "" {
+			continue
+		}
+		file.Name = names.distinct(given[i].name)
+		if !safePath(file.RelPath) {
 			file.RelPath = file.Name
 		}
-		file.RelPath = distinct(file.RelPath, paths)
-	}
-	left := slices.Clone(held)
-	claim := func(match func(store.LibraryFileSnapshot, plannedFile) bool) {
-		for i := range files {
-			if files[i].ID != "" {
-				continue
-			}
-			at := slices.IndexFunc(left, func(h store.LibraryFileSnapshot) bool { return match(h, files[i]) })
-			if at >= 0 {
-				files[i].ID = left[at].ID
-				left = slices.Delete(left, at, at+1)
-			}
-		}
-	}
-	claim(func(h store.LibraryFileSnapshot, f plannedFile) bool { return h.Name == f.Name })
-	claim(func(h store.LibraryFileSnapshot, f plannedFile) bool { return h.RelPath == f.RelPath })
-	taken := map[string]bool{}
-	for _, file := range files {
-		taken[file.ID] = true
-	}
-	for i := range files {
-		for salt := 0; files[i].ID == ""; salt++ {
-			if id := fileID(itemID, files[i].Name, salt); !taken[id] {
-				files[i].ID, taken[id] = id, true
+		file.RelPath = paths.distinct(file.RelPath)
+		for salt := 0; file.ID == ""; salt++ {
+			if id := fileID(itemID, file.Name, salt); !taken[id] {
+				file.ID, taken[id] = id, true
 			}
 		}
 	}
@@ -172,17 +181,6 @@ func identify(itemID string, files []plannedFile, held []store.LibraryFileSnapsh
 
 func safePath(name string) bool {
 	return name != "." && filepath.IsLocal(name) && path.Clean(name) == name && !strings.ContainsRune(name, 0)
-}
-
-func distinct(name string, taken map[string]bool) string {
-	ext := path.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	out := name
-	for n := 2; taken[out]; n++ {
-		out = fmt.Sprintf("%s (%d)%s", stem, n, ext)
-	}
-	taken[out] = true
-	return out
 }
 
 func fileID(itemID, name string, salt int) string {
@@ -194,23 +192,23 @@ func fileID(itemID, name string, salt int) string {
 	return hex.EncodeToString(sum[:fileIDBytes])
 }
 
-func (r *Runtime) reserveMount(ctx context.Context, itemID, releaseName string) (string, error) {
+func (r *Runtime) reserveMount(ctx context.Context, itemID, releaseName string) (string, func(), error) {
 	r.mounts.mu.Lock()
 	defer r.mounts.mu.Unlock()
 	items, err := r.store.ListLibraryItems(ctx)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	for held, owner := range r.mounts.owners {
-		if owner == itemID {
-			return held, nil
-		}
-	}
-	taken := make(map[string]bool, len(items)+len(r.mounts.owners))
+	taken := make(map[string]bool, len(items)+len(r.mounts.held))
 	for _, item := range items {
 		taken[item.MountPath] = true
 	}
-	for held := range r.mounts.owners {
+	for held, hold := range r.mounts.held {
+		if hold.itemID == itemID && !taken[held] {
+			return held, r.holdMount(held, itemID), nil
+		}
+	}
+	for held := range r.mounts.held {
 		taken[held] = true
 	}
 	folder := utils.PathElement(releaseName, fallbackFolder)
@@ -219,16 +217,19 @@ func (r *Runtime) reserveMount(ctx context.Context, itemID, releaseName string) 
 		mark := fileID(itemID, folder, salt)[:folderSuffix]
 		chosen = filepath.Join(r.config.MountRoot, folder+" ["+mark+"]")
 	}
-	r.mounts.owners[chosen] = itemID
-	return chosen, nil
+	return chosen, r.holdMount(chosen, itemID), nil
 }
 
-func (r *Runtime) releaseMount(itemID string) {
-	r.mounts.mu.Lock()
-	defer r.mounts.mu.Unlock()
-	for held, owner := range r.mounts.owners {
-		if owner == itemID {
-			delete(r.mounts.owners, held)
+func (r *Runtime) holdMount(path, itemID string) func() {
+	r.mounts.held[path] = mountHold{itemID: itemID, users: r.mounts.held[path].users + 1}
+	return sync.OnceFunc(func() {
+		r.mounts.mu.Lock()
+		defer r.mounts.mu.Unlock()
+		hold := r.mounts.held[path]
+		if hold.users--; hold.users > 0 {
+			r.mounts.held[path] = hold
+			return
 		}
-	}
+		delete(r.mounts.held, path)
+	})
 }

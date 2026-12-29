@@ -3,6 +3,7 @@ package runtime
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -126,18 +127,21 @@ func (r *Runtime) submit(ctx context.Context, snapshot store.GrabSnapshot, tries
 	if started.Phase != grab.PhaseSubmitting {
 		return r.follow(started)
 	}
-	result := r.submitAcross(r.running().Context(), request, r.candidates(payload.Provider), payload.Provider)
-	r.release(ctx, st.ID, result.Leftovers, "the provider kept a torrent it did not accept")
+	result, begun := r.submitAcross(
+		ctx, grab.AddOwner{GrabID: st.ID}, request, r.candidates(payload.Provider), payload.Provider)
+	untracked := r.release(ctx, st.ID, result.Leftovers, "the provider kept a torrent it did not accept")
 	if !result.Accepted() {
+		r.endAdds(ctx, begun, untracked)
 		return r.settle(ctx, st.ID, tries+1, func(store.GrabSnapshot) change {
 			return change{event: grab.SubmitObserved{Observation: result.Observation, At: r.now()}}
 		})
 	}
-	attached, held := r.attach(ctx, started, result.SubmitResult)
+	attached, held, lost := r.attach(ctx, started, result.SubmitResult)
+	r.endAdds(ctx, begun, errors.Join(untracked, lost))
 	if !held {
 		return r.settle(ctx, st.ID, tries+1, func(store.GrabSnapshot) change {
-			lost := outcome.TransientError(result.Placement, "the accepted torrent could not be attached")
-			return change{event: grab.SubmitObserved{Observation: lost, At: r.now()}}
+			unheld := outcome.TransientError(result.Placement, "the accepted torrent could not be attached")
+			return change{event: grab.SubmitObserved{Observation: unheld, At: r.now()}}
 		})
 	}
 	if attached.Phase != grab.PhaseProvider {
@@ -162,19 +166,24 @@ func (r *Runtime) begin(ctx context.Context, st grab.State) (grab.State, error) 
 }
 
 func (r *Runtime) submitAcross(
-	ctx context.Context, request provider.SubmitRequest, candidates []provider.Client, pin string,
-) provider.MultiResult {
+	ctx context.Context, owner grab.AddOwner, request provider.SubmitRequest, candidates []provider.Client, pin string,
+) (provider.MultiResult, *begunAdds) {
+	begun := &begunAdds{owner: owner}
 	if len(candidates) == 0 {
 		scope := outcome.PlacementContext{Provider: cmp.Or(pin, unknownProvider)}
 		return provider.MultiResult{
 			Observation: outcome.TransientError(scope, "no configured provider account can take the grab"),
-		}
+		}, begun
+	}
+	guarded := make([]provider.Client, 0, len(candidates))
+	for _, candidate := range candidates {
+		guarded = append(guarded, r.guarded(ctx, begun, candidate))
 	}
 	patient, release := task.Grace(ctx, r.timing.SubmitGrace)
 	defer release()
 	bounded, cancel := context.WithTimeout(patient, r.timing.SubmitTimeout)
 	defer cancel()
-	result := provider.SubmitAcross(bounded, request, candidates)
+	result := provider.SubmitAcross(bounded, request, guarded)
 	for _, attempt := range result.Attempts {
 		bucket := grab.PlacementKey{Provider: attempt.Provider, AccountID: attempt.AccountID}.Bucket()
 		_, paused := r.accounts.pausedUntil(bucket, r.now())
@@ -182,7 +191,7 @@ func (r *Runtime) submitAcross(
 			r.pauseAccount(bucket, attempt.Result.Observation)
 		}
 	}
-	return result
+	return result, begun
 }
 
 func keyOf(placement outcome.PlacementContext) grab.PlacementKey {
@@ -191,7 +200,9 @@ func keyOf(placement outcome.PlacementContext) grab.PlacementKey {
 	}
 }
 
-func (r *Runtime) attach(ctx context.Context, from grab.State, result provider.SubmitResult) (grab.State, bool) {
+func (r *Runtime) attach(
+	ctx context.Context, from grab.State, result provider.SubmitResult,
+) (grab.State, bool, error) {
 	bounded, cancel := task.Detached(ctx, r.timing.StoreTimeout)
 	defer cancel()
 	key := keyOf(result.Placement)
@@ -206,7 +217,7 @@ func (r *Runtime) attach(ctx context.Context, from grab.State, result provider.S
 			from = held.State
 		}
 		if from.Active.Named() && from.Active.Key() == key {
-			return from, true
+			return from, true, nil
 		}
 		committed, err := r.store.AttachPlacement(bounded, store.AttachPlacementParams{
 			From: from, Provider: key.Provider, AccountID: key.AccountID, ProviderTorrentID: key.ProviderTorrentID,
@@ -217,7 +228,7 @@ func (r *Runtime) attach(ctx context.Context, from grab.State, result provider.S
 				r.executor.Wake()
 			}
 			r.moved(bounded, from, committed.Grab.State)
-			return committed.Grab.State, true
+			return committed.Grab.State, true, nil
 		}
 		failure = err
 		if !found || bounded.Err() != nil {
@@ -226,11 +237,14 @@ func (r *Runtime) attach(ctx context.Context, from grab.State, result provider.S
 	}
 	r.log.Warn().Err(failure).Str("grab_id", from.ID).Str("account", key.Bucket()).
 		Str("placement_id", key.ProviderTorrentID).Msg("Could not attach an accepted torrent")
-	r.release(ctx, from.ID, []outcome.PlacementContext{result.Placement}, "the accepted torrent was not attached")
-	return from, false
+	unwanted := []outcome.PlacementContext{result.Placement}
+	return from, false, r.release(ctx, from.ID, unwanted, "the accepted torrent was not attached")
 }
 
-func (r *Runtime) release(ctx context.Context, grabID string, unwanted []outcome.PlacementContext, reason string) {
+func (r *Runtime) release(
+	ctx context.Context, grabID string, unwanted []outcome.PlacementContext, reason string,
+) error {
+	var problems []error
 	bounded, cancel := task.Detached(ctx, r.timing.StoreTimeout)
 	defer cancel()
 	for _, placement := range unwanted {
@@ -243,8 +257,10 @@ func (r *Runtime) release(ctx context.Context, grabID string, unwanted []outcome
 		if err != nil {
 			r.log.Error().Err(err).Str("grab_id", grabID).Str("account", key.Bucket()).
 				Str("placement_id", key.ProviderTorrentID).Msg("Could not queue the delete of an unwanted torrent")
+			problems = append(problems, err)
 		}
 	}
+	return errors.Join(problems...)
 }
 
 func (r *Runtime) enqueue(ctx context.Context, intent grab.Intent, addedAt time.Time) (store.OutboxIntent, error) {

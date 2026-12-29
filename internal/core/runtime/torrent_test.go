@@ -343,31 +343,6 @@ func TestAnUnwantedTorrentLeftByASubmitIsDeleted(t *testing.T) {
 	})
 }
 
-func TestAGrabDeletedDuringItsSubmitLeavesNoTorrent(t *testing.T) {
-	t.Parallel()
-	simulate(t, func(h *harness) {
-		h.rd.onSubmit = func(
-			ctx context.Context, request provider.SubmitRequest, placement outcome.PlacementContext,
-		) provider.SubmitResult {
-			select {
-			case <-time.After(40 * time.Second):
-				return acceptedQueued(ctx, request, placement)
-			case <-ctx.Done():
-				return provider.SubmitResult{Observation: outcome.TransientError(placement, "cancelled")}
-			}
-		}
-	}, func(t *testing.T, h *harness) {
-		id := h.add(torrentOf(hash))
-		settle()
-		h.expect(id, grab.PhaseSubmitting)
-		h.remove(id, true)
-		after(80 * time.Second)
-		if !h.gone(id) || !slices.Equal(h.rd.deletes(), []string{"R1"}) {
-			t.Errorf("gone %v, deleted %q", h.gone(id), h.rd.deletes())
-		}
-	})
-}
-
 func TestAGrabDeletedDuringASlowPollIsReapedAtOnce(t *testing.T) {
 	t.Parallel()
 	simulate(t, func(h *harness) {

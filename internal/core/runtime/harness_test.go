@@ -90,6 +90,7 @@ type fakeProvider struct {
 	onSubmit  func(ctx context.Context, request provider.SubmitRequest, placement outcome.PlacementContext) provider.SubmitResult
 	onPoll    func(placement outcome.PlacementContext) provider.PollResult
 	onDelete  func(placement outcome.PlacementContext) outcome.Observation
+	onList    func() provider.ListResult
 }
 
 func (f *fakeProvider) Provider() string { return f.name }
@@ -127,6 +128,12 @@ func (f *fakeProvider) Poll(_ context.Context, placement outcome.PlacementContex
 }
 
 func (f *fakeProvider) List(context.Context) provider.ListResult {
+	f.mu.Lock()
+	answer := f.onList
+	f.mu.Unlock()
+	if answer != nil {
+		return answer()
+	}
 	return provider.ListResult{Settled: true}
 }
 
