@@ -515,7 +515,7 @@ func (m *Manager) initLinkService() {
 	m.linkService = link.New(
 		m.clients,
 		m.refreshTorrent,
-		m.ReinsertEntry,
+		m.reinsertForRead,
 		m.giveUpOnEntry,
 		m.streamClient,
 		m.config.Retries,

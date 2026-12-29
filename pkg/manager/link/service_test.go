@@ -246,9 +246,12 @@ func TestADeferredReinsertIsRetryableAndGivesNothingUp(t *testing.T) {
 		clients := xsync.NewMap[string, debrid.Client]()
 		clients.Store("fake", &failingClient{err: clientErr})
 		reinserts := 0
-		deferred := func(context.Context, *storage.Entry) error {
+		deferred := func(context.Context, *storage.Entry) (*storage.Entry, error) {
 			reinserts++
-			return &repair.DeferredError{Until: time.Now().Add(time.Hour), Refusal: customerror.ErrHosterUnavailable}
+			return nil, &repair.DeferredError{
+				Until:   time.Now().Add(time.Hour),
+				Refusal: customerror.ErrHosterUnavailable,
+			}
 		}
 		giveUp := func(*storage.Entry) { t.Errorf("%s: a deferred repair gave up", name) }
 		service := link.New(clients, nil, deferred, giveUp, http.DefaultClient, 0, nil, zerolog.Nop())
@@ -270,7 +273,7 @@ func TestGivingUpOnEmptyLinksCallsGiveUp(t *testing.T) {
 	t.Parallel()
 	clients := xsync.NewMap[string, debrid.Client]()
 	clients.Store("fake", emptyLinkClient{})
-	repaired := func(context.Context, *storage.Entry) error { return nil }
+	repaired := func(_ context.Context, entry *storage.Entry) (*storage.Entry, error) { return entry, nil }
 	var gaveUp []*storage.Entry
 	giveUp := func(entry *storage.Entry) { gaveUp = append(gaveUp, entry) }
 	service := link.New(clients, nil, repaired, giveUp, http.DefaultClient, 0, nil, zerolog.Nop())

@@ -19,6 +19,24 @@ func (m *Manager) GetDownloadLink(
 	return m.linkService.GetLink(ctx, entry, filename)
 }
 
+func (m *Manager) reinsertForRead(ctx context.Context, entry *storage.Entry) (*storage.Entry, error) {
+	if stored, err := m.storage.Get(entry.InfoHash); err == nil && placementMoved(entry, stored) {
+		return stored, nil
+	}
+	if err := m.ReinsertEntry(ctx, entry); err != nil {
+		return nil, err
+	}
+	return m.storage.Get(entry.InfoHash)
+}
+
+func placementMoved(entry, stored *storage.Entry) bool {
+	before, after := entry.GetActiveProvider(), stored.GetActiveProvider()
+	if before == nil || after == nil {
+		return false
+	}
+	return entry.ActiveProvider != stored.ActiveProvider || before.ID != after.ID
+}
+
 // GetDownloadByteRange gets the byte range for a file.
 func (m *Manager) GetDownloadByteRange(torrentName, filename string) (*[2]int64, error) {
 	entry, err := m.storage.GetEntryItem(torrentName)

@@ -33,7 +33,8 @@ const (
 
 // EntryRefresher is a function that refreshes an entry by infohash.
 type EntryRefresher func(ctx context.Context, infohash string) (*storage.Entry, error)
-type EntryRepairer func(ctx context.Context, entry *storage.Entry) error
+
+type EntryRepairer func(ctx context.Context, entry *storage.Entry) (*storage.Entry, error)
 
 // EntryGiveUp takes an entry no re-insertion could fix.
 type EntryGiveUp func(entry *storage.Entry)
@@ -120,7 +121,7 @@ func (s *Service) Refresh(
 	}
 	key := entry.InfoHash + ":" + bad.Filename
 	dl, _, err := s.flights.Do(ctx, key, func(ctx context.Context) (types.DownloadLink, error) {
-		return s.invalidateAndRefetch(ctx, entry, bad, 0)
+		return s.invalidateAndRefetch(ctx, entry, bad.Filename, bad, 0)
 	})
 	return dl, err
 }
@@ -148,7 +149,7 @@ func (s *Service) fetchAndValidate(
 	}
 	link, err := s.fetchLink(ctx, entry, filename, attempt)
 	if err != nil {
-		return s.handleBadLink(ctx, err, entry, link, attempt)
+		return s.handleBadLink(ctx, err, entry, filename, link, attempt)
 	}
 
 	if v, ok := s.validated.Load(link.DownloadLink); ok {
@@ -220,7 +221,7 @@ func (s *Service) retryInvalidLink(
 	case linkErr.ShouldRetry() || linkErr.ShouldBackoff():
 		return types.DownloadLink{}, true, linkErr
 	case linkErr.ShouldRefetch():
-		dl, err := s.invalidateAndRefetch(ctx, entry, link, attempt)
+		dl, err := s.invalidateAndRefetch(ctx, entry, filename, link, attempt)
 		if err != nil {
 			return dl, true, err
 		}
@@ -243,6 +244,7 @@ func (s *Service) handleBadLink(
 	ctx context.Context,
 	err error,
 	entry *storage.Entry,
+	filename string,
 	dl types.DownloadLink,
 	attempt int,
 ) (types.DownloadLink, error) {
@@ -252,31 +254,40 @@ func (s *Service) handleBadLink(
 				fmt.Errorf("can't repair %s since it's been marked as bad", s.folder(entry)), "entry_bad")
 		}
 		if attempt >= MaxReinsertionAttempt {
-			s.markEntryBad(entry, dl.Filename, attempt, "hoster_unavailable")
+			s.markEntryBad(entry, filename, attempt, "hoster_unavailable")
 			return types.DownloadLink{}, fmt.Errorf(
 				"entry %s file %s still unresolvable after %d re-insertion attempts",
 				s.folder(entry),
-				dl.Filename,
+				filename,
 				attempt,
 			)
 		}
-		if repairerErr := s.repairer(ctx, entry); repairerErr != nil {
-			return types.DownloadLink{}, repairFailure(repairerErr)
-		}
-
-		if entry.Bad {
-			// Entry is still bad
-			return types.DownloadLink{}, fmt.Errorf(
-				"entry %s(%s) still bad after repair, un-repairable",
-				s.folder(entry),
-				dl.Link,
-			)
-		}
-		// Bypass singleflight re-entry to avoid deadlock
-		return s.fetchAndValidate(ctx, entry, dl.Filename, attempt+1)
+		return s.fetchAfterRepair(ctx, entry, filename, dl, attempt)
 	}
 	// Just return the error
 	return dl, err
+}
+
+func (s *Service) fetchAfterRepair(
+	ctx context.Context,
+	entry *storage.Entry,
+	filename string,
+	dead types.DownloadLink,
+	attempt int,
+) (types.DownloadLink, error) {
+	repaired, repairerErr := s.repairer(ctx, entry)
+	if repairerErr != nil {
+		return types.DownloadLink{}, repairFailure(repairerErr)
+	}
+	if repaired.Bad {
+		return types.DownloadLink{}, fmt.Errorf(
+			"entry %s(%s) still bad after repair, un-repairable",
+			s.folder(repaired),
+			dead.Link,
+		)
+	}
+	// Bypass singleflight re-entry to avoid deadlock
+	return s.fetchAndValidate(ctx, repaired, filename, attempt+1)
 }
 
 func repairFailure(err error) error {
@@ -376,20 +387,7 @@ func (s *Service) fetchLink(
 				attempt,
 			)
 		}
-		if repairerErr := s.repairer(ctx, entry); repairerErr != nil {
-			return types.DownloadLink{}, repairFailure(repairerErr)
-		}
-
-		if entry.Bad {
-			// Entry is still bad
-			return types.DownloadLink{}, fmt.Errorf(
-				"entry %s(%s) still bad after repair, un-repairable",
-				s.folder(entry),
-				downloadLink.Link,
-			)
-		}
-		// Bypass singleflight re-entry to avoid deadlock
-		return s.fetchAndValidate(ctx, entry, filename, attempt+1)
+		return s.fetchAfterRepair(ctx, entry, filename, downloadLink, attempt)
 	}
 
 	return downloadLink, nil
@@ -554,6 +552,7 @@ func (s *Service) disableLinkAccount(link types.DownloadLink, linkErr *Error) er
 func (s *Service) invalidateAndRefetch(
 	ctx context.Context,
 	entry *storage.Entry,
+	filename string,
 	link types.DownloadLink,
 	attempt int,
 ) (types.DownloadLink, error) {
@@ -572,7 +571,7 @@ func (s *Service) invalidateAndRefetch(
 
 	_ = client.DeleteLink(ctx, link) // This might fail, doesnt matter
 
-	return s.fetchLink(ctx, entry, link.Filename, attempt)
+	return s.fetchLink(ctx, entry, filename, attempt)
 }
 
 // Clear removes all validation tracking entries.
