@@ -76,11 +76,16 @@ func TestAnItemGoesWithItsGrabsOrNotAtAll(t *testing.T) {
 	if _, found, getErr := s.GetLibraryItem(t.Context(), item.ID); found || getErr != nil {
 		t.Errorf("the item is still stored: %t, %v", found, getErr)
 	}
-	kinds := map[grab.IntentKind]int{}
+	cleanups, deletes := 0, 0
 	for _, owed := range listed(t, s, OutboxFilter{}) {
-		kinds[owed.Intent.Kind]++
+		if owed.Intent.Kind == grab.IntentDirCleanup {
+			cleanups++
+		}
+		if owed.Intent.Kind == grab.IntentProviderDelete {
+			deletes++
+		}
 	}
-	if kinds[grab.IntentDirCleanup] != 2 || kinds[grab.IntentProviderDelete] != len(item.Placements) {
-		t.Errorf("the outbox holds %v", kinds)
+	if cleanups != 2 || deletes != len(item.Placements) {
+		t.Errorf("the outbox holds %d cleanups and %d provider deletes", cleanups, deletes)
 	}
 }

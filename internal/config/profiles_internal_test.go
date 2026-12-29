@@ -48,7 +48,7 @@ func TestInvalidProfilesDoNotLoad(t *testing.T) {
 		"an arr has no key":             `[{"name":"a","arr":{"type":"sonarr","host":"http://sonarr:8989"}}]`,
 		"two keys share a variable": `[{"name":"sonarr-hd","arr":{"type":"sonarr","host":"http://a","api_key":"a"}},
 			{"name":"sonarr_hd","arr":{"type":"sonarr","host":"http://b","api_key":"b"}}]`,
-		"an unknown action":             `[{"name":"a","download_action":"hardlink"}]`,
+		"an unknown action": `[{"name":"a","download_action":"hardlink"}]`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

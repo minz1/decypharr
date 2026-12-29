@@ -22,35 +22,41 @@ type repairEnd struct {
 	err    error
 }
 
+func announcedRepair(t *testing.T, cancelled bool) (string, []repairEnd) {
+	t.Helper()
+	var ended []repairEnd
+	var id string
+	simulate(t, func(h *harness) {
+		everyProvider(h)
+		h.config.OnRepair = func(run runtime.RepairRun, report runtime.RepairReport, err error) {
+			ended = append(ended, repairEnd{run: run, report: report, err: err})
+		}
+	}, func(t *testing.T, h *harness) {
+		h.library(hash)
+		reserved, err := h.runtime.ReserveRepair(store.SightingManual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id = reserved.ID()
+		if cancelled && !h.runtime.CancelRepair() {
+			t.Error("a reserved run cannot be cancelled")
+		}
+		if _, err = reserved.Run(t.Context()); errors.Is(err, context.Canceled) != cancelled {
+			t.Errorf("the run ended with %v", err)
+		}
+		if h.runtime.CancelRepair() {
+			t.Error("an ended run was cancelled")
+		}
+	})
+	return id, ended
+}
+
 func TestARepairRunIsAnnouncedAndCanBeStopped(t *testing.T) {
 	t.Parallel()
 	for name, cancelled := range map[string]bool{"finishes": false, "stopped": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var ended []repairEnd
-			var id string
-			simulate(t, func(h *harness) {
-				everyProvider(h)
-				h.config.OnRepair = func(run runtime.RepairRun, report runtime.RepairReport, err error) {
-					ended = append(ended, repairEnd{run: run, report: report, err: err})
-				}
-			}, func(t *testing.T, h *harness) {
-				h.library(hash)
-				reserved, err := h.runtime.ReserveRepair(store.SightingManual)
-				if err != nil {
-					t.Fatal(err)
-				}
-				id = reserved.ID()
-				if cancelled && !h.runtime.CancelRepair() {
-					t.Error("a reserved run cannot be cancelled")
-				}
-				if _, err = reserved.Run(t.Context()); errors.Is(err, context.Canceled) != cancelled {
-					t.Errorf("the run ended with %v", err)
-				}
-				if h.runtime.CancelRepair() {
-					t.Error("an ended run was cancelled")
-				}
-			})
+			id, ended := announcedRepair(t, cancelled)
 			if len(ended) != 1 {
 				t.Fatalf("ended %+v", ended)
 			}

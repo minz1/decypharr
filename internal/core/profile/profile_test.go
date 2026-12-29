@@ -253,12 +253,12 @@ func TestTheArrKeyComesFromTheProfileOrTheEnvironment(t *testing.T) {
 		arr  profile.ArrConfig
 		want string
 	}{
-		"inline":        {profile.ArrConfig{APIKey: "inline"}, "inline"},
-		"named":         {profile.ArrConfig{APIKeyEnv: "SONARR_KEY"}, "from-env"},
-		"named wins":    {profile.ArrConfig{APIKeyEnv: "SONARR_KEY", APIKey: "inline"}, "from-env"},
+		"inline":         {profile.ArrConfig{APIKey: "inline"}, "inline"},
+		"named":          {profile.ArrConfig{APIKeyEnv: "SONARR_KEY"}, "from-env"},
+		"named wins":     {profile.ArrConfig{APIKeyEnv: "SONARR_KEY", APIKey: "inline"}, "from-env"},
 		"named is unset": {profile.ArrConfig{APIKeyEnv: "OTHER", APIKey: "inline"}, "inline"},
-		"unset":         {profile.ArrConfig{APIKeyEnv: "OTHER"}, ""},
-		"nothing named": {profile.ArrConfig{}, ""},
+		"unset":          {profile.ArrConfig{APIKeyEnv: "OTHER"}, ""},
+		"nothing named":  {profile.ArrConfig{}, ""},
 	} {
 		if got := tc.arr.Key(lookup); got != tc.want {
 			t.Errorf("%s: Key = %q, want %q", name, got, tc.want)
