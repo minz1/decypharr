@@ -13,11 +13,17 @@ import (
 	"github.com/sirrobot01/decypharr/internal/state"
 )
 
-type CommitTransitionParams struct {
-	From      grab.State
-	Next      grab.State
-	Intents   []grab.Intent
+type PlacementFilesUpdate struct {
+	Placement grab.PlacementRef
 	FilesJSON string
+}
+
+type CommitTransitionParams struct {
+	From           grab.State
+	Next           grab.State
+	Intents        []grab.Intent
+	PlacementFiles *PlacementFilesUpdate
+	At             time.Time
 }
 
 type AttachPlacementParams struct {
@@ -47,10 +53,40 @@ func (s *Store) CommitTransition(ctx context.Context, params CommitTransitionPar
 		if next.Active.Named() && next.Active != current.State.Active {
 			return Committed{}, errors.New("a new placement is attached with AttachPlacement")
 		}
+		files, err := params.files()
+		if err != nil {
+			return Committed{}, err
+		}
+		if files != "" && next == current.State {
+			next.UpdatedAt = from.UpdatedAt.Add(time.Nanosecond)
+			if at := instant(nanos(params.At)); at.After(next.UpdatedAt) {
+				next.UpdatedAt = at
+			}
+		}
 		return apply(ctx, tx, change{
-			current: current.State, next: next, intents: params.Intents, files: params.FilesJSON, at: next.UpdatedAt,
+			current: current.State, next: next, intents: params.Intents, files: files, at: next.UpdatedAt,
 		})
 	})
+}
+
+func (p CommitTransitionParams) files() (string, error) {
+	if p.PlacementFiles == nil {
+		return "", nil
+	}
+	placement, held := p.PlacementFiles.Placement, p.Next.Active
+	switch {
+	case !placement.Named():
+		return "", errors.New("the files name no placement")
+	case placement != held:
+		return "", &ConflictError{entityGrab, p.From.ID, fmt.Sprintf(
+			"the files belong to attempt %d, but it holds attempt %d", placement.AttemptID(), held.AttemptID())}
+	case p.PlacementFiles.FilesJSON == "":
+		return "", errors.New("the files are empty")
+	}
+	if err := datedIfSet(p.At, "time"); err != nil {
+		return "", err
+	}
+	return jsonText(p.PlacementFiles.FilesJSON, "")
 }
 
 func (s *Store) AttachPlacement(ctx context.Context, params AttachPlacementParams) (Committed, error) {
@@ -259,23 +295,16 @@ func syncPlacements(ctx context.Context, tx *sql.Tx, c change) error {
 			return err
 		}
 	}
-	files, err := jsonText(c.files, "")
-	if err != nil {
-		return err
-	}
 	if !c.next.Active.Named() {
-		if files != "" {
-			return errors.New("files belong to a held placement")
-		}
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE placements SET status = :status, progress = :progress,
+	_, err := tx.ExecContext(ctx, `UPDATE placements SET status = :status, progress = :progress,
 			downloaded_at_ns = :downloaded_at, links_ready_at_ns = :links_ready_at,
 			files_json = coalesce(nullif(:files, ''), files_json)
 		WHERE attempt_id = :attempt`,
 		sql.Named("status", string(liveStatus(c.next))), sql.Named("progress", c.next.Progress),
 		sql.Named("downloaded_at", nanos(c.next.DownloadedAt)), sql.Named("links_ready_at", nanos(c.next.LinksReadyAt)),
-		sql.Named("files", files), sql.Named("attempt", int64(c.next.Active.AttemptID())))
+		sql.Named("files", c.files), sql.Named("attempt", int64(c.next.Active.AttemptID())))
 	return err
 }
 

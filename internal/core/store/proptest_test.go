@@ -98,6 +98,7 @@ func handlers() map[string]handler {
 		"poll_transient_err": {2, true, reasoned(outcome.TransientError)},
 		"poll_account_err":   {2, true, reasoned(outcome.AccountError)},
 		"stale_attempt_poll": {4, true, (*world).stalePoll},
+		"refresh_files":      {3, true, (*world).refreshFiles},
 		"stale_commit":       {3, true, (*world).staleCommit},
 		"usenet_ready": {3, true, event(func(w *world) grab.Event {
 			return grab.UsenetReady{NZBMetaID: "meta", At: w.now}
@@ -375,6 +376,29 @@ func (w *world) poll(o op, build func(outcome.PlacementContext) outcome.Observat
 	w.move(o, grab.ProviderObserved{Placement: active, Observation: obs, RecoveryExhausted: exhausted, At: w.now})
 	if obs.Kind() == outcome.ObsConfirmedAbsent && !g.state.Active.Named() {
 		g.absent[active.AttemptID()] = true
+	}
+}
+
+func (w *world) refreshFiles(o op) {
+	g := w.slots[o.slot]
+	if g == nil {
+		return
+	}
+	for _, ref := range g.held {
+		params := store.CommitTransitionParams{
+			From: g.state, Next: g.state, At: w.now,
+			PlacementFiles: &store.PlacementFilesUpdate{Placement: ref, FilesJSON: fmt.Sprintf(`["%d"]`, o.v)},
+		}
+		held := ref == g.state.Active
+		for _, wins := range []bool{held, false} {
+			done, err := w.db.CommitTransition(w.t.Context(), params)
+			if _, conflict := errors.AsType[*store.ConflictError](err); conflict == wins || (err == nil) != wins {
+				w.failf("%v: files of %+v on %+v = %v, want them stored: %v", o, ref, g.state.Active, err, wins)
+			}
+			if wins && err == nil {
+				w.advance(g, done.Grab.State, grab.SubmitStarted{})
+			}
+		}
 	}
 }
 

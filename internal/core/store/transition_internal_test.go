@@ -97,28 +97,119 @@ func TestFilesAreKeptUntilReplaced(t *testing.T) {
 		t.Fatal(err)
 	}
 	st = done.Grab.State
-	for _, tc := range []struct{ given, want string }{{"", `["a"]`}, {`["b"]`, `["b"]`}, {"", `["b"]`}} {
+	files := func(ref grab.PlacementRef, text string) *PlacementFilesUpdate {
+		return &PlacementFilesUpdate{ref, text}
+	}
+	for _, tc := range []struct {
+		update *PlacementFilesUpdate
+		at     time.Time
+		files  string
+		moved  time.Time
+	}{
+		{nil, clockAt(8), `["a"]`, clockAt(2)},
+		{files(st.Active, `["b"]`), clockAt(9), `["b"]`, clockAt(9)},
+		{nil, time.Time{}, `["b"]`, clockAt(9)},
+		{files(st.Active, `["c"]`), time.Time{}, `["c"]`, clockAt(9).Add(time.Nanosecond)},
+		{files(st.Active, `["c"]`), clockAt(3), `["c"]`, clockAt(9).Add(2 * time.Nanosecond)},
+	} {
 		if done, err = s.CommitTransition(t.Context(),
-			CommitTransitionParams{From: st, Next: st, FilesJSON: tc.given}); err != nil {
+			CommitTransitionParams{From: st, Next: st, PlacementFiles: tc.update, At: tc.at}); err != nil {
 			t.Fatal(err)
 		}
-		if got := done.Grab.Placements[0].FilesJSON; got != tc.want {
-			t.Errorf("files after %q = %q, want %q", tc.given, got, tc.want)
+		want := st
+		want.UpdatedAt = tc.moved
+		if got := done.Grab.Placements[0].FilesJSON; got != tc.files || done.Grab.State != want {
+			t.Errorf(
+				"after %+v the files are %q in %+v, want %q in %+v",
+				tc.update,
+				got,
+				done.Grab.State,
+				tc.files,
+				want,
+			)
 		}
+		st = done.Grab.State
 	}
-	if _, err = s.CommitTransition(t.Context(),
-		CommitTransitionParams{From: st, Next: st, FilesJSON: "["}); err == nil {
-		t.Error("a broken file list was stored")
-	}
-	params = attachment(st, "DEF", 3)
+	params = attachment(st, "DEF", 10)
 	params.FilesJSON = "["
 	if _, err = s.AttachPlacement(t.Context(), params); err == nil {
 		t.Error("a broken file list was attached")
 	}
+	st = commit(t, s, st, grab.ProviderObserved{
+		Placement: st.Active, Observation: outcome.Downloading(seen(), 0.5), At: clockAt(11),
+	})
+	for name, update := range map[string]*PlacementFilesUpdate{
+		"a broken list": files(st.Active, "["), "no list": files(st.Active, ""), "no placement": files(grab.PlacementRef{}, "[]"),
+	} {
+		if _, err = s.CommitTransition(t.Context(),
+			CommitTransitionParams{From: st, Next: st, PlacementFiles: update, At: clockAt(12)}); err == nil {
+			t.Errorf("%s was stored", name)
+		}
+	}
+	if held := stored(t, s, "g"); held.State != st || held.Placements[0].FilesJSON != `["c"]` {
+		t.Errorf("refused files left %+v", held)
+	}
+}
+
+func TestFilesOfAnotherAttemptAreNeverStored(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	st := placed(t, s, "g")
+	old := st.Active
+	st = commit(t, s, st, grab.ProviderObserved{
+		Placement: old, Observation: outcome.Throttled(seen(), why), At: clockAt(3),
+	}, grab.SubmitStarted{At: clockAt(4)})
+	st = attached(t, s, st, torrent, 5).Grab.State
+	polled := grab.ProviderObserved{
+		Placement: st.Active, Observation: outcome.Downloading(seen(), 0.5), At: clockAt(6),
+	}
+	next, _, err := grab.Transition(st, polled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleting, owed, err := grab.Transition(st, grab.DeleteRequested{At: clockAt(6)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	queued := created(t, s, "h", grab.ProtocolTorrent, 0)
-	if _, err = s.CommitTransition(t.Context(),
-		CommitTransitionParams{From: queued, Next: queued, FilesJSON: "[]"}); err == nil {
-		t.Error("files were taken for a grab without a placement")
+	for name, params := range map[string]CommitTransitionParams{
+		"files only":  {From: st, Next: st, PlacementFiles: &PlacementFilesUpdate{old, `["late"]`}},
+		"with a poll": {From: st, Next: next, PlacementFiles: &PlacementFilesUpdate{old, `["late"]`}},
+		"released by the way": {
+			From: st, Next: deleting, Intents: owed, PlacementFiles: &PlacementFilesUpdate{st.Active, `["late"]`},
+		},
+		"nothing is held": {From: queued, Next: queued, PlacementFiles: &PlacementFilesUpdate{old, `["late"]`}},
+	} {
+		_, commitErr := s.CommitTransition(t.Context(), params)
+		wantConflict(t, commitErr, name)
+	}
+	held := stored(t, s, "g")
+	if held.State != st || held.Placements[0].FilesJSON != "[]" || held.Placements[1].FilesJSON != "[]" {
+		t.Errorf("stale files left %+v", held)
+	}
+}
+
+func TestOnlyOneOfManyFileWritersWins(t *testing.T) {
+	t.Parallel()
+	s := openFile(t, filepath.Join(t.TempDir(), "decypharr.db"))
+	st := placed(t, s, "g")
+	var won atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			_, err := s.CommitTransition(t.Context(), CommitTransitionParams{
+				From: st, Next: st, PlacementFiles: &PlacementFilesUpdate{st.Active, `["x"]`}, At: st.UpdatedAt,
+			})
+			if err == nil {
+				won.Add(1)
+				return
+			}
+			wantConflict(t, err, "a losing file writer")
+		})
+	}
+	wg.Wait()
+	if won.Load() != 1 {
+		t.Errorf("%d file writers won, want 1", won.Load())
 	}
 }
 
