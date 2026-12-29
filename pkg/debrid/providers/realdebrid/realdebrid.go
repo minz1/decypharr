@@ -179,7 +179,32 @@ func (r *RealDebrid) doPostForm(
 	if err != nil {
 		return 0, err
 	}
-	return common.DoJSON(r.client, req, result)
+	return r.doAdd(req, result)
+}
+
+func (r *RealDebrid) doAdd(req *http.Request, result any) (int, error) {
+	resp, err := r.client.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+
+	if common.IsSuccess(resp.StatusCode) {
+		if resp.StatusCode != http.StatusNoContent {
+			if decodeErr := request.DecodeJSON(resp, result); decodeErr != nil {
+				return resp.StatusCode, fmt.Errorf("decode response: %w", decodeErr)
+			}
+		}
+		return resp.StatusCode, nil
+	}
+
+	var refusal ErrorResponse
+	decodeErr := request.DecodeJSON(resp, &refusal)
+	if resp.StatusCode == http.StatusUnavailableForLegalReasons ||
+		(decodeErr == nil && refusal.ErrorCode == errInfringingFile) {
+		return resp.StatusCode, customerror.ErrTorrentBlocked
+	}
+	return resp.StatusCode, nil
 }
 
 // doPut performs a PUT request with body.
@@ -202,7 +227,7 @@ func (r *RealDebrid) doPut(
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	return common.DoJSON(r.client, req, result)
+	return r.doAdd(req, result)
 }
 
 // doGetWithClient performs a GET using a specific client.
@@ -499,9 +524,6 @@ func (r *RealDebrid) addTorrent(ctx context.Context, t *types.Torrent) (*types.T
 		if status == statusTooManyActive {
 			return nil, customerror.ErrTooManyActiveDownloads
 		}
-		if status == http.StatusUnavailableForLegalReasons {
-			return nil, customerror.ErrTorrentBlocked
-		}
 		return nil, fmt.Errorf("unexpected status code: %d", status)
 	}
 
@@ -530,9 +552,6 @@ func (r *RealDebrid) addMagnet(ctx context.Context, t *types.Torrent) (*types.To
 
 	case statusTooManyActive:
 		return nil, customerror.ErrTooManyActiveDownloads
-
-	case http.StatusUnavailableForLegalReasons:
-		return nil, customerror.ErrTorrentBlocked
 
 	default:
 		return nil, fmt.Errorf("realdebrid API error: Status: %d", status)
