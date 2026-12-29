@@ -92,6 +92,7 @@ func (p *NZBParser) processArchive(
 	if err != nil {
 		return nil, unusable, err
 	}
+	set.audit.expect(volumes)
 	listing, err := p.unlockArchive(ctx, set, passwords)
 	verdict := p.archiveProof(ctx, group, set, listing, err)
 	if err != nil {

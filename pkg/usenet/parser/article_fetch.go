@@ -116,25 +116,30 @@ func fetchFileHeader(ctx context.Context, source ArticleSource, file manifest.Fi
 	return fetchFileHeaderPrefix(ctx, source, file, metadataOnly)
 }
 
-// fetchSegmentData returns exactly the decoded bytes described by segment.
-func fetchSegmentData(ctx context.Context, source ArticleSource, segment storage.NZBSegment) ([]byte, error) {
+// fetchSegmentData returns exactly the decoded bytes described by segment, and
+// the size of the whole article.
+func fetchSegmentData(
+	ctx context.Context,
+	source ArticleSource,
+	segment storage.NZBSegment,
+) ([]byte, int64, error) {
 	body, err := source.Body(ctx, segment.MessageID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	start := segment.SegmentDataStart
 	if start < 0 || start > int64(len(body)) {
-		return nil, fmt.Errorf("decoded segment starts at %d with only %d bytes", start, len(body))
+		return nil, 0, fmt.Errorf("decoded segment starts at %d with only %d bytes", start, len(body))
 	}
 	end := int64(len(body))
 	if segment.Bytes > 0 && start+segment.Bytes < end {
 		end = start + segment.Bytes
 	}
 	if end <= start {
-		return nil, fmt.Errorf("decoded segment has no usable data")
+		return nil, 0, fmt.Errorf("decoded segment has no usable data")
 	}
-	return body[start:end:end], nil
+	return body[start:end:end], int64(len(body)), nil
 }
 
 func hasRepeatedNumbers(segments []manifest.Segment) bool {

@@ -91,6 +91,18 @@ type postedFile struct {
 
 func post(tb testing.TB, seed, password string, files []postedFile) (*memBackend, []byte) {
 	tb.Helper()
+	return postCut(tb, seed, password, files, func(data []byte) [][]byte {
+		return slices.Collect(slices.Chunk(data, articleSize))
+	})
+}
+
+func postCut(
+	tb testing.TB,
+	seed, password string,
+	files []postedFile,
+	cut func([]byte) [][]byte,
+) (*memBackend, []byte) {
+	tb.Helper()
 	backend := &memBackend{tb: tb, articles: make(map[string]article)}
 	var nzb strings.Builder
 	nzb.WriteString(`<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">`)
@@ -98,12 +110,11 @@ func post(tb testing.TB, seed, password string, files []postedFile) (*memBackend
 		fmt.Fprintf(&nzb, `<head><meta type="password">%s</meta></head>`, html.EscapeString(password))
 	}
 	for i, file := range files {
-		total := (len(file.data) + articleSize - 1) / articleSize
+		parts := cut(file.data)
+		total, offset := len(parts), 0
 		subject := fmt.Sprintf(`[%d/%d] - "%s" yEnc (1/%d)`, i+1, len(files), file.name, total)
 		fmt.Fprintf(&nzb, fileOpen, html.EscapeString(subject))
-		for part := range total {
-			offset := part * articleSize
-			body := file.data[offset:min(offset+articleSize, len(file.data))]
+		for part, body := range parts {
 			id := articleID(seed, file.name, part)
 			backend.articles[id] = article{body: body, meta: nntp.YencMetadata{
 				Name:     file.name,
@@ -117,6 +128,7 @@ func post(tb testing.TB, seed, password string, files []postedFile) (*memBackend
 			}}
 			encoded := len(body) + len(body)/32 + 128
 			fmt.Fprintf(&nzb, `<segment bytes="%d" number="%d">%s</segment>`, encoded, part+1, id)
+			offset += len(body)
 		}
 		nzb.WriteString(`</segments></file>`)
 	}
