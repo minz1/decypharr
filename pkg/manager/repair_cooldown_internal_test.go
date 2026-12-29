@@ -22,6 +22,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/kvstore"
+	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/pkg/debrid/providers/realdebrid"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/repair"
@@ -312,6 +313,7 @@ func TestOnlyAProviderAnswerSurvivesARestart(t *testing.T) {
 		"5xx":       {err: customerror.NewProviderStatusError(errors.New("502"), 502), kept: true},
 		"transport": {err: &net.OpError{Op: "dial", Err: errors.New("refused")}},
 		"deadline":  {err: context.DeadlineExceeded},
+		"throttled": {err: &request.ThrottledError{RetryAfter: time.Minute}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -348,6 +350,7 @@ func TestOnlyAVerdictDeletesTheSubmittedTorrent(t *testing.T) {
 		"transport": {err: &net.OpError{Op: "read", Err: errors.New("reset")}},
 		"5xx":       {err: customerror.NewProviderStatusError(errors.New("503"), 503)},
 		"deadline":  {err: context.DeadlineExceeded},
+		"throttled": {err: &request.ThrottledError{RetryAfter: time.Minute}},
 		"unfinished": {
 			err: errors.Join(customerror.ErrProviderStatusTimeout, customerror.ErrMagnetNotConverted),
 		},
@@ -355,6 +358,7 @@ func TestOnlyAVerdictDeletesTheSubmittedTorrent(t *testing.T) {
 		"not cached":     {err: customerror.ErrTorrentNotCached, delete: true},
 		"blocked":        {err: customerror.ErrTorrentBlocked, delete: true},
 		"release failed": {err: customerror.ErrReleaseFailed, delete: true},
+		"slot limit":     {err: customerror.ErrTooManyActiveDownloads},
 		"no video":       {err: realdebrid.ErrNoAllowedFiles, delete: true},
 		"error status": {
 			err: errors.New("torrent is dead"), status: types.TorrentStatusError, delete: true,

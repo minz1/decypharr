@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
+	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
@@ -410,8 +411,7 @@ func (f *Fixer) submitReplacement(
 }
 
 func refusedAfterSubmit(torrent *types.Torrent, err error) bool {
-	return submitVerdict(err) || isTooManyActiveDownloads(err) ||
-		(!transientStatusError(err) && torrentVerdict(torrent, err))
+	return submitVerdict(err) || (!transientStatusError(err) && torrentVerdict(torrent, err))
 }
 
 type answerError struct{ err error }
@@ -420,6 +420,9 @@ func (e *answerError) Error() string { return e.err.Error() }
 func (e *answerError) Unwrap() error { return e.err }
 
 func answered(err error) error {
+	if _, local := errors.AsType[*request.ThrottledError](err); local {
+		return err
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, io.ErrUnexpectedEOF) {
 		return err
