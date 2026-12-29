@@ -161,7 +161,8 @@ provider aggressively drops idle sessions.
 }
 ```
 
-- `max_active_downloads`: Shared active-download limit for torrents and NZBs
+- `max_active_downloads`: How many files are copied into the download folder at once, torrents and NZBs together.
+  NZBs are read and checked two at a time, whatever this is set to
 - `processing_timeout`: Mark as bad if processing exceeds this
 
 ### Bad NZBs
@@ -212,7 +213,7 @@ See [Sabnzbd Integration](./sabnzbd/) for details.
 ### Processing Timeouts
 
 - Increase `processing_timeout` for large files
-- Increase `max_active_downloads` if the system and providers have capacity
+- Increase `processing_max_connections` if your providers have capacity
 
 ### Incomplete Downloads
 

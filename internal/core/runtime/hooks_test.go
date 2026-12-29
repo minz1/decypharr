@@ -159,6 +159,41 @@ func TestDownloadsShareOneLimit(t *testing.T) {
 	}
 }
 
+func TestTheDownloadLimitHoldsBackOnlyFileCopies(t *testing.T) {
+	t.Parallel()
+	const linked = "cccccccccccccccccccccccccccccccccccccccc"
+	var release chan struct{}
+	simulate(t, func(h *harness) {
+		release = make(chan struct{})
+		h.config.Limits.Downloads = 1
+		h.links.answer = func(_ context.Context, request runtime.DownloadRequest, into io.Writer) error {
+			<-release
+			_, err := into.Write(bytes.Repeat([]byte("x"), int(request.File.SizeBytes)))
+			return err
+		}
+	}, func(_ *testing.T, h *harness) {
+		copied := make([]string, 0, 2)
+		for _, infoHash := range []string{hash, otherHash} {
+			request := torrentOf(infoHash)
+			request.DownloadAction = profile.ActionDownload
+			copied = append(copied, h.add(request))
+		}
+		symlink := h.add(torrentOf(linked))
+		document := h.add(nzbOf(h.site.post("Show.S01E05.mkv", video(partSize))))
+		after(5 * time.Second)
+		for _, id := range copied {
+			h.expect(id, grab.PhaseActing)
+		}
+		h.expect(symlink, grab.PhaseComplete)
+		h.expect(document, grab.PhaseComplete)
+		close(release)
+		after(time.Minute)
+		for _, id := range copied {
+			h.expect(id, grab.PhaseComplete)
+		}
+	})
+}
+
 func TestWaitNeedsARunningRuntime(t *testing.T) {
 	t.Parallel()
 	built, err := runtime.New(newHarness(t).config)

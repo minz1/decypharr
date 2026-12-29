@@ -81,7 +81,11 @@ variables:
 }
 ```
 
-`max_active_downloads` is the shared active-processing limit for torrent and NZB downloads. Additional imports remain queued until an active download completes.
+`max_active_downloads` is how many files Decypharr copies into the download folder at the same time, torrents and
+NZBs together. It applies to profiles with the `download` action, and to the subtitle and `.nfo` files that the `strm`
+action copies. Further files wait until one is done. It does not hold back anything else: grabs are sent to the
+debrid provider and followed there without a limit, symlinks and `.strm` files are written at once, and NZBs are read
+two at a time. The default is 5.
 
 ## Debrid Providers
 

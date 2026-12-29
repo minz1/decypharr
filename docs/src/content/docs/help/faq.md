@@ -160,7 +160,6 @@ Increase connection limits:
 
 ```json
 {
-  "max_active_downloads": 5,
   "usenet": {
     "max_connections": 20,
     "processing_max_connections": 20

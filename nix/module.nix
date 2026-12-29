@@ -277,7 +277,7 @@ in
     maxDownloads = lib.mkOption {
       type = lib.types.int;
       default = 0;
-      description = "Concurrent download limit. 0 keeps max_active_downloads from the config (default 5); there is no unlimited setting. Maps to DECYPHARR_MAX_DOWNLOADS, which is set only for a positive value.";
+      description = "How many files are copied into downloadFolder at the same time. 0 keeps max_active_downloads from the config (default 5); there is no unlimited setting. Maps to DECYPHARR_MAX_DOWNLOADS, which is set only for a positive value.";
     };
 
     skipPreCache = lib.mkOption {
@@ -456,7 +456,7 @@ in
           maxConcurrentNZB = lib.mkOption {
             type = lib.types.int;
             default = 0;
-            description = "Has no effect: decypharr has no per-NZB processing limit (NZB jobs share maxDownloads). Kept so existing configurations still evaluate; setting it logs a warning.";
+            description = "Has no effect: decypharr always reads two NZBs at a time. Kept so existing configurations still evaluate; setting it logs a warning.";
           };
           skipRepair = lib.mkOption {
             type = lib.types.bool;
