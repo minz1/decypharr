@@ -56,7 +56,13 @@ func TestValidate(t *testing.T) {
 	}{
 		"valid":               {func(*profile.Profile) {}, ""},
 		"without an arr":      {func(p *profile.Profile) { p.Arr = nil }, ""},
-		"nested category":     {func(p *profile.Profile) { p.Category = "tv/anime" }, ""},
+		"nested category":     {func(p *profile.Profile) { p.Category = "tv/anime" }, "category"},
+		"backslash category":  {func(p *profile.Profile) { p.Category = `tv\anime` }, "category"},
+		"NUL in category":     {func(p *profile.Profile) { p.Category = "tv\x00" }, "category"},
+		"newline in category": {func(p *profile.Profile) { p.Category = "t\nv" }, "category"},
+		"DEL in category":     {func(p *profile.Profile) { p.Category = "t\x7fv" }, "category"},
+		"parent itself":       {func(p *profile.Profile) { p.Category = ".." }, "category"},
+		"spaced category":     {func(p *profile.Profile) { p.Category = "tv shows" }, ""},
 		"download":            {func(p *profile.Profile) { p.DownloadAction = "download" }, ""},
 		"strm":                {func(p *profile.Profile) { p.DownloadAction = "strm" }, ""},
 		"none":                {func(p *profile.Profile) { p.DownloadAction = "none" }, ""},
@@ -79,7 +85,9 @@ func TestValidate(t *testing.T) {
 		"arr host, no scheme": {func(p *profile.Profile) { p.Arr.Host = "127.0.0.1:8989" }, "arr.host"},
 		"arr host, ftp":       {func(p *profile.Profile) { p.Arr.Host = "ftp://sonarr" }, "arr.host"},
 		"arr host, only path": {func(p *profile.Profile) { p.Arr.Host = "http:///sonarr" }, "arr.host"},
-		"no arr key":          {func(p *profile.Profile) { p.Arr.APIKeyEnv = " " }, "arr.api_key_env"},
+		"arr host, only port": {func(p *profile.Profile) { p.Arr.Host = "http://:8989" }, "arr.host"},
+		"no arr key":          {func(p *profile.Profile) { p.Arr.APIKeyEnv = "" }, "arr.api_key_env"},
+		"padded arr key":      {func(p *profile.Profile) { p.Arr.APIKeyEnv = " SONARR_KEY " }, "arr.api_key_env"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -104,6 +112,7 @@ func TestRegistryRefusesDuplicatesAndInvalidProfiles(t *testing.T) {
 	}{
 		"name":          {func(p *profile.Profile) { p.Name = "Sonarr" }, `profiles[1] "Sonarr": name is already used`},
 		"category":      {func(p *profile.Profile) { p.Category = "TV" }, `category "TV" is already used`},
+		"folded name":   {func(p *profile.Profile) { p.Name = "\u017fonarr" }, "name is already used"},
 		"invalid entry": {func(p *profile.Profile) { p.DownloadAction = "" }, `profiles[1] "bindery": download_action`},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -161,5 +170,19 @@ func TestRegistrySharesNoMemory(t *testing.T) {
 	got, ok := registry.ByName("sonarr")
 	if !ok || *got.Arr != *sonarr().Arr {
 		t.Errorf("the registry changed through a copy: %+v, %v", got, ok)
+	}
+}
+
+func TestRegistryLookupsIgnoreCase(t *testing.T) {
+	t.Parallel()
+	registry, err := profile.NewRegistry([]profile.Profile{sonarr(), books()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := registry.ByName("Bindery"); !ok || got != books() {
+		t.Errorf("ByName = %+v, %v", got, ok)
+	}
+	if got, ok := registry.ByCategory("BOOKS"); !ok || got != books() {
+		t.Errorf("ByCategory = %+v, %v", got, ok)
 	}
 }

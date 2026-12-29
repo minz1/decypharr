@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,11 +57,11 @@ func (a ArrConfig) Validate() error {
 		problems = append(problems, fmt.Errorf("arr.type %q is not sonarr, radarr, lidarr or readarr", a.Type))
 	}
 	host, err := url.Parse(a.Host)
-	if err != nil || host.Host == "" || (host.Scheme != "http" && host.Scheme != "https") {
+	if err != nil || host.Hostname() == "" || (host.Scheme != "http" && host.Scheme != "https") {
 		problems = append(problems, errors.New("arr.host must be an absolute http or https URL"))
 	}
-	if strings.TrimSpace(a.APIKeyEnv) == "" {
-		problems = append(problems, errors.New("arr.api_key_env is required"))
+	if a.APIKeyEnv == "" || a.APIKeyEnv != strings.TrimSpace(a.APIKeyEnv) {
+		problems = append(problems, errors.New("arr.api_key_env is required and has no surrounding spaces"))
 	}
 	return errors.Join(problems...)
 }
@@ -94,8 +93,9 @@ func (p Profile) Validate() error {
 }
 
 func directoryName(category string) bool {
+	unsafe := func(r rune) bool { return r < ' ' || r == '\x7f' || r == '/' || r == '\\' }
 	return category != "." && category == strings.TrimSpace(category) &&
-		category == path.Clean(category) && filepath.IsLocal(category)
+		!strings.ContainsFunc(category, unsafe) && filepath.IsLocal(category)
 }
 
 func (p Profile) clone() Profile {
@@ -112,18 +112,15 @@ type Registry struct {
 
 func NewRegistry(profiles []Profile) (Registry, error) {
 	var problems []error
-	names, categories := map[string]bool{}, map[string]bool{}
 	registry := Registry{profiles: make([]Profile, 0, len(profiles))}
 	for i, p := range profiles {
 		err := p.Validate()
-		name, category := strings.ToLower(p.Name), strings.ToLower(p.Category)
-		if names[name] {
+		if _, taken := registry.ByName(p.Name); taken {
 			err = errors.Join(err, errors.New("name is already used"))
 		}
-		if categories[category] {
+		if _, taken := registry.ByCategory(p.Category); taken {
 			err = errors.Join(err, fmt.Errorf("category %q is already used", p.Category))
 		}
-		names[name], categories[category] = true, true
 		if err != nil {
 			problems = append(problems, fmt.Errorf("profiles[%d] %q: %w", i, p.Name, err))
 		}
@@ -152,11 +149,11 @@ func (r Registry) Categories() []string {
 }
 
 func (r Registry) ByName(name string) (Profile, bool) {
-	return r.find(func(p Profile) bool { return p.Name == name })
+	return r.find(func(p Profile) bool { return strings.EqualFold(p.Name, name) })
 }
 
 func (r Registry) ByCategory(category string) (Profile, bool) {
-	return r.find(func(p Profile) bool { return p.Category == category })
+	return r.find(func(p Profile) bool { return strings.EqualFold(p.Category, category) })
 }
 
 func (r Registry) find(match func(Profile) bool) (Profile, bool) {
