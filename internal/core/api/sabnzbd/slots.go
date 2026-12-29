@@ -252,18 +252,18 @@ func (h *handler) listHistory(w http.ResponseWriter, r *http.Request, c call) {
 	})
 	slots := make([]historySlot, 0, len(finished))
 	for _, snapshot := range api.Page(finished, page.start, page.limit) {
-		slots = append(slots, renderHistorySlot(snapshot))
+		slots = append(slots, h.renderHistorySlot(snapshot))
 	}
 	api.WriteJSON(w, http.StatusOK, historyReply{
 		History: history{Version: version, NoOfSlots: len(finished), Slots: slots},
 	})
 }
 
-func renderHistorySlot(snapshot store.GrabSnapshot) historySlot {
+func (h *handler) renderHistorySlot(snapshot store.GrabSnapshot) historySlot {
 	st := snapshot.State
 	return historySlot{
 		Status: project(st.Phase, st.ProviderPhase, st.Progress).status, Name: st.ReleaseName,
-		NZBName: st.ReleaseName, NzoID: st.ID, Category: st.Admission.Category, FailMessage: failMessage(st),
+		NZBName: st.ReleaseName, NzoID: st.ID, Category: st.Admission.Category, FailMessage: h.messages.failure(st),
 		Bytes: api.Size(snapshot), Storage: st.Admission.DownloadDir,
 	}
 }

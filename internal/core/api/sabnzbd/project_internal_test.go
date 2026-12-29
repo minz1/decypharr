@@ -68,7 +68,7 @@ func binderyBlocks(message string) bool {
 func TestOnlyMissingArticlesCarriesTheBlocklistPrefix(t *testing.T) {
 	t.Parallel()
 	missing := outcome.ArticlesMissing(answertest.Missing(t))
-	got := failMessage(
+	got := newMessages().failure(
 		grab.State{Phase: grab.PhaseFailed, FailureVerdict: missing, FailureReason: "430 on every server"},
 	)
 	if got != "Download failed - Not on your server(s) - 430 on every server" {
@@ -96,18 +96,18 @@ func TestOtherVerdictsNeverAskForABlocklist(t *testing.T) {
 	}
 	for _, verdict := range []outcome.ReleaseVerdict{{}, rejected} {
 		for _, reason := range reasons {
-			got := failMessage(grab.State{Phase: grab.PhaseFailed, FailureVerdict: verdict, FailureReason: reason})
+			got := newMessages().failure(grab.State{Phase: grab.PhaseFailed, FailureVerdict: verdict, FailureReason: reason})
 			if binderyBlocks(got) || got == "" || strings.Contains(strings.ToLower(got), "not on your server") {
 				t.Errorf("%v %q became %q", verdict.Kind(), reason, got)
 			}
 		}
 	}
 	plain := grab.State{Phase: grab.PhaseFailed, FailureVerdict: rejected, FailureReason: "infringing file"}
-	if got := failMessage(plain); got != "infringing file" {
+	if got := newMessages().failure(plain); got != "infringing file" {
 		t.Errorf("a plain reason became %q", got)
 	}
 	plain.Phase = grab.PhaseComplete
-	if got := failMessage(plain); got != "" {
+	if got := newMessages().failure(plain); got != "" {
 		t.Errorf("a completed grab says %q", got)
 	}
 }

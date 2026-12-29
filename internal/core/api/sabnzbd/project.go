@@ -19,23 +19,29 @@ const (
 	unexplainedFailure    = "the download failed"
 )
 
-var contentFailurePhrases = regexp.MustCompile(`(?i)` + strings.Join([]string{
-	`aborted, cannot be completed`,
-	`download failed - not on your server\(s\)`,
-	`not on your server\(s\)`,
-	`download might fail, only`,
-	`repair failed, not enough repair blocks`,
-	`repairing failed, repair failed\.`,
-	`unpacking failed, crc error`,
-	`unpacking failed, unable to find`,
-	`unpacking failed, archive requires a password`,
-	`corrupt rar file`,
-	`unusable rar file`,
-	`rar files failed to verify`,
-	`some files failed to verify against`,
-	`aborted, encryption detected`,
-	`aborted, unwanted extension detected`,
-}, "|"))
+type messages struct {
+	contentFailures *regexp.Regexp
+}
+
+func newMessages() messages {
+	return messages{contentFailures: regexp.MustCompile(`(?i)` + strings.Join([]string{
+		`aborted, cannot be completed`,
+		`download failed - not on your server\(s\)`,
+		`not on your server\(s\)`,
+		`download might fail, only`,
+		`repair failed, not enough repair blocks`,
+		`repairing failed, repair failed\.`,
+		`unpacking failed, crc error`,
+		`unpacking failed, unable to find`,
+		`unpacking failed, archive requires a password`,
+		`corrupt rar file`,
+		`unusable rar file`,
+		`rar files failed to verify`,
+		`some files failed to verify against`,
+		`aborted, encryption detected`,
+		`aborted, unwanted extension detected`,
+	}, "|"))}
+}
 
 type slot struct {
 	status   string
@@ -73,19 +79,19 @@ func providerStatus(provider grab.ProviderPhase) string {
 	return statusDownloading
 }
 
-func failMessage(st grab.State) string {
+func (m messages) failure(st grab.State) string {
 	if st.Phase != grab.PhaseFailed {
 		return ""
 	}
 	if st.FailureVerdict.Kind() == outcome.VerdictArticlesMissing {
 		return missingArticlesPrefix + st.FailureReason
 	}
-	return withoutContentFailurePhrases(st.FailureReason)
+	return m.neutralized(st.FailureReason)
 }
 
-func withoutContentFailurePhrases(reason string) string {
+func (m messages) neutralized(reason string) string {
 	for {
-		next := contentFailurePhrases.ReplaceAllString(reason, "")
+		next := m.contentFailures.ReplaceAllString(reason, "")
 		if next == reason {
 			break
 		}

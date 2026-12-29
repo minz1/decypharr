@@ -34,7 +34,8 @@ type Config struct {
 }
 
 type handler struct {
-	config Config
+	config   Config
+	messages messages
 }
 
 type call struct {
@@ -73,7 +74,7 @@ func New(config Config) (http.Handler, error) {
 	if config.Logger == nil {
 		config.Logger = slog.New(slog.DiscardHandler)
 	}
-	h := &handler{config: config}
+	h := &handler{config: config, messages: newMessages()}
 	mux := http.NewServeMux()
 	for _, path := range []string{apiPath, apiPath + "/{$}"} {
 		mux.HandleFunc("GET "+path, h.serve)
