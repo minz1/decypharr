@@ -332,4 +332,26 @@ func (l *Links) count(provider string) int {
 	return total
 }
 
+func (l *Links) sample(provider string) (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	for _, known := range l.held {
+		if known.Provider == provider && known.URL != "" && now.Before(known.expires) {
+			return known.URL, true
+		}
+	}
+	return "", false
+}
+
 func (l *Library) ActiveLinks(provider string) int { return l.config.Links.count(provider) }
+
+func (l *Library) SampleLink(provider string) (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	return l.config.Links.sample(provider)
+}

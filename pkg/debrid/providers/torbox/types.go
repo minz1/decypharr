@@ -11,7 +11,7 @@ type APIResponse[T any] struct {
 	Success bool   `json:"success"`
 	Error   any    `json:"error"`
 	Detail  string `json:"detail"`
-	Data    *T     `json:"data"` // Use pointer to allow nil
+	Data    *T     `json:"data"`
 }
 
 type AvailableResponse APIResponse[map[string]struct {
@@ -22,7 +22,7 @@ type AvailableResponse APIResponse[map[string]struct {
 
 type addedTorrent struct {
 	TorrentID int    `json:"torrent_id"`
-	ID        int    `json:"id"` // array responses use "id" instead of "torrent_id"
+	ID        int    `json:"id"`
 	QueuedID  int    `json:"queued_id"`
 	Hash      string `json:"hash"`
 }
@@ -174,32 +174,3 @@ func (r *InfoResponse) UnmarshalJSON(data []byte) error {
 type DownloadLinksResponse APIResponse[string]
 
 type TorrentsListResponse APIResponse[[]torboxInfo]
-
-type profileResponse struct {
-	ID                        int64  `json:"id"`
-	AuthID                    string `json:"auth_id"`
-	CreatedAt                 string `json:"created_at"`
-	UpdatedAt                 string `json:"updated_at"`
-	Plan                      int64  `json:"plan"`
-	TotalDownloaded           int64  `json:"total_downloaded"`
-	Customer                  string `json:"customer"`
-	IsSubscribed              bool   `json:"is_subscribed"`
-	PremiumExpiresAt          string `json:"premium_expires_at"`
-	CooldownUntil             string `json:"cooldown_until"`
-	Email                     string `json:"email"`
-	UserReferral              string `json:"user_referral"`
-	BaseEmail                 string `json:"base_email"`
-	TotalBytesDownloaded      int64  `json:"total_bytes_downloaded"`
-	TotalBytesUploaded        int64  `json:"total_bytes_uploaded"`
-	TorrentsDownloaded        int64  `json:"torrents_downloaded"`
-	WebDownloadsDownloaded    int64  `json:"web_downloads_downloaded"`
-	UsenetDownloadsDownloaded int64  `json:"usenet_downloads_downloaded"`
-	AdditionalConcurrentSlots int64  `json:"additional_concurrent_slots"`
-	LongTermSeeding           bool   `json:"long_term_seeding"`
-	LongTermStorage           bool   `json:"long_term_storage"`
-	IsVendor                  bool   `json:"is_vendor"`
-	VendorID                  any    `json:"vendor_id"`
-	PurchasesReferred         int64  `json:"purchases_referred"`
-}
-
-type ProfileResponse APIResponse[profileResponse]

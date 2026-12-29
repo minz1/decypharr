@@ -24,7 +24,6 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
-	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	debridtypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/library"
 	"github.com/sirrobot01/decypharr/pkg/mount"
@@ -59,6 +58,7 @@ type Service struct {
 	logs        *logger.Factory
 	booted      *config.Config
 	accounts    []debridAccount
+	stream      *http.Client
 	speedTests  *xsync.Map[string, debridtypes.SpeedTestResult]
 	mounted     atomic.Pointer[mountHolder]
 	references  *references
@@ -86,9 +86,11 @@ func Start(g *task.Group, cfg *config.Store, logs *logger.Factory) (*Service, er
 	if err != nil {
 		return nil, err
 	}
+	limiter := bandwidth.New(booted.GetMaxDownloadSpeed())
 	s := &Service{
-		Config: cfg, Profiles: registry, Bandwidth: bandwidth.New(booted.GetMaxDownloadSpeed()), TLS: tlsConfig,
+		Config: cfg, Profiles: registry, Bandwidth: limiter, TLS: tlsConfig,
 		StartedAt: time.Now(), log: logs.New("service"), logs: logs, booted: booted,
+		stream:      streamingClient(tlsConfig, limiter),
 		speedTests:  xsync.NewMap[string, debridtypes.SpeedTestResult](),
 		inspections: newInspections(),
 		repairs:     &repairLog{},
@@ -212,11 +214,11 @@ func (s *Service) Refusals() map[string]uint64 {
 	return out
 }
 
-func (s *Service) Clients() map[string]debrid.Client {
-	out := make(map[string]debrid.Client, len(s.accounts))
+func (s *Service) Clients() map[string]*DebridClient {
+	out := make(map[string]*DebridClient, len(s.accounts))
 	for _, account := range s.accounts {
-		if account.legacy != nil {
-			out[account.config.Name] = account.legacy
+		if account.info != nil {
+			out[account.config.Name] = account.info
 		}
 	}
 	return out
@@ -238,4 +240,4 @@ func MountRoot(cfg *config.Config) (string, error) {
 	return root, nil
 }
 
-func (s *Service) streamClient() *http.Client { return streamingClient(s.TLS, s.Bandwidth) }
+func (s *Service) streamClient() *http.Client { return s.stream }

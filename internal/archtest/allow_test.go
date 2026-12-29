@@ -46,7 +46,6 @@ func productionSleeps() map[string]int {
 	return map[string]int{
 		"internal/retry/retry.go":          1,
 		"internal/testutil/nntpd/nntpd.go": 2,
-		"pkg/debrid/types/options.go":      1,
 	}
 }
 
@@ -62,7 +61,6 @@ func testSleeps() map[string]int {
 		"internal/task/keyed/property_test.go":               3,
 		"internal/task/slice_test.go":                        2,
 		"internal/task/task_test.go":                         1,
-		"pkg/debrid/types/profile_test.go":                   1,
 		"pkg/mount/dfs/vfs/hotpath_internal_test.go":         3,
 		"pkg/server/start_internal_test.go":                  2,
 		"pkg/usenet/fs/reader/fetcher_internal_test.go":      2,

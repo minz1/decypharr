@@ -47,6 +47,9 @@ func (s *Service) SpeedTest(ctx context.Context, request SpeedTestRequest) Speed
 		}
 		result := client.SpeedTest(ctx)
 		if result.Error == "" {
+			if link, found := s.Library.SampleLink(request.Provider); found {
+				measureDownload(ctx, s.streamClient(), link, &result)
+			}
 			s.speedTests.Store(request.Provider, result)
 		}
 		out.Provider, out.SpeedMBps, out.LatencyMs = result.Provider, result.SpeedMBps, result.LatencyMs
