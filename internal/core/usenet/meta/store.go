@@ -4,24 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/fsutil"
 )
 
 const (
-	extension     = ".meta"
-	temporaryMark = extension + ".tmp"
-	dirMode       = 0o750
+	extension       = ".meta"
+	legacyTemporary = extension + ".tmp"
+	temporaryPrefix = ".tmp-"
+	temporarySuffix = ".partial"
+	dirMode         = 0o750
 )
 
 type Store struct {
-	dir   string
-	codec codec
+	dir        string
+	codec      codec
+	mu         sync.Mutex
+	collecting func(string)
 }
 
 func Open(dir string) (*Store, error) {
@@ -45,14 +51,18 @@ func (s *Store) Write(manifest Manifest) error {
 	if err != nil {
 		return fmt.Errorf("write NZB manifest: %w", err)
 	}
-	if err = s.replace(path, manifest.ID, s.codec.encode(manifest)); err != nil {
+	data, err := s.codec.encode(manifest)
+	if err == nil {
+		err = s.replace(path, data)
+	}
+	if err != nil {
 		return fmt.Errorf("write NZB manifest %q: %w", manifest.ID, err)
 	}
 	return nil
 }
 
-func (s *Store) replace(path, id string, data []byte) error {
-	temporary, err := os.CreateTemp(s.dir, id+temporaryMark+"-*")
+func (s *Store) replace(path string, data []byte) error {
+	temporary, err := os.CreateTemp(s.dir, temporaryPrefix+"*"+temporarySuffix)
 	if err != nil {
 		return err
 	}
@@ -62,12 +72,18 @@ func (s *Store) replace(path, id string, data []byte) error {
 	}
 	err = errors.Join(writeErr, temporary.Close())
 	if err == nil {
-		err = os.Rename(temporary.Name(), path)
+		err = s.rename(temporary.Name(), path)
 	}
 	if err != nil {
 		return errors.Join(err, os.Remove(temporary.Name()))
 	}
 	return syncDir(s.dir)
+}
+
+func (s *Store) rename(from, to string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return os.Rename(from, to)
 }
 
 func syncDir(dir string) error {
@@ -86,10 +102,13 @@ func (s *Store) Read(id string) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, fmt.Errorf("read NZB manifest: %w", err)
 	}
-	data, err := os.ReadFile(path)
+	data, err := readBounded(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			err = s.absent(id)
+		}
+		if errors.Is(err, errTooLarge) {
+			return Manifest{}, &CorruptError{ID: id, Cause: err}
 		}
 		return Manifest{}, fmt.Errorf("read NZB manifest %q: %w", id, err)
 	}
@@ -101,6 +120,26 @@ func (s *Store) Read(id string) (Manifest, error) {
 		return Manifest{}, &CorruptError{ID: id, Cause: err}
 	}
 	return manifest, nil
+}
+
+func readBounded(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxFileBytes {
+		return nil, fmt.Errorf("%d bytes on disk: %w", info.Size(), errTooLarge)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	if err == nil && len(data) > maxFileBytes {
+		err = errTooLarge
+	}
+	return data, err
 }
 
 func (s *Store) absent(id string) error {
@@ -161,7 +200,7 @@ func (s *Store) GCOrphans(
 		if !orphan(entry, keepIDs) {
 			continue
 		}
-		gone, removeErr := s.removeOlderThan(entry, now.Add(-minAge))
+		gone, removeErr := s.removeOlderThan(entry.Name(), now.Add(-minAge))
 		failures = append(failures, removeErr)
 		if gone {
 			removed = append(removed, entry.Name())
@@ -178,27 +217,37 @@ func orphan(entry fs.DirEntry, keepIDs map[string]bool) bool {
 	if !entry.Type().IsRegular() {
 		return false
 	}
-	if strings.Contains(name, temporaryMark) {
+	if temporary(name) {
 		return true
 	}
 	id, manifest := strings.CutSuffix(name, extension)
 	return manifest && !keepIDs[id]
 }
 
-func (s *Store) removeOlderThan(entry fs.DirEntry, cutoff time.Time) (bool, error) {
-	info, err := entry.Info()
+func temporary(name string) bool {
+	return strings.HasSuffix(name, legacyTemporary) ||
+		strings.HasPrefix(name, temporaryPrefix) && strings.HasSuffix(name, temporarySuffix)
+}
+
+func (s *Store) removeOlderThan(name string, cutoff time.Time) (bool, error) {
+	path, err := fsutil.JoinName(s.dir, name)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if info.ModTime().After(cutoff) {
+	if !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
 		return false, nil
 	}
-	path, err := fsutil.JoinName(s.dir, entry.Name())
-	if err != nil {
-		return false, err
+	if s.collecting != nil {
+		s.collecting(name)
 	}
 	if err = os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false, err

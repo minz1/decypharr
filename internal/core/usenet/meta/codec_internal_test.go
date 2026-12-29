@@ -172,19 +172,28 @@ func TestReadRefusesCorruptFiles(t *testing.T) {
 	}
 }
 
+func encoded(tb testing.TB, c codec, manifest Manifest) []byte {
+	tb.Helper()
+	data, err := c.encode(manifest)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return data
+}
+
 func FuzzDecode(f *testing.F) {
 	fuzzed, err := newCodec()
 	if err != nil {
 		f.Fatal(err)
 	}
-	f.Add(fuzzed.encode(sample("seed")))
+	f.Add(encoded(f, fuzzed, sample("seed")))
 	f.Add([]byte{codecMagicV2, 0, 0})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		manifest, decodeErr := fuzzed.decode(data)
 		if decodeErr != nil {
 			return
 		}
-		again, encodeErr := fuzzed.decode(fuzzed.encode(manifest))
+		again, encodeErr := fuzzed.decode(encoded(t, fuzzed, manifest))
 		if encodeErr != nil {
 			t.Fatalf("a decoded manifest does not encode again: %v", encodeErr)
 		}

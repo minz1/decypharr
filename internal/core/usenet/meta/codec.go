@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -14,13 +15,21 @@ const (
 	messageIDsLiteral  = 1
 	encoderConcurrency = 2
 	encoderWindow      = 1 << 20
-	decoderMaxMemory   = 1 << 30
-	maxSegments        = 1 << 24
+	maxFileBytes       = 128 << 20
+	maxHeaderBytes     = 32 << 20
+	maxBodyBytes       = 512 << 20
+	maxFiles           = 1 << 16
+	minFileRecord      = 14
+	minSegmentRecord   = 6
+	maxSegments        = 1 << 22
 )
 
+var errTooLarge = errors.New("larger than an NZB manifest may be")
+
 type codec struct {
-	enc *zstd.Encoder
-	dec *zstd.Decoder
+	enc    *zstd.Encoder
+	header *zstd.Decoder
+	body   *zstd.Decoder
 }
 
 func newCodec() (codec, error) {
@@ -32,29 +41,56 @@ func newCodec() (codec, error) {
 	if err != nil {
 		return codec{}, fmt.Errorf("create zstd encoder: %w", err)
 	}
-	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(decoderMaxMemory))
+	header, err := newDecoder(maxHeaderBytes)
 	if err != nil {
-		return codec{}, errors.Join(fmt.Errorf("create zstd decoder: %w", err), enc.Close())
+		return codec{}, errors.Join(err, enc.Close())
 	}
-	return codec{enc: enc, dec: dec}, nil
+	body, err := newDecoder(maxBodyBytes)
+	if err != nil {
+		header.Close()
+		return codec{}, errors.Join(err, enc.Close())
+	}
+	return codec{enc: enc, header: header, body: body}, nil
+}
+
+func newDecoder(limit uint64) (*zstd.Decoder, error) {
+	decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(limit))
+	if err != nil {
+		return nil, fmt.Errorf("create zstd decoder: %w", err)
+	}
+	return decoder, nil
 }
 
 func (c codec) close() error {
-	c.dec.Close()
+	c.header.Close()
+	c.body.Close()
 	return c.enc.Close()
 }
 
-func (c codec) encode(manifest Manifest) []byte {
-	header := c.enc.EncodeAll(encodeHeader(manifest), nil)
+func (c codec) encode(manifest Manifest) ([]byte, error) {
+	segments := 0
+	for _, file := range manifest.Files {
+		segments += len(file.Segments)
+	}
+	if len(manifest.Files) > maxFiles || segments > maxSegments {
+		return nil, fmt.Errorf("%d files and %d segments: %w", len(manifest.Files), segments, errTooLarge)
+	}
+	header := encodeHeader(manifest)
 	columns, ids := encodeSegments(manifest.Files)
-	segments := c.enc.EncodeAll(columns, nil)
-	messageIDs := c.enc.EncodeAll(ids, nil)
+	if len(header) > maxHeaderBytes || max(len(columns), len(ids)) > maxBodyBytes {
+		return nil, errTooLarge
+	}
 
-	out := binary.AppendUvarint([]byte{codecMagicV2}, uint64(len(header)))
-	out = append(out, header...)
-	out = binary.AppendUvarint(out, uint64(len(segments)))
-	out = append(out, segments...)
-	return append(out, messageIDs...)
+	packed := c.enc.EncodeAll(header, nil)
+	out := binary.AppendUvarint([]byte{codecMagicV2}, uint64(len(packed)))
+	out = append(out, packed...)
+	packed = c.enc.EncodeAll(columns, nil)
+	out = binary.AppendUvarint(out, uint64(len(packed)))
+	out = append(out, packed...)
+	if out = append(out, c.enc.EncodeAll(ids, nil)...); len(out) > maxFileBytes {
+		return nil, errTooLarge
+	}
+	return out, nil
 }
 
 func encodeHeader(manifest Manifest) []byte {
@@ -177,17 +213,17 @@ func (c codec) decode(data []byte) (Manifest, error) {
 	if err != nil {
 		return Manifest{}, err
 	}
-	if header, err = c.dec.DecodeAll(header, nil); err != nil {
+	if header, err = c.header.DecodeAll(header, nil); err != nil {
 		return Manifest{}, fmt.Errorf("decompress header: %w", err)
 	}
 	decoded, err := decodeHeader(header)
 	if err != nil {
 		return Manifest{}, err
 	}
-	if columns, err = c.dec.DecodeAll(columns, nil); err != nil {
+	if columns, err = c.body.DecodeAll(columns, nil); err != nil {
 		return Manifest{}, fmt.Errorf("decompress segment columns: %w", err)
 	}
-	if ids, err = c.dec.DecodeAll(ids, nil); err != nil {
+	if ids, err = c.body.DecodeAll(ids, nil); err != nil {
 		return Manifest{}, fmt.Errorf("decompress message ids: %w", err)
 	}
 	if err = decodeSegments(decoded, columns, ids); err != nil {
@@ -207,7 +243,7 @@ func decodeHeader(buf []byte) (decodedHeader, error) {
 	manifest.TotalSize = r.varint()
 	manifest.DatePosted = r.time()
 	r.span()
-	manifest.Groups = r.strings()
+	manifest.Groups = r.strings(math.MaxInt32)
 	r.boolean()
 	r.varint()
 	r.varint()
@@ -222,16 +258,19 @@ func decodeHeader(buf []byte) (decodedHeader, error) {
 	r.span()
 	manifest.Password = r.str()
 
-	files := r.count()
+	files := r.bounded(min(maxFiles, (len(r.buf)-r.pos)/minFileRecord), "file count")
+	for range files {
+		if r.err != nil {
+			break
+		}
+		var file File
+		out.counts = append(out.counts, decodeFile(r, &file))
+		manifest.Files = append(manifest.Files, file)
+	}
 	if r.err != nil {
 		return decodedHeader{}, r.err
 	}
-	manifest.Files = make([]File, files)
-	out.counts = make([]int, files)
-	for i := range manifest.Files {
-		out.counts[i] = decodeFile(r, &manifest.Files[i])
-	}
-	out.literal = r.err == nil && r.pos < len(r.buf) && r.uvarint() == messageIDsLiteral
+	out.literal = r.pos < len(r.buf) && r.uvarint() == messageIDsLiteral
 	return out, r.err
 }
 
@@ -240,7 +279,7 @@ func decodeFile(r *byteReader, f *File) int {
 	f.InternalPath = r.str()
 	f.Size = r.varint()
 	f.StartOffset = r.varint()
-	f.Groups = r.strings()
+	f.Groups = r.strings(math.MaxInt32)
 	f.Type = FileType(r.str())
 	f.Password = r.str()
 	f.Deleted = r.boolean()
@@ -254,14 +293,15 @@ func decodeFile(r *byteReader, f *File) int {
 
 func decodeSegments(decoded decodedHeader, columns, ids []byte) error {
 	total := 0
+	limit := min(maxSegments, len(columns)/minSegmentRecord)
 	for _, count := range decoded.counts {
-		if total += count; total > len(columns) {
+		if total += count; total > limit {
 			return fmt.Errorf("%d segments cannot fit %d column bytes", total, len(columns))
 		}
 	}
 	segments := make([]Segment, total)
 	r := &byteReader{buf: columns}
-	groups := r.strings()
+	groups := r.strings(total)
 	for i := range segments {
 		segments[i].Number = int(r.varint())
 	}

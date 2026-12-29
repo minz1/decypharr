@@ -21,8 +21,8 @@ func TestGCOrphans(t *testing.T) {
 		"boundary.meta":         minAge,
 		"young.meta":            minAge - time.Second,
 		"future.meta":           -time.Minute,
-		"old.meta.tmp-123":      2 * time.Hour,
-		"writing.meta.tmp-456":  time.Second,
+		".tmp-123.partial":      2 * time.Hour,
+		".tmp-456.partial":      time.Second,
 		"legacy.meta.tmp":       2 * time.Hour,
 		"unrelated.txt":         48 * time.Hour,
 		".codec-v2.done":        48 * time.Hour,
@@ -47,7 +47,7 @@ func TestGCOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"boundary.meta", "legacy.meta.tmp", "old.meta.tmp-123", "stale.meta"}
+	want := []string{".tmp-123.partial", "boundary.meta", "legacy.meta.tmp", "stale.meta"}
 	if slices.Sort(removed); !slices.Equal(removed, want) {
 		t.Fatalf("removed %v, want %v", removed, want)
 	}

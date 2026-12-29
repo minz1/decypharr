@@ -127,14 +127,17 @@ func (r *byteReader) span() []byte {
 
 func (r *byteReader) str() string { return string(r.span()) }
 
-func (r *byteReader) strings() []string {
+func (r *byteReader) strings(limit int) []string {
 	n := r.count()
-	if n == 0 {
-		return nil
+	if n > limit {
+		r.fail(fmt.Sprintf("%d names are above %d", n, limit))
 	}
-	out := make([]string, n)
-	for i := range out {
-		out[i] = r.str()
+	var out []string
+	for range n {
+		if r.err != nil {
+			break
+		}
+		out = append(out, r.str())
 	}
 	return out
 }
