@@ -73,7 +73,7 @@ func attachment(st grab.State, torrentID string, second int) AttachPlacementPara
 	}
 }
 
-func attach(tb testing.TB, s *Store, st grab.State, torrentID string, second int) Committed {
+func attached(tb testing.TB, s *Store, st grab.State, torrentID string, second int) Committed {
 	tb.Helper()
 	done, err := s.AttachPlacement(tb.Context(), attachment(st, torrentID, second))
 	if err != nil {
@@ -85,7 +85,7 @@ func attach(tb testing.TB, s *Store, st grab.State, torrentID string, second int
 func placed(tb testing.TB, s *Store, id string) grab.State {
 	tb.Helper()
 	st := commit(tb, s, created(tb, s, id, grab.ProtocolTorrent, 0), grab.SubmitStarted{At: clockAt(1)})
-	return attach(tb, s, st, torrent, 2).Grab.State
+	return attached(tb, s, st, torrent, 2).Grab.State
 }
 
 func rejected(tb testing.TB, s *Store, id string) grab.State {

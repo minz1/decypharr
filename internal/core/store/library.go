@@ -94,6 +94,9 @@ func (s *Store) PublishLibraryItem(
 			return LibraryItemSnapshot{}, err
 		}
 		for _, placement := range params.Placements {
+			if err = notBeingDeleted(ctx, tx, entityItem, params.ID, placement.Key); err != nil {
+				return LibraryItemSnapshot{}, err
+			}
 			if err = upsertLibraryPlacement(ctx, tx, params.ID, placement); err != nil {
 				return LibraryItemSnapshot{}, err
 			}

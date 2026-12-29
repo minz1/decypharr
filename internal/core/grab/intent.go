@@ -137,7 +137,7 @@ func (i Intent) TargetBucket() string {
 	case IntentArrFail, IntentArrReacquire:
 		return i.Arr + ":" + cmp.Or(i.Provider, "local")
 	case IntentProviderDelete:
-		return i.Target().Provider + ":" + i.Target().AccountID
+		return i.Target().Bucket()
 	case IntentDirCleanup:
 		return "filesystem"
 	}

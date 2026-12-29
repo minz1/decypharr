@@ -71,6 +71,7 @@ func handlers() map[string]handler {
 			return grab.SubmitObserved{At: w.now}
 		})},
 		"attach_placement": {14, false, (*world).attach},
+		"attach_gone":      {2, false, (*world).attachGone},
 		"poll_invalid": {1, true, poll(func(outcome.PlacementContext) outcome.Observation {
 			return outcome.Observation{}
 		})},
@@ -166,6 +167,8 @@ type world struct {
 	removed  map[string]bool
 	library  map[string]bool
 	intents  map[int64]store.OutboxIntent
+	flying   []store.OutboxIntent
+	gone     []grab.State
 	reached  map[grab.Phase]int
 	problems []string
 }
@@ -274,10 +277,11 @@ func (w *world) attach(o op) {
 	if g == nil {
 		return
 	}
-	done, err := w.db.AttachPlacement(w.t.Context(), store.AttachPlacementParams{
-		From: g.state, Provider: provider, AccountID: account, ProviderTorrentID: fmt.Sprintf("T%d", o.v),
-		ProviderPhase: grab.ProviderQueued, AddedAt: w.now, At: w.now,
-	})
+	params := w.attachment(g.state, fmt.Sprintf("T%d", o.v))
+	done, err := w.db.AttachPlacement(w.t.Context(), params)
+	if w.refused(o, torrentKey(params.ProviderTorrentID), err) {
+		return
+	}
 	if err != nil {
 		if _, refused := errors.AsType[*grab.RefusedEventError](err); !refused || g.state.Protocol != grab.ProtocolNZB {
 			w.failf("%v: attach: %v", o, err)
@@ -286,6 +290,51 @@ func (w *world) attach(o op) {
 	}
 	g.held = append(g.held, done.Placement)
 	w.advance(g, done.Grab.State, grab.PlacementAttached{})
+}
+
+func torrentKey(torrentID string) grab.PlacementKey {
+	return grab.PlacementKey{Provider: provider, AccountID: account, ProviderTorrentID: torrentID}
+}
+
+func (w *world) attachment(from grab.State, torrentID string) store.AttachPlacementParams {
+	return store.AttachPlacementParams{
+		From: from, Provider: provider, AccountID: account, ProviderTorrentID: torrentID,
+		ProviderPhase: grab.ProviderQueued, AddedAt: w.now, At: w.now,
+	}
+}
+
+func (w *world) refused(o op, key grab.PlacementKey, err error) bool {
+	deleting := false
+	for _, intent := range w.intents {
+		if intent.Intent.Kind == grab.IntentProviderDelete && intent.State == store.IntentRunning &&
+			intent.Intent.Target() == key {
+			deleting = true
+		}
+	}
+	_, conflict := errors.AsType[*store.ConflictError](err)
+	if conflict != deleting {
+		w.failf("%v: claiming %+v while a delete is running (%v) = %v", o, key, deleting, err)
+	}
+	return conflict
+}
+
+func (w *world) attachGone(o op) {
+	if len(w.gone) == 0 {
+		return
+	}
+	from := w.gone[o.v%len(w.gone)]
+	key := torrentKey(fmt.Sprintf("T%d", o.v))
+	_, err := w.db.AttachPlacement(w.t.Context(), w.attachment(from, key.ProviderTorrentID))
+	if _, missing := errors.AsType[*store.NotFoundError](err); !missing {
+		w.failf("%v: attach to a removed grab = %v, want it not found", o, err)
+	}
+	owed := grab.DeleteOrphanPlacement(from.ID, key, "").DedupeKey()
+	intents, err := w.db.ListIntents(w.t.Context(), store.OutboxFilter{GrabID: from.ID})
+	if err != nil || !slices.ContainsFunc(intents, func(i store.OutboxIntent) bool {
+		return i.Intent.DedupeKey() == owed
+	}) {
+		w.failf("%v: %+v is forgotten at the provider, %v", o, key, err)
+	}
 }
 
 func named(ref grab.PlacementRef) outcome.PlacementContext {
@@ -382,6 +431,7 @@ func (w *world) remove(o op) {
 		w.failf("delete grab = %v, %v", deleted, err)
 	}
 	w.removed[g.state.ID] = true
+	w.gone = append(w.gone, g.state)
 	w.slots[o.slot] = nil
 }
 
@@ -406,7 +456,11 @@ func (w *world) publish(o op) {
 		params.Active = g.state.Active.Key()
 		params.Placements = []store.LibraryPlacement{{Key: params.Active, DownloadedAt: g.state.DownloadedAt}}
 	}
-	if _, err := w.db.PublishLibraryItem(w.t.Context(), params); err != nil {
+	_, err := w.db.PublishLibraryItem(w.t.Context(), params)
+	if params.Active.Named() && w.refused(o, params.Active, err) {
+		return
+	}
+	if err != nil {
 		w.failf("publish: %v", err)
 	}
 	w.library[params.ID] = true
@@ -426,34 +480,66 @@ func (w *world) drain(o op) {
 			intent.CreatedAt.Equal(leased[i-1].CreatedAt) && intent.ID < leased[i-1].ID) {
 			w.failf("leased %d after %d", intent.ID, leased[i-1].ID)
 		}
+		w.intents[intent.ID] = intent
+		if intent.Intent.Kind == grab.IntentProviderDelete {
+			w.contend(o, intent.Intent.Target())
+		}
+	}
+	w.flying = append(w.flying, leased...)
+	if o.v == propVariants-1 {
+		return
+	}
+	for _, intent := range w.flying {
 		w.deliver(o, intent)
 	}
+	w.flying = nil
+}
+
+func (w *world) contend(o op, key grab.PlacementKey) {
+	for _, g := range w.slots {
+		if g != nil {
+			_, err := w.db.AttachPlacement(w.t.Context(), w.attachment(g.state, key.ProviderTorrentID))
+			w.refused(o, key, err)
+		}
+	}
+	_, err := w.db.PublishLibraryItem(w.t.Context(), store.PublishLibraryItemParams{
+		ID: "contended", Protocol: grab.ProtocolTorrent, Name: "Release", Category: "tv", MountPath: "/mnt/contended",
+		Active: key, Placements: []store.LibraryPlacement{{Key: key}}, PublishedAt: w.now,
+	})
+	w.refused(o, key, err)
 }
 
 func (w *world) deliver(o op, intent store.OutboxIntent) {
-	ctx, moved := w.t.Context(), true
-	var err error
+	ctx := w.t.Context()
 	target := intent.Intent.Target()
+	held, _, err := w.db.GetIntent(ctx, intent.ID)
 	references, countErr := w.db.PlacementReferenceCount(ctx,
 		target.Provider, target.AccountID, target.ProviderTorrentID)
+	if err = errors.Join(err, countErr); err != nil {
+		w.failf("deliver %+v: %v", intent, err)
+		return
+	}
+	var moved bool
 	switch {
-	case countErr != nil:
-		err = countErr
 	case intent.Intent.Kind == grab.IntentProviderDelete && references > 0:
 		_, moved, err = w.db.CancelIntent(ctx, intent.ID, "still in use", w.now)
 	case o.v == 0:
 		_, moved, err = w.db.AckIntent(ctx, intent.ID, w.now)
 	case o.v == 1:
 		_, moved, err = w.db.RetryIntent(ctx, intent.ID, w.now.Add(time.Second), "down", w.now)
-	case o.v == 2:
+	default:
 		_, moved, err = w.db.DeadLetterIntent(ctx, intent.ID, "gave up", w.now)
 	}
-	if err != nil || !moved {
-		w.failf("deliver %+v = %v, %v", intent, moved, err)
+	if err != nil || moved != (held.State == store.IntentRunning) {
+		w.failf("deliver %+v = %v, %v; it was %s", intent, moved, err, held.State)
+	}
+	if held.State != store.IntentRunning && intent.Intent.Kind != grab.IntentArrFail {
+		w.failf("%+v became %s while it was delivered", intent, held.State)
 	}
 }
 
 func (w *world) reopen(op) {
+	w.flying = nil
 	if err := w.db.Close(); err != nil {
 		w.failf("close: %v", err)
 	}
@@ -593,7 +679,7 @@ func (w *world) checkPlacements(g *tracked, held store.GrabSnapshot, keys map[st
 func (w *world) checkReferences(grabs []store.GrabSnapshot, items []store.LibraryItemSnapshot) {
 	want := map[grab.PlacementKey]int{}
 	for v := range propVariants {
-		want[grab.PlacementKey{Provider: provider, AccountID: account, ProviderTorrentID: fmt.Sprintf("T%d", v)}] = 0
+		want[torrentKey(fmt.Sprintf("T%d", v))] = 0
 	}
 	for _, held := range grabs {
 		if held.State.Active.Named() {

@@ -337,3 +337,16 @@ func scanIntent(row scanner) (OutboxIntent, error) {
 	out.CreatedAt, out.UpdatedAt = instant(created), instant(updatedAt)
 	return out, nil
 }
+
+func notBeingDeleted(ctx context.Context, tx *sql.Tx, entity, id string, key grab.PlacementKey) error {
+	deleting, err := count(ctx, tx, `SELECT count(*) FROM outbox_intents
+		WHERE kind = 'provider_delete' AND state = 'running' AND target_bucket = :bucket
+			AND :torrent IN (payload_json ->> '$.placement.provider_torrent_id',
+				payload_json ->> '$.library_placement.provider_torrent_id')`,
+		sql.Named("bucket", key.Bucket()), sql.Named("torrent", key.ProviderTorrentID))
+	if err == nil && deleting > 0 {
+		err = &ConflictError{entity, id, fmt.Sprintf(
+			"torrent %q at %q is being deleted", key.ProviderTorrentID, key.Bucket())}
+	}
+	return err
+}

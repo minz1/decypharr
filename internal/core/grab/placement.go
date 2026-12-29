@@ -16,6 +16,8 @@ type PlacementKey struct {
 	ProviderTorrentID string `json:"provider_torrent_id,omitempty"`
 }
 
+func (k PlacementKey) Bucket() string { return k.Provider + ":" + k.AccountID }
+
 func (k PlacementKey) Named() bool {
 	return outcome.PlacementContext{
 		Provider: k.Provider, AccountID: k.AccountID, ProviderTorrentID: k.ProviderTorrentID,

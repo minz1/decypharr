@@ -26,7 +26,7 @@ func TestATorrentGrabSurvivesStorageAtEveryStep(t *testing.T) {
 	t.Parallel()
 	s := memoryStore(t)
 	st := commit(t, s, created(t, s, "g", grab.ProtocolTorrent, 0), grab.SubmitStarted{At: clockAt(1)})
-	done := attach(t, s, st, torrent, 2)
+	done := attached(t, s, st, torrent, 2)
 	if done.Placement.AttemptID() <= 0 || done.Grab.State.Active != done.Placement ||
 		done.Grab.State.Phase != grab.PhaseProvider || len(done.Intents) != 0 {
 		t.Fatalf("attached = %+v", done)
@@ -309,7 +309,7 @@ func TestASubmitThatOutlivesADeleteLeavesNoTorrent(t *testing.T) {
 	s := memoryStore(t)
 	st := commit(t, s, created(t, s, "g", grab.ProtocolTorrent, 0), grab.SubmitStarted{At: clockAt(1)},
 		grab.DeleteRequested{At: clockAt(2)})
-	done := attach(t, s, st, torrent, 3)
+	done := attached(t, s, st, torrent, 3)
 	if done.Grab.State != st || !slices.Equal(statuses(done.Grab), []PlacementStatus{PlacementDropped}) {
 		t.Errorf("a late placement = %+v", done.Grab)
 	}
@@ -328,7 +328,7 @@ func TestResubmittingReplacesThePlacement(t *testing.T) {
 			Placement: st.Active, Observation: outcome.Throttled(seen(), why), At: clockAt(3),
 		}
 		st = commit(t, s, st, throttled, grab.SubmitStarted{At: clockAt(4)})
-		done := attach(t, s, st, torrentID, 5)
+		done := attached(t, s, st, torrentID, 5)
 		if want := []PlacementStatus{PlacementDropped, PlacementQueued}; !slices.Equal(statuses(done.Grab), want) {
 			t.Errorf("resubmitted as %s: placements %q, want %q", torrentID, statuses(done.Grab), want)
 		}
@@ -375,7 +375,7 @@ func TestUnreadableTextStillFailsTheGrab(t *testing.T) {
 	if _, err = s.CreateGrab(t.Context(), st, ""); err != nil {
 		t.Fatal(err)
 	}
-	st = attach(t, s, commit(t, s, st, grab.SubmitStarted{At: clockAt(1)}), torrent, 2).Grab.State
+	st = attached(t, s, commit(t, s, st, grab.SubmitStarted{At: clockAt(1)}), torrent, 2).Grab.State
 	st = commit(t, s, st, grab.ProviderObserved{
 		Placement: st.Active, Observation: outcome.ProviderRejected(seen(), "b\xffd"), At: clockAt(3),
 	})

@@ -54,25 +54,26 @@ func (s *Store) CommitTransition(ctx context.Context, params CommitTransitionPar
 }
 
 func (s *Store) AttachPlacement(ctx context.Context, params AttachPlacementParams) (Committed, error) {
-	return writing(ctx, s, "attach a placement to grab "+params.From.ID, func(tx *sql.Tx) (Committed, error) {
-		current, err := expectGrab(ctx, tx, params.From)
+	type result struct {
+		committed Committed
+		orphaned  bool
+	}
+	what := "attach a placement to grab " + params.From.ID
+	out, err := writing(ctx, s, what, func(tx *sql.Tx) (result, error) {
+		current, found, err := findGrab(ctx, tx, params.From.ID)
 		if err != nil {
-			return Committed{}, err
+			return result{}, err
 		}
-		ref, err := insertPlacement(ctx, tx, params)
-		if err != nil {
-			return Committed{}, err
+		if !found {
+			return result{orphaned: true}, orphan(ctx, tx, params)
 		}
-		next, intents, err := grab.Transition(current.State, grab.PlacementAttached{
-			Placement: ref, AddedAt: params.AddedAt, ProviderPhase: params.ProviderPhase, At: params.At,
-		})
-		if err != nil {
-			return Committed{}, err
-		}
-		out, err := apply(ctx, tx, change{current: current.State, next: next, intents: intents, at: params.At})
-		out.Placement = ref
-		return out, err
+		done, err := attach(ctx, tx, current.State, params)
+		return result{committed: done}, err
 	})
+	if err == nil && out.orphaned {
+		err = fmt.Errorf("%s: %w", what, &NotFoundError{entityGrab, params.From.ID})
+	}
+	return out.committed, err
 }
 
 func expectGrab(ctx context.Context, tx *sql.Tx, from grab.State) (GrabSnapshot, error) {
@@ -80,12 +81,53 @@ func expectGrab(ctx context.Context, tx *sql.Tx, from grab.State) (GrabSnapshot,
 	if err != nil {
 		return GrabSnapshot{}, err
 	}
-	if at := current.State; at.Phase != from.Phase || !at.UpdatedAt.Equal(from.UpdatedAt) {
-		return GrabSnapshot{}, &ConflictError{entityGrab, from.ID, fmt.Sprintf(
+	return current, unchanged(current.State, from)
+}
+
+func unchanged(at, from grab.State) error {
+	if at.Phase != from.Phase || !at.UpdatedAt.Equal(from.UpdatedAt) {
+		return &ConflictError{entityGrab, from.ID, fmt.Sprintf(
 			"it is %s since update %d, not %s since update %d",
 			at.Phase, nanos(at.UpdatedAt), from.Phase, nanos(from.UpdatedAt))}
 	}
-	return current, nil
+	return nil
+}
+
+func (p AttachPlacementParams) key() grab.PlacementKey {
+	return grab.PlacementKey{
+		Provider: p.Provider, AccountID: p.AccountID, ProviderTorrentID: p.ProviderTorrentID,
+	}
+}
+
+func orphan(ctx context.Context, tx *sql.Tx, params AttachPlacementParams) error {
+	_, err := insertIntent(ctx, tx, OutboxIntent{
+		Intent: grab.DeleteOrphanPlacement(params.From.ID, params.key(),
+			"the grab was deleted before the provider returned"),
+		CreatedAt: params.At,
+	})
+	return err
+}
+
+func attach(ctx context.Context, tx *sql.Tx, current grab.State, params AttachPlacementParams) (Committed, error) {
+	if err := unchanged(current, params.From); err != nil {
+		return Committed{}, err
+	}
+	if err := notBeingDeleted(ctx, tx, entityGrab, current.ID, params.key()); err != nil {
+		return Committed{}, err
+	}
+	ref, err := insertPlacement(ctx, tx, params)
+	if err != nil {
+		return Committed{}, err
+	}
+	next, intents, err := grab.Transition(current, grab.PlacementAttached{
+		Placement: ref, AddedAt: params.AddedAt, ProviderPhase: params.ProviderPhase, At: params.At,
+	})
+	if err != nil {
+		return Committed{}, err
+	}
+	out, err := apply(ctx, tx, change{current: current, next: next, intents: intents, at: params.At})
+	out.Placement = ref
+	return out, err
 }
 
 type change struct {
