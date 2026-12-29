@@ -307,7 +307,12 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...Optio
 	instance.initGrace(g.Context())
 
 	if err = instance.init(opts); err != nil {
-		// The group may be stopped already; storage is the one thing New opened that nothing else closes.
+		// The group may be stopped already, so nothing else closes what New opened.
+		if instance.fixer != nil {
+			if closeErr := instance.fixer.repairs.close(); closeErr != nil {
+				_logger.Warn().Err(closeErr).Msg("Failed to close the cooldown store after a failed start")
+			}
+		}
 		if closeErr := strg.Close(); closeErr != nil {
 			_logger.Warn().Err(closeErr).Msg("Failed to close storage after a failed start")
 		}
