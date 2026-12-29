@@ -176,7 +176,7 @@ in
     maxDownloads = lib.mkOption {
       type = lib.types.int;
       default = 0;
-      description = "Concurrent download limit. 0 keeps max_active_downloads from the config (default 5); there is no unlimited setting. Maps to DECYPHARR_MAX_DOWNLOADS.";
+      description = "Concurrent download limit. 0 keeps max_active_downloads from the config (default 5); there is no unlimited setting. Maps to DECYPHARR_MAX_DOWNLOADS, which is set only for a positive value.";
     };
 
     skipPreCache = lib.mkOption {
@@ -252,7 +252,7 @@ in
     yencPureGo = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Use pure-Go yenc decoder instead of the optimised C one. Maps to YENC_PURE_GO=true.";
+      description = "Has no effect: decypharr has no pure-Go yEnc switch. Kept so existing configurations still evaluate; setting it logs a warning.";
     };
 
     # -------------------------------------------------------------------------
@@ -710,7 +710,9 @@ in
       lib.optional (cfg.usenet.maxConcurrentNZB != 0)
         "services.decypharr.usenet.maxConcurrentNZB has no effect: decypharr has no per-NZB processing limit."
       ++ lib.optional cfg.usenet.skipRepair
-        "services.decypharr.usenet.skipRepair has no effect: decypharr does not run par2 repair.";
+        "services.decypharr.usenet.skipRepair has no effect: decypharr does not run par2 repair."
+      ++ lib.optional cfg.yencPureGo
+        "services.decypharr.yencPureGo has no effect: decypharr has no pure-Go yEnc switch.";
 
     # Merge rclone submodule options into settings.mount.rclone so they land
     # in config.json without requiring the user to duplicate them in settings.
@@ -787,7 +789,6 @@ in
         DECYPHARR_ENABLE_WEBDAV_AUTH                 = if cfg.enableWebdavAuth then "true" else "false";
         DECYPHARR_DOWNLOAD_FOLDER                    = cfg.downloadFolder;
         DECYPHARR_REFRESH_INTERVAL                   = cfg.refreshInterval;
-        DECYPHARR_MAX_DOWNLOADS                      = toString cfg.maxDownloads;
         DECYPHARR_SKIP_PRE_CACHE                     = if cfg.skipPreCache then "true" else "false";
         DECYPHARR_ALWAYS_RM_TRACKER_URLS             = if cfg.alwaysRmTrackerUrls then "true" else "false";
         DECYPHARR_RETRIES                            = toString cfg.retries;
@@ -807,6 +808,8 @@ in
         DECYPHARR_MOUNT__DFS__READ_AHEAD_SIZE        = cfg.dfs.readAheadSize;
         DECYPHARR_MOUNT__DFS__DAEMON_TIMEOUT         = cfg.dfs.daemonTimeout;
         DECYPHARR_MOUNT__DFS__UMASK                  = cfg.dfs.umask;
+      } // lib.optionalAttrs (cfg.maxDownloads > 0) {
+        DECYPHARR_MAX_DOWNLOADS                      = toString cfg.maxDownloads;
       } // lib.optionalAttrs (cfg.dfs.uid != 0) {
         DECYPHARR_MOUNT__DFS__UID                    = toString cfg.dfs.uid;
       } // lib.optionalAttrs (cfg.dfs.gid != 0) {
@@ -848,8 +851,6 @@ in
         DECYPHARR_SMB__REQUIRE_SIGNING               = "true";
       } // lib.optionalAttrs cfg.enablePprof {
         ENABLE_PPROF                                 = "1";
-      } // lib.optionalAttrs cfg.yencPureGo {
-        YENC_PURE_GO                                 = "true";
       } // lib.optionalAttrs cfg.fixNzbSizes {
         DECYPHARR_FIX_NZB_SIZES                      = "1";
         # DECYPHARR_SECRET_KEY should be set via environmentFiles — it is a session secret.
