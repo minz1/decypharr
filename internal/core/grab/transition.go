@@ -143,7 +143,7 @@ func providerObserved(st State, ev ProviderObserved, at time.Time) (State, []Int
 	case outcome.ObsDownloading:
 		return advance(st, ProviderDownloading, obs.Progress(), at), nil, ""
 	case outcome.ObsFinalizingNoLinks:
-		return downloaded(st, PhaseAwaitingLinks, ProviderFinalizing, at), nil, ""
+		return downloaded(st, PhaseAwaitingLinks, ProviderFinalizing, at).stall(at), nil, ""
 	case outcome.ObsReady:
 		next := downloaded(st, PhaseActing, ProviderReady, at)
 		next.LinksReadyAt = at
@@ -159,7 +159,9 @@ func providerObserved(st State, ev ProviderObserved, at time.Time) (State, []Int
 		return next, intents, ""
 	case outcome.ObsThrottled:
 		return throttle(st, at), nil, ""
-	case outcome.ObsInvalid, outcome.ObsNotYetVisible, outcome.ObsTransientError, outcome.ObsAccountError:
+	case outcome.ObsNotYetVisible, outcome.ObsTransientError, outcome.ObsAccountError:
+		st.StalledSince = time.Time{}
+	case outcome.ObsInvalid:
 	}
 	return st, nil, ""
 }
@@ -173,13 +175,12 @@ func about(obs outcome.Observation, active PlacementRef) bool {
 
 func advance(st State, phase ProviderPhase, progress float64, at time.Time) State {
 	if st.Phase != PhaseProvider {
-		return st
+		return st.stall(at)
 	}
-	switch {
-	case progress > st.Progress:
+	if progress > st.Progress {
 		st.StalledSince = time.Time{}
-	case st.StalledSince.IsZero():
-		st.StalledSince = at
+	} else {
+		st = st.stall(at)
 	}
 	st.ProviderPhase, st.Progress = phase, progress
 	return st

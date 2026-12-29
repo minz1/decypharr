@@ -75,7 +75,7 @@ func clock(st State) (DeadlineKind, time.Time) {
 	case PhaseProvider:
 		return DeadlineStalled, st.StalledSince
 	case PhaseAwaitingLinks:
-		return DeadlineAwaitingLinks, st.DownloadedAt
+		return DeadlineAwaitingLinks, st.StalledSince
 	case PhaseInvalid, PhaseQueued, PhaseActing, PhaseComplete, PhaseFailed, PhaseDeleting:
 	}
 	return DeadlineNone, time.Time{}

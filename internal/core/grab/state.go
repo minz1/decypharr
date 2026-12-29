@@ -3,6 +3,7 @@ package grab
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -100,7 +101,7 @@ func New(params NewParams) (State, error) {
 }
 
 func instant(t time.Time) (time.Time, bool) {
-	if t.Unix() <= 0 {
+	if t.Unix() <= 0 || t.After(time.Unix(0, math.MaxInt64)) {
 		return time.Time{}, false
 	}
 	return time.Unix(0, t.UnixNano()).UTC(), true
@@ -108,6 +109,13 @@ func instant(t time.Time) (time.Time, bool) {
 
 func (st State) enter(phase Phase, at time.Time) State {
 	st.Phase, st.PhaseSince, st.StalledSince = phase, at, time.Time{}
+	return st
+}
+
+func (st State) stall(at time.Time) State {
+	if st.StalledSince.IsZero() {
+		st.StalledSince = at
+	}
 	return st
 }
 

@@ -279,7 +279,7 @@ func TestTransitionRefusesWhatIsNoEvent(t *testing.T) {
 		"submit_observed":         grab.SubmitObserved{},
 		"placement_attached":      grab.PlacementAttached{},
 		"provider_observed":       grab.ProviderObserved{At: time.Unix(0, 0)},
-		"usenet_ready":            grab.UsenetReady{},
+		"usenet_ready":            grab.UsenetReady{NZBMetaID: "meta", At: time.Date(2263, 1, 1, 0, 0, 0, 0, time.UTC)},
 		"usenet_failed":           grab.UsenetFailed{},
 		"action_completed":        grab.ActionCompleted{},
 		"action_failed":           grab.ActionFailed{},
@@ -350,6 +350,9 @@ func TestNewFreezesTheAdmission(t *testing.T) {
 		"no directory":    {func(p *grab.NewParams) { p.Admission.DownloadDir = "" }, "download root"},
 		"shared directory": {
 			func(p *grab.NewParams) { p.Admission.DownloadDir = "/downloads/tv/Release" }, "does not end in",
+		},
+		"a time past 2262": {
+			func(p *grab.NewParams) { p.At = time.Date(2263, 1, 1, 0, 0, 0, 0, time.UTC) }, "no admission time",
 		},
 		"no action": {func(p *grab.NewParams) { p.Admission.DownloadAction = "" }, "download action"},
 	} {
@@ -503,7 +506,7 @@ func TestProviderObservedFromProvider(t *testing.T) {
 			want.ProviderPhase, want.Progress = grab.ProviderDownloading, 0.5
 		case outcome.ObsFinalizingNoLinks:
 			want.Phase, want.PhaseSince, want.DownloadedAt = grab.PhaseAwaitingLinks, clockAt(9), clockAt(9)
-			want.ProviderPhase, want.Progress = grab.ProviderFinalizing, 1
+			want.ProviderPhase, want.Progress, want.StalledSince = grab.ProviderFinalizing, 1, clockAt(9)
 		case outcome.ObsReady:
 			want.Phase, want.PhaseSince, want.DownloadedAt = grab.PhaseActing, clockAt(9), clockAt(9)
 			want.ProviderPhase, want.Progress, want.LinksReadyAt = grab.ProviderReady, 1, clockAt(9)
@@ -558,7 +561,6 @@ func TestAwaitingLinksKeepsTheFirstDownloadTime(t *testing.T) {
 	st := inPhase(t, grab.PhaseAwaitingLinks)
 	for _, obs := range []outcome.Observation{
 		{}, outcome.FinalizingNoLinks(seen()), outcome.Queued(seen(), 0), outcome.Downloading(seen(), 0.5),
-		outcome.NotYetVisible(seen(), why), outcome.TransientError(seen(), why), outcome.AccountError(seen(), why),
 	} {
 		if next, intents, err := grab.Transition(st, polled(t, 9, obs)); err != nil || next != st || intents != nil {
 			t.Errorf("%v while awaiting links = %+v, %+v, %v; want nothing changed", obs, next, intents, err)
@@ -588,10 +590,68 @@ func TestStalledSinceFollowsProgress(t *testing.T) {
 	}
 	stalled := move(t, st, polled(t, 20, outcome.Downloading(seen(), 0.3)))
 	for _, obs := range []outcome.Observation{
-		outcome.Throttled(seen(), why), outcome.FinalizingNoLinks(seen()), outcome.Ready(seen()),
+		outcome.Throttled(seen(), why), outcome.Ready(seen()), outcome.NotYetVisible(seen(), why),
+		outcome.TransientError(seen(), why), outcome.AccountError(seen(), why),
 	} {
 		if next := move(t, stalled, polled(t, 21, obs)); stalled.StalledSince.IsZero() || !next.StalledSince.IsZero() {
 			t.Errorf("%v left a download stalled since %v as %+v", obs, stalled.StalledSince, next)
+		}
+	}
+}
+
+func TestAnOutageNeverFailsAGrab(t *testing.T) {
+	t.Parallel()
+	p := seen()
+	for _, given := range []struct {
+		phase grab.Phase
+		busy  outcome.Observation
+	}{{grab.PhaseAwaitingLinks, outcome.FinalizingNoLinks(p)}, {grab.PhaseProvider, outcome.Downloading(p, 0)}} {
+		for _, outage := range []outcome.Observation{
+			outcome.TransientError(p, why), outcome.AccountError(p, why), outcome.NotYetVisible(p, why),
+		} {
+			t.Run(given.phase.String()+" "+outage.String(), func(t *testing.T) {
+				t.Parallel()
+				armed := move(t, inPhase(t, given.phase), polled(t, 5, given.busy))
+				checkOutage(t, armed, given.busy, outage)
+			})
+		}
+	}
+}
+
+func checkOutage(tb testing.TB, armed grab.State, busy, outage outcome.Observation) {
+	tb.Helper()
+	deadline, ok := grab.NextDeadline(armed, limits(), time.Time{})
+	if !ok {
+		tb.Fatal("no deadline while the provider answers")
+	}
+	out := move(tb, armed, polled(tb, 6, outage), polled(tb, 90_000, outage))
+	if due, set := grab.NextDeadline(out, limits(), time.Time{}); set || out.Phase != armed.Phase ||
+		out.DownloadedAt != armed.DownloadedAt {
+		tb.Errorf("during the outage %+v is due %+v; want no deadline", out, due)
+	}
+	late, owes, err := grab.Transition(out, grab.DeadlineExpired{Deadline: deadline, At: clockAt(90_001)})
+	if err != nil || late != out || owes != nil {
+		tb.Errorf("the old deadline = %+v, %+v, %v; want nothing changed", late, owes, err)
+	}
+	ready := move(tb, out, polled(tb, 90_002, outcome.Ready(seen())))
+	if ready.Phase != grab.PhaseActing || ready.FailureSeq != 0 {
+		tb.Errorf("ready after the outage = %+v, want it acting", ready)
+	}
+	again := move(tb, out, polled(tb, 90_002, busy))
+	if due, set := grab.NextDeadline(again, limits(), time.Time{}); !set || due.Since != clockAt(90_002) {
+		tb.Errorf("after the outage it is due %+v, want it counted from the first answer", due)
+	}
+}
+
+func TestAwaitingLinksIsTimedWhateverTheProviderAnswers(t *testing.T) {
+	t.Parallel()
+	out := move(t, inPhase(t, grab.PhaseAwaitingLinks), polled(t, 5, outcome.TransientError(seen(), why)))
+	for _, obs := range []outcome.Observation{
+		outcome.FinalizingNoLinks(seen()), outcome.Queued(seen(), 0), outcome.Downloading(seen(), 0.5),
+	} {
+		next := move(t, out, polled(t, 9, obs), polled(t, 12, obs))
+		if next.Phase != grab.PhaseAwaitingLinks || next.StalledSince != clockAt(9) || next.DownloadedAt != clockAt(3) {
+			t.Errorf("%v after an outage = %+v, want the wait counted from 9", obs, next)
 		}
 	}
 }
