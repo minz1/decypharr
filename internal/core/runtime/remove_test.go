@@ -53,6 +53,29 @@ func TestAnItemAGrabStillNeedsIsNotRemoved(t *testing.T) {
 	})
 }
 
+func TestAnItemIsRemovedTogetherWithItsGrabs(t *testing.T) {
+	t.Parallel()
+	simulate(t, nil, func(t *testing.T, h *harness) {
+		id := h.add(torrentOf(hash))
+		after(time.Second)
+		h.expect(id, grab.PhaseComplete)
+		if err := h.runtime.RemoveItemWithGrabs(t.Context(), hash, "deleted in the browser"); err != nil {
+			t.Fatal(err)
+		}
+		after(time.Minute)
+		h.noItem(hash)
+		if left, err := h.runtime.Grabs(t.Context(), store.GrabFilter{}); err != nil || len(left) != 0 {
+			t.Errorf("the grabs left are %+v, %v", left, err)
+		}
+		if got := slices.Compact(h.rd.deletes()); !slices.Equal(got, []string{"R1"}) {
+			t.Errorf("deleted %q", got)
+		}
+		if err := h.runtime.RemoveItemWithGrabs(t.Context(), hash, "again"); !errors.Is(err, runtime.ErrNoLibraryItem) {
+			t.Errorf("removing it again reported %v", err)
+		}
+	})
+}
+
 func TestRemovingTheLastFileRemovesTheItem(t *testing.T) {
 	t.Parallel()
 	simulate(t, nil, func(t *testing.T, h *harness) {

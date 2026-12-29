@@ -5,32 +5,43 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/internal/task"
 )
 
 var (
 	ErrNoLibraryItem = errors.New("the library has no such item")
-	ErrItemInUse     = errors.New("a grab still needs the library item")
+	ErrItemInUse     = store.ErrItemInUse
 )
 
 func (r *Runtime) RemoveLibraryItem(ctx context.Context, itemID, reason string) error {
-	defer r.items.lock(itemID)()
-	item, err := r.removable(ctx, itemID)
-	if err == nil {
-		err = r.removeItem(ctx, item, reason)
-	}
-	if err != nil {
-		return fmt.Errorf("remove library item %s: %w", itemID, err)
+	return r.remove(ctx, store.DeleteLibraryItemParams{ItemID: itemID, Reason: reason})
+}
+
+func (r *Runtime) RemoveItemWithGrabs(ctx context.Context, itemID, reason string) error {
+	return r.remove(ctx, store.DeleteLibraryItemParams{ItemID: itemID, Reason: reason, EveryGrab: true})
+}
+
+func (r *Runtime) RemoveGrabWithItem(ctx context.Context, grabID, itemID, reason string) error {
+	return r.remove(ctx, store.DeleteLibraryItemParams{ItemID: itemID, Reason: reason, GrabIDs: []string{grabID}})
+}
+
+func (r *Runtime) remove(ctx context.Context, params store.DeleteLibraryItemParams) error {
+	defer r.items.lock(params.ItemID)()
+	if err := r.removeItem(ctx, params); err != nil {
+		return fmt.Errorf("remove library item %s: %w", params.ItemID, err)
 	}
 	return nil
 }
 
 func (r *Runtime) RemoveLibraryFile(ctx context.Context, itemID, fileID, reason string) error {
 	defer r.items.lock(itemID)()
-	item, err := r.removable(ctx, itemID)
-	if err == nil {
+	item, found, err := r.store.GetLibraryItem(ctx, itemID)
+	switch {
+	case err != nil:
+	case !found:
+		err = ErrNoLibraryItem
+	default:
 		err = r.removeFile(ctx, item, fileID, reason)
 	}
 	if err != nil {
@@ -39,50 +50,28 @@ func (r *Runtime) RemoveLibraryFile(ctx context.Context, itemID, fileID, reason 
 	return nil
 }
 
-func (r *Runtime) removable(ctx context.Context, itemID string) (store.LibraryItemSnapshot, error) {
-	item, found, err := r.store.GetLibraryItem(ctx, itemID)
-	if err != nil {
-		return store.LibraryItemSnapshot{}, err
-	}
-	if !found {
-		return store.LibraryItemSnapshot{}, ErrNoLibraryItem
-	}
-	grabs, err := r.store.ListGrabs(ctx, store.GrabFilter{})
-	if err != nil {
-		return store.LibraryItemSnapshot{}, err
-	}
-	for _, snapshot := range grabs {
-		st := snapshot.State
-		if st.LookupKey == itemID && st.Phase != grab.PhaseFailed && st.Phase != grab.PhaseDeleting {
-			return store.LibraryItemSnapshot{}, ErrItemInUse
-		}
-	}
-	return item, nil
-}
-
-func (r *Runtime) removeItem(ctx context.Context, item store.LibraryItemSnapshot, reason string) error {
+func (r *Runtime) removeItem(ctx context.Context, params store.DeleteLibraryItemParams) error {
 	bounded, cancel := task.Detached(ctx, r.timing.StoreTimeout)
 	defer cancel()
-	now := r.now()
-	owed := make([]store.OutboxIntent, 0, len(item.Placements))
-	for _, placement := range item.Placements {
-		owed = append(owed, store.OutboxIntent{
-			Intent: grab.DeleteLibraryPlacement(
-				item.ID,
-				fmt.Sprintf("remove:%d", now.UnixNano()),
-				placement.Key,
-				reason,
-			),
-			CreatedAt: now,
-		})
-	}
-	if _, err := r.store.DeleteLibraryItem(bounded, item.ID, owed...); err != nil {
+	params.At = r.now()
+	deleted, err := r.store.DeleteLibraryItem(bounded, params)
+	if err != nil {
 		return err
 	}
-	r.log.Info().Str("item_id", item.ID).Str("name", item.Name).Str("reason", reason).
+	for _, held := range deleted.Grabs {
+		r.commander.Discard(ctx, held)
+		r.woken(held.State.ID)
+	}
+	if !deleted.Found {
+		if len(deleted.Grabs) > 0 {
+			return nil
+		}
+		return ErrNoLibraryItem
+	}
+	r.log.Info().Str("item_id", params.ItemID).Int("grabs", len(deleted.Grabs)).Str("reason", params.Reason).
 		Msg("Removed a library item")
 	r.executor.Wake()
-	r.changes.announce(LibraryChange{Removed: []string{item.ID}})
+	r.changes.announce(LibraryChange{Removed: []string{params.ItemID}})
 	return nil
 }
 
@@ -95,7 +84,7 @@ func (r *Runtime) removeFile(ctx context.Context, item store.LibraryItemSnapshot
 		}
 	}
 	if held && live == 1 {
-		return r.removeItem(ctx, item, reason)
+		return r.removeItem(ctx, store.DeleteLibraryItemParams{ItemID: item.ID, Reason: reason})
 	}
 	bounded, cancel := task.Detached(ctx, r.timing.StoreTimeout)
 	defer cancel()

@@ -265,17 +265,13 @@ func TestDeleteLibraryItem(t *testing.T) {
 	if _, err := s.MarkUnreferenced(t.Context(), "i", clockAt(4)); err != nil {
 		t.Fatal(err)
 	}
-	release := OutboxIntent{
-		Intent: grab.DeleteLibraryPlacement("i", "scan-1", libraryKey("torbox", "T1"), why), CreatedAt: clockAt(9),
-	}
-	broken := release
-	broken.CreatedAt = time.Time{}
-	if deleted, err := s.DeleteLibraryItem(t.Context(), "i", broken); err == nil || deleted {
-		t.Errorf("a delete that cannot store what it owes = %v, %v", deleted, err)
+	if deleted, err := s.DeleteLibraryItem(t.Context(), DeleteLibraryItemParams{ItemID: "i"}); err == nil ||
+		deleted.Found {
+		t.Errorf("a delete that cannot date what it owes = %+v, %v", deleted, err)
 	}
 	for _, want := range []bool{true, false} {
-		if deleted, err := s.DeleteLibraryItem(t.Context(), "i", release); err != nil || deleted != want {
-			t.Errorf("DeleteLibraryItem = %v, %v; want %v", deleted, err, want)
+		if deleted, err := s.DeleteLibraryItem(t.Context(), removal("i")); err != nil || deleted.Found != want {
+			t.Errorf("DeleteLibraryItem = %+v, %v; want %v", deleted, err, want)
 		}
 	}
 	for _, table := range []string{"library_files", "library_placements", "prune_ledger"} {
@@ -284,7 +280,7 @@ func TestDeleteLibraryItem(t *testing.T) {
 		}
 	}
 	owed := listed(t, s, OutboxFilter{ItemID: "i"})
-	if len(owed) != 1 || owed[0].Intent.Target() != libraryKey("torbox", "T1") {
+	if len(owed) != 2 || owed[0].Intent.Reason != why || owed[1].Intent.Kind != grab.IntentProviderDelete {
 		t.Errorf("the outbox holds %q", summary(owed))
 	}
 	if _, found, err := s.GetLibraryFile(t.Context(), "i-a"); err != nil || found {
@@ -381,8 +377,8 @@ func TestAStaleLibraryWriterChangesNothing(t *testing.T) {
 	if owed := listed(t, s, OutboxFilter{}); len(owed) != 0 {
 		t.Errorf("stale writers left %q", summary(owed))
 	}
-	if deleted, delErr := s.DeleteLibraryItem(t.Context(), "i"); delErr != nil || !deleted {
-		t.Fatalf("DeleteLibraryItem = %v, %v", deleted, delErr)
+	if deleted, delErr := s.DeleteLibraryItem(t.Context(), removal("i")); delErr != nil || !deleted.Found {
+		t.Fatalf("DeleteLibraryItem = %+v, %v", deleted, delErr)
 	}
 	wantConflict(t, publishing(clockAt(11), second.UpdatedAt), "a publish after delete")
 	if _, found, getErr := s.GetLibraryItem(t.Context(), "i"); getErr != nil || found {

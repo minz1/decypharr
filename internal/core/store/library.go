@@ -291,20 +291,6 @@ func activateLibrary(
 	return err
 }
 
-func (s *Store) DeleteLibraryItem(ctx context.Context, itemID string, owed ...OutboxIntent) (bool, error) {
-	return writing(ctx, s, "delete library item "+itemID, func(tx *sql.Tx) (bool, error) {
-		_, found, err := findItem(ctx, tx, itemID)
-		if err != nil || !found {
-			return false, err
-		}
-		if err = insertItemIntents(ctx, tx, itemID, owed); err != nil {
-			return false, err
-		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM library_items WHERE id = :id", sql.Named("id", itemID))
-		return err == nil, err
-	})
-}
-
 func insertItemIntents(ctx context.Context, tx *sql.Tx, itemID string, owed []OutboxIntent) error {
 	for _, intent := range owed {
 		if intent.Intent.ItemID != itemID {
@@ -451,6 +437,9 @@ func (s *Store) DeleteLibraryFile(ctx context.Context, params DeleteLibraryFileP
 			})
 			if !held {
 				return &NotFoundError{entityFile, params.FileID}
+			}
+			if err := notInUse(ctx, tx, item.ID); err != nil {
+				return err
 			}
 			if _, err := tx.ExecContext(ctx,
 				"UPDATE library_files SET deleted = 1 WHERE item_id = :item AND file_id = :file",

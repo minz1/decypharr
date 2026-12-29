@@ -252,7 +252,9 @@ func TestVerifyFindsEveryKindOfDifference(t *testing.T) {
 	later := time.Unix(updated+100, 0)
 	for name, damage := range map[string]func(ctx context.Context, db *store.Store, at time.Time) error{
 		"missing item": func(ctx context.Context, db *store.Store, _ time.Time) error {
-			_, err := db.DeleteLibraryItem(ctx, movieHash)
+			_, err := db.DeleteLibraryItem(ctx, store.DeleteLibraryItemParams{
+				ItemID: movieHash, At: later, EveryGrab: true,
+			})
 			return err
 		},
 		"bad flag": func(ctx context.Context, db *store.Store, at time.Time) error {

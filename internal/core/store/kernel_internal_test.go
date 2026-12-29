@@ -167,7 +167,7 @@ func TestEveryOperationReportsAClosedStore(t *testing.T) {
 		"GetLibraryItem":       func() error { _, _, e := s.GetLibraryItem(ctx, "i"); return e },
 		"ListLibraryItems":     func() error { _, e := s.ListLibraryItems(ctx); return e },
 		"GetLibraryFile":       func() error { _, _, e := s.GetLibraryFile(ctx, "f"); return e },
-		"DeleteLibraryItem":    func() error { _, e := s.DeleteLibraryItem(ctx, "i"); return e },
+		"DeleteLibraryItem":    func() error { _, e := s.DeleteLibraryItem(ctx, removal("i")); return e },
 		"SwitchLibraryItem": func() error {
 			_, e := s.SwitchLibraryItem(ctx, SwitchLibraryItemParams{})
 			return e
