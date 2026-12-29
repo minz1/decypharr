@@ -1,0 +1,262 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/state"
+)
+
+type CommitTransitionParams struct {
+	From      grab.State
+	Next      grab.State
+	Intents   []grab.Intent
+	FilesJSON string
+}
+
+type AttachPlacementParams struct {
+	From              grab.State
+	Provider          string
+	AccountID         string
+	ProviderTorrentID string
+	ProviderPhase     grab.ProviderPhase
+	AddedAt           time.Time
+	At                time.Time
+	FilesJSON         string
+}
+
+type Committed struct {
+	Grab      GrabSnapshot
+	Placement grab.PlacementRef
+	Intents   []OutboxIntent
+}
+
+func (s *Store) CommitTransition(ctx context.Context, params CommitTransitionParams) (Committed, error) {
+	from, next := params.From, params.Next
+	return writing(ctx, s, "commit grab "+from.ID, func(tx *sql.Tx) (Committed, error) {
+		current, err := expectGrab(ctx, tx, from)
+		if err != nil {
+			return Committed{}, err
+		}
+		if next.Active.Named() && next.Active != current.State.Active {
+			return Committed{}, errors.New("a new placement is attached with AttachPlacement")
+		}
+		return apply(ctx, tx, change{
+			current: current.State, next: next, intents: params.Intents, files: params.FilesJSON, at: next.UpdatedAt,
+		})
+	})
+}
+
+func (s *Store) AttachPlacement(ctx context.Context, params AttachPlacementParams) (Committed, error) {
+	return writing(ctx, s, "attach a placement to grab "+params.From.ID, func(tx *sql.Tx) (Committed, error) {
+		current, err := expectGrab(ctx, tx, params.From)
+		if err != nil {
+			return Committed{}, err
+		}
+		ref, err := insertPlacement(ctx, tx, params)
+		if err != nil {
+			return Committed{}, err
+		}
+		next, intents, err := grab.Transition(current.State, grab.PlacementAttached{
+			Placement: ref, AddedAt: params.AddedAt, ProviderPhase: params.ProviderPhase, At: params.At,
+		})
+		if err != nil {
+			return Committed{}, err
+		}
+		out, err := apply(ctx, tx, change{current: current.State, next: next, intents: intents, at: params.At})
+		out.Placement = ref
+		return out, err
+	})
+}
+
+func expectGrab(ctx context.Context, tx *sql.Tx, from grab.State) (GrabSnapshot, error) {
+	current, err := mustFindGrab(ctx, tx, from.ID)
+	if err != nil {
+		return GrabSnapshot{}, err
+	}
+	if at := current.State; at.Phase != from.Phase || !at.UpdatedAt.Equal(from.UpdatedAt) {
+		return GrabSnapshot{}, &ConflictError{entityGrab, from.ID, fmt.Sprintf(
+			"it is %s since update %d, not %s since update %d",
+			at.Phase, nanos(at.UpdatedAt), from.Phase, nanos(from.UpdatedAt))}
+	}
+	return current, nil
+}
+
+type change struct {
+	current grab.State
+	next    grab.State
+	intents []grab.Intent
+	files   string
+	at      time.Time
+}
+
+func apply(ctx context.Context, tx *sql.Tx, c change) (Committed, error) {
+	if err := c.check(); err != nil {
+		return Committed{}, err
+	}
+	if err := syncPlacements(ctx, tx, c); err != nil {
+		return Committed{}, err
+	}
+	if err := updateGrab(ctx, tx, c.next); err != nil {
+		return Committed{}, err
+	}
+	if err := cancelSuperseded(ctx, tx, c); err != nil {
+		return Committed{}, err
+	}
+	stored := make([]OutboxIntent, 0, len(c.intents))
+	for _, intent := range c.intents {
+		kept, err := insertIntent(ctx, tx, OutboxIntent{Intent: intent, NextAttemptAt: c.at, CreatedAt: c.at})
+		if err != nil {
+			return Committed{}, err
+		}
+		stored = append(stored, kept)
+	}
+	after, err := mustFindGrab(ctx, tx, c.next.ID)
+	if err != nil {
+		return Committed{}, err
+	}
+	if after.State != c.next {
+		return Committed{}, fmt.Errorf("the state does not survive storage: %+v became %+v", c.next, after.State)
+	}
+	return Committed{Grab: after, Intents: stored}, nil
+}
+
+func (c change) check() error {
+	from, to := c.current, c.next
+	switch {
+	case to.ID != from.ID || to.LookupKey != from.LookupKey || to.Protocol != from.Protocol ||
+		to.ReleaseName != from.ReleaseName || to.Admission != from.Admission || to.CreatedAt != from.CreatedAt:
+		return errors.New("a fact frozen on admission changed")
+	case to.Phase != from.Phase && !state.Legal(grab.Successors, from.Phase, to.Phase):
+		return fmt.Errorf("a grab may not move from %s to %s", from.Phase, to.Phase)
+	case to != from && !to.UpdatedAt.After(from.UpdatedAt):
+		return errors.New("the change does not move the update time")
+	case to.FailureSeq < from.FailureSeq:
+		return errors.New("the failure count went back")
+	}
+	for _, intent := range c.intents {
+		if err := intent.Validate(); err != nil {
+			return err
+		}
+		if intent.GrabID != to.ID {
+			return fmt.Errorf("a %s intent belongs to grab %q", intent.Kind, intent.GrabID)
+		}
+		if intent.Kind == grab.IntentArrFail && !currentFailure(to, intent) {
+			return fmt.Errorf("arr_fail %d does not match the state it is stored with", intent.FailureSeq)
+		}
+	}
+	return c.checkOwed()
+}
+
+func currentFailure(st grab.State, intent grab.Intent) bool {
+	return st.Phase == grab.PhaseFailed && st.FailureSeq == intent.FailureSeq &&
+		st.FailureVerdict == intent.Verdict && st.Admission.OwningArr == intent.Arr
+}
+
+func (c change) checkOwed() error {
+	from, to := c.current, c.next
+	var owed []grab.Intent
+	if to.FailureSeq > from.FailureSeq && to.Admission.OwningArr != "" {
+		owed = append(owed, grab.Intent{Kind: grab.IntentArrFail, GrabID: to.ID, FailureSeq: to.FailureSeq})
+	}
+	deleted := to.Phase == grab.PhaseDeleting && from.Phase != grab.PhaseDeleting
+	if deleted {
+		owed = append(owed, grab.Intent{Kind: grab.IntentDirCleanup, GrabID: to.ID})
+	}
+	condemned := to.FailureSeq > from.FailureSeq && to.FailureVerdict.Kind() == outcome.VerdictProviderRejected
+	if from.Active.Named() && (deleted || condemned) {
+		owed = append(owed, grab.Intent{Kind: grab.IntentProviderDelete, GrabID: to.ID, Placement: from.Active})
+	}
+	for _, debt := range owed {
+		key := debt.DedupeKey()
+		if !slices.ContainsFunc(c.intents, func(i grab.Intent) bool { return i.DedupeKey() == key }) {
+			return fmt.Errorf("the move to %s owes the intent %s", to.Phase, key)
+		}
+	}
+	return nil
+}
+
+func insertPlacement(ctx context.Context, tx *sql.Tx, params AttachPlacementParams) (grab.PlacementRef, error) {
+	if err := dated(params.AddedAt, "add time"); err != nil {
+		return grab.PlacementRef{}, err
+	}
+	files, err := jsonText(params.FilesJSON, emptyList)
+	if err != nil {
+		return grab.PlacementRef{}, err
+	}
+	inserted, err := tx.ExecContext(ctx, `INSERT INTO placements
+			(grab_id, provider, account_id, provider_torrent_id, status, added_at_ns, files_json)
+		VALUES (:grab, :provider, :account, :torrent, 'dropped', :added_at, :files)`,
+		sql.Named("grab", params.From.ID), sql.Named("provider", params.Provider),
+		sql.Named("account", params.AccountID), sql.Named("torrent", params.ProviderTorrentID),
+		sql.Named("added_at", nanos(params.AddedAt)), sql.Named("files", files))
+	if err != nil {
+		return grab.PlacementRef{}, err
+	}
+	attempt, err := inserted.LastInsertId()
+	if err != nil {
+		return grab.PlacementRef{}, err
+	}
+	return grab.NewPlacementRef(params.Provider, params.AccountID, params.ProviderTorrentID, grab.AttemptID(attempt))
+}
+
+func syncPlacements(ctx context.Context, tx *sql.Tx, c change) error {
+	if held := c.current.Active; held.Named() && held != c.next.Active {
+		released := PlacementDropped
+		if c.next.Phase == grab.PhaseFailed {
+			released = PlacementFailed
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE placements SET status = :status WHERE attempt_id = :attempt",
+			sql.Named("status", string(released)), sql.Named("attempt", int64(held.AttemptID()))); err != nil {
+			return err
+		}
+	}
+	files, err := jsonText(c.files, "")
+	if err != nil {
+		return err
+	}
+	if !c.next.Active.Named() {
+		if files != "" {
+			return errors.New("files belong to a held placement")
+		}
+		return nil
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE placements SET status = :status, progress = :progress,
+			downloaded_at_ns = :downloaded_at, links_ready_at_ns = :links_ready_at,
+			files_json = coalesce(nullif(:files, ''), files_json)
+		WHERE attempt_id = :attempt`,
+		sql.Named("status", string(liveStatus(c.next))), sql.Named("progress", c.next.Progress),
+		sql.Named("downloaded_at", nanos(c.next.DownloadedAt)), sql.Named("links_ready_at", nanos(c.next.LinksReadyAt)),
+		sql.Named("files", files), sql.Named("attempt", int64(c.next.Active.AttemptID())))
+	return err
+}
+
+func liveStatus(st grab.State) PlacementStatus {
+	switch st.ProviderPhase {
+	case grab.ProviderDownloading:
+		return PlacementDownloading
+	case grab.ProviderFinalizing, grab.ProviderReady:
+		return PlacementDownloaded
+	case grab.ProviderUnknown, grab.ProviderQueued:
+	}
+	return PlacementQueued
+}
+
+func cancelSuperseded(ctx context.Context, tx *sql.Tx, c change) error {
+	live := ""
+	if c.next.Phase == grab.PhaseFailed {
+		live = grab.Intent{Kind: grab.IntentArrFail, GrabID: c.next.ID, FailureSeq: c.next.FailureSeq}.DedupeKey()
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE outbox_intents SET state = 'cancelled', last_error = :reason,
+			updated_at_ns = :now
+		WHERE kind = 'arr_fail' AND state = 'pending' AND grab_id = :grab AND dedupe_key != :live`,
+		sql.Named("reason", reasonSuperseded), sql.Named("now", nanos(c.at)),
+		sql.Named("grab", c.next.ID), sql.Named("live", live))
+	return err
+}

@@ -1,0 +1,329 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/state"
+)
+
+type IntentState string
+
+const (
+	IntentPending   IntentState = "pending"
+	IntentRunning   IntentState = "running"
+	IntentDone      IntentState = "done"
+	IntentCancelled IntentState = "cancelled"
+	IntentDead      IntentState = "dead"
+)
+
+func IntentSuccessors(s IntentState) []IntentState {
+	switch s {
+	case IntentPending:
+		return []IntentState{IntentRunning, IntentCancelled}
+	case IntentRunning:
+		return []IntentState{IntentPending, IntentDone, IntentCancelled, IntentDead}
+	case IntentDone, IntentCancelled, IntentDead:
+	}
+	return nil
+}
+
+type OutboxIntent struct {
+	ID            int64
+	Intent        grab.Intent
+	State         IntentState
+	Attempts      int
+	NextAttemptAt time.Time
+	LastError     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+}
+
+type OutboxFilter struct {
+	States []IntentState
+	Kinds  []grab.IntentKind
+	GrabID string
+	ItemID string
+}
+
+const (
+	reasonSuperseded = "the grab moved on from this failure"
+	intentColumns    = `id, dedupe_key, payload_json, state, attempts, next_attempt_ns, last_error,
+		created_at_ns, updated_at_ns`
+	selectIntents = `SELECT ` + intentColumns + ` FROM outbox_intents `
+)
+
+func (s *Store) EnqueueIntent(ctx context.Context, intent OutboxIntent) (OutboxIntent, error) {
+	key := intent.Intent.DedupeKey()
+	return writing(ctx, s, "enqueue "+key, func(tx *sql.Tx) (OutboxIntent, error) {
+		if intent.ID != 0 || intent.Attempts != 0 || cmp.Or(intent.State, IntentPending) != IntentPending {
+			return OutboxIntent{}, errors.New("the intent was enqueued before")
+		}
+		if existing, found, err := findIntent(ctx, tx, key); err != nil || found {
+			return existing, err
+		}
+		if gone, err := superseded(ctx, tx, intent.Intent); err != nil || gone {
+			return OutboxIntent{}, firstError(err, &ConflictError{entityIntent, key, reasonSuperseded})
+		}
+		return insertIntent(ctx, tx, intent)
+	})
+}
+
+func (s *Store) LeaseDueIntents(ctx context.Context, now time.Time, limit int) ([]OutboxIntent, error) {
+	return writing(ctx, s, "lease due intents", func(tx *sql.Tx) ([]OutboxIntent, error) {
+		if err := dated(now, "time"); err != nil {
+			return nil, err
+		}
+		if limit <= 0 {
+			return nil, fmt.Errorf("the limit %d leases nothing", limit)
+		}
+		leased, err := collect(ctx, tx, scanIntent, `UPDATE outbox_intents
+			SET state = 'running', attempts = attempts + 1, updated_at_ns = :now
+			WHERE id IN (SELECT id FROM outbox_intents WHERE state = 'pending' AND next_attempt_ns <= :now
+				ORDER BY created_at_ns, id LIMIT :limit)
+			RETURNING `+intentColumns, sql.Named("now", nanos(now)), sql.Named("limit", limit))
+		slices.SortFunc(leased, func(a, b OutboxIntent) int {
+			return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+		})
+		return leased, err
+	})
+}
+
+func (s *Store) NextIntentDueAt(ctx context.Context) (time.Time, bool, error) {
+	due, err := reading(ctx, s, "read the next intent time", func(tx *sql.Tx) (sql.NullInt64, error) {
+		var next sql.NullInt64
+		err := tx.QueryRowContext(ctx,
+			"SELECT min(next_attempt_ns) FROM outbox_intents WHERE state = 'pending'").Scan(&next)
+		return next, err
+	})
+	return instant(due.Int64), due.Valid, err
+}
+
+func (s *Store) RecoverRunningIntents(ctx context.Context, now time.Time) ([]OutboxIntent, error) {
+	return writing(ctx, s, "recover running intents", func(tx *sql.Tx) ([]OutboxIntent, error) {
+		if err := dated(now, "time"); err != nil {
+			return nil, err
+		}
+		running, err := collect(ctx, tx, scanIntent, selectIntents+"WHERE state = 'running' ORDER BY created_at_ns, id")
+		if err != nil {
+			return nil, err
+		}
+		for i := range running {
+			if running[i], err = requeue(ctx, tx, running[i], now, running[i].LastError, now); err != nil {
+				return nil, err
+			}
+		}
+		return running, nil
+	})
+}
+
+func (s *Store) AckIntent(ctx context.Context, id int64, now time.Time) (OutboxIntent, bool, error) {
+	return s.moveIntent(ctx, id, IntentDone, now, func(_ *sql.Tx, held OutboxIntent) (OutboxIntent, error) {
+		return held, nil
+	})
+}
+
+func (s *Store) RetryIntent(
+	ctx context.Context, id int64, nextAttempt time.Time, lastErr string, now time.Time,
+) (OutboxIntent, bool, error) {
+	return s.moveIntent(ctx, id, IntentPending, now, func(tx *sql.Tx, held OutboxIntent) (OutboxIntent, error) {
+		if err := dated(nextAttempt, "next attempt time"); err != nil {
+			return OutboxIntent{}, err
+		}
+		return requeue(ctx, tx, held, nextAttempt, lastErr, now)
+	})
+}
+
+func (s *Store) DeadLetterIntent(
+	ctx context.Context, id int64, lastErr string, now time.Time,
+) (OutboxIntent, bool, error) {
+	return s.moveIntent(ctx, id, IntentDead, now, func(_ *sql.Tx, held OutboxIntent) (OutboxIntent, error) {
+		held.LastError = lastErr
+		return held, nil
+	})
+}
+
+func (s *Store) CancelIntent(
+	ctx context.Context, id int64, reason string, now time.Time,
+) (OutboxIntent, bool, error) {
+	return s.moveIntent(ctx, id, IntentCancelled, now, func(_ *sql.Tx, held OutboxIntent) (OutboxIntent, error) {
+		held.LastError = reason
+		return held, nil
+	})
+}
+
+func (s *Store) GetIntent(ctx context.Context, id int64) (OutboxIntent, bool, error) {
+	found, err := reading(ctx, s, "read intent "+strconv.FormatInt(id, 10), func(tx *sql.Tx) ([]OutboxIntent, error) {
+		return collect(ctx, tx, scanIntent, selectIntents+"WHERE id = :id", sql.Named("id", id))
+	})
+	return first(found, err)
+}
+
+func (s *Store) ListIntents(ctx context.Context, filter OutboxFilter) ([]OutboxIntent, error) {
+	return reading(ctx, s, "list intents", func(tx *sql.Tx) ([]OutboxIntent, error) {
+		states, err := jsonList(filter.States)
+		if err != nil {
+			return nil, err
+		}
+		kinds, err := jsonList(filter.Kinds)
+		if err != nil {
+			return nil, err
+		}
+		return collect(ctx, tx, scanIntent, selectIntents+`
+			WHERE (:states = '[]' OR state IN (SELECT value FROM json_each(:states)))
+				AND (:kinds = '[]' OR kind IN (SELECT value FROM json_each(:kinds)))
+				AND (:grab = '' OR grab_id = :grab) AND (:item = '' OR item_id = :item)
+			ORDER BY created_at_ns, id`,
+			sql.Named("states", states), sql.Named("kinds", kinds),
+			sql.Named("grab", filter.GrabID), sql.Named("item", filter.ItemID))
+	})
+}
+
+func (s *Store) moveIntent(
+	ctx context.Context, id int64, to IntentState, now time.Time,
+	edit func(*sql.Tx, OutboxIntent) (OutboxIntent, error),
+) (OutboxIntent, bool, error) {
+	type result struct {
+		intent OutboxIntent
+		moved  bool
+	}
+	name := strconv.FormatInt(id, 10)
+	out, err := writing(ctx, s, "move intent "+name+" to "+string(to), func(tx *sql.Tx) (result, error) {
+		if err := dated(now, "time"); err != nil {
+			return result{}, err
+		}
+		held, found, err := first(collect(ctx, tx, scanIntent, selectIntents+"WHERE id = :id", sql.Named("id", id)))
+		if err != nil {
+			return result{}, err
+		}
+		if !found {
+			return result{}, &NotFoundError{entityIntent, name}
+		}
+		if !state.Legal(IntentSuccessors, held.State, to) {
+			return result{held, false}, nil
+		}
+		held.State = to
+		if held, err = edit(tx, held); err != nil {
+			return result{}, err
+		}
+		held.UpdatedAt = instant(nanos(now))
+		return result{held, true}, saveIntent(ctx, tx, held)
+	})
+	return out.intent, out.moved, err
+}
+
+func requeue(
+	ctx context.Context, tx *sql.Tx, held OutboxIntent, nextAttempt time.Time, lastErr string, now time.Time,
+) (OutboxIntent, error) {
+	gone, err := superseded(ctx, tx, held.Intent)
+	if err != nil {
+		return OutboxIntent{}, err
+	}
+	held.State, held.NextAttemptAt, held.LastError = IntentPending, instant(nanos(nextAttempt)), lastErr
+	if gone {
+		held.State, held.LastError = IntentCancelled, reasonSuperseded
+	}
+	held.UpdatedAt = instant(nanos(now))
+	return held, saveIntent(ctx, tx, held)
+}
+
+func superseded(ctx context.Context, tx *sql.Tx, intent grab.Intent) (bool, error) {
+	if intent.Kind != grab.IntentArrFail {
+		return false, nil
+	}
+	owed, err := count(ctx, tx,
+		"SELECT count(*) FROM grabs WHERE id = :id AND phase = 'failed' AND failure_seq = :seq",
+		sql.Named("id", intent.GrabID), sql.Named("seq", intent.FailureSeq))
+	return owed == 0, err
+}
+
+func saveIntent(ctx context.Context, tx *sql.Tx, held OutboxIntent) error {
+	_, err := tx.ExecContext(ctx, `UPDATE outbox_intents SET state = :state, next_attempt_ns = :next,
+		last_error = :last_error, updated_at_ns = :updated_at WHERE id = :id`,
+		sql.Named("state", string(held.State)), sql.Named("next", nanos(held.NextAttemptAt)),
+		sql.Named("last_error", held.LastError), sql.Named("updated_at", nanos(held.UpdatedAt)),
+		sql.Named("id", held.ID))
+	return err
+}
+
+func findIntent(ctx context.Context, tx *sql.Tx, key string) (OutboxIntent, bool, error) {
+	return first(collect(ctx, tx, scanIntent, selectIntents+"WHERE dedupe_key = :key", sql.Named("key", key)))
+}
+
+func insertIntent(ctx context.Context, tx *sql.Tx, given OutboxIntent) (OutboxIntent, error) {
+	intent := given.Intent
+	if err := errors.Join(intent.Validate(), dated(given.CreatedAt, "creation time")); err != nil {
+		return OutboxIntent{}, err
+	}
+	payload, err := encodeIntent(intent)
+	if err != nil {
+		return OutboxIntent{}, err
+	}
+	due := given.NextAttemptAt
+	if due.IsZero() {
+		due = given.CreatedAt
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO outbox_intents (kind, dedupe_key, target_bucket, grab_id, item_id,
+			attempt_id, payload_json, state, next_attempt_ns, created_at_ns, updated_at_ns)
+		VALUES (:kind, :key, :bucket, :grab, :item, :attempt, :payload, 'pending', :due, :created_at, :created_at)
+		ON CONFLICT (dedupe_key) DO NOTHING`,
+		sql.Named("kind", string(intent.Kind)), sql.Named("key", intent.DedupeKey()),
+		sql.Named("bucket", intent.TargetBucket()), sql.Named("grab", intent.GrabID),
+		sql.Named("item", intent.ItemID), sql.Named("attempt", int64(intent.Placement.AttemptID())),
+		sql.Named("payload", payload), sql.Named("due", nanos(due)),
+		sql.Named("created_at", nanos(given.CreatedAt))); err != nil {
+		return OutboxIntent{}, err
+	}
+	kept, found, err := findIntent(ctx, tx, intent.DedupeKey())
+	if err == nil && !found {
+		err = &NotFoundError{entityIntent, intent.DedupeKey()}
+	}
+	return kept, err
+}
+
+func encodeIntent(intent grab.Intent) (string, error) {
+	payload, err := json.Marshal(intent)
+	if err != nil {
+		return "", err
+	}
+	if kept, decodeErr := decodeIntent(payload); decodeErr != nil || kept != intent {
+		return "", firstError(decodeErr, errors.New("the intent does not survive storage"))
+	}
+	return string(payload), nil
+}
+
+func decodeIntent(payload []byte) (grab.Intent, error) {
+	var intent grab.Intent
+	err := json.Unmarshal(payload, &intent)
+	return intent, err
+}
+
+func scanIntent(row scanner) (OutboxIntent, error) {
+	var (
+		out                             OutboxIntent
+		key, payload                    string
+		nextAttempt, created, updatedAt int64
+	)
+	if err := row.Scan(&out.ID, &key, &payload, &out.State, &out.Attempts, &nextAttempt, &out.LastError,
+		&created, &updatedAt); err != nil {
+		return OutboxIntent{}, err
+	}
+	intent, err := decodeIntent([]byte(payload))
+	if err != nil {
+		return OutboxIntent{}, fmt.Errorf("decode intent %s: %w", key, err)
+	}
+	if intent.DedupeKey() != key {
+		return OutboxIntent{}, fmt.Errorf("intent %s holds the payload of %s", key, intent.DedupeKey())
+	}
+	out.Intent, out.NextAttemptAt = intent, instant(nextAttempt)
+	out.CreatedAt, out.UpdatedAt = instant(created), instant(updatedAt)
+	return out, nil
+}
