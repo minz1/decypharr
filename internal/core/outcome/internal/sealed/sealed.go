@@ -51,12 +51,13 @@ func (k ObservationKind) String() string {
 
 type PlacementContext struct {
 	Provider          string
+	AccountID         string
 	ProviderTorrentID string
 	AddedAt           time.Time
 }
 
 func (p PlacementContext) Named() bool {
-	return p.Provider != "" && p.ProviderTorrentID != "" && p.ProviderTorrentID != "0"
+	return p.Provider != "" && p.AccountID != "" && p.ProviderTorrentID != "" && p.ProviderTorrentID != "0"
 }
 
 type Observation struct {

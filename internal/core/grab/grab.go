@@ -53,24 +53,27 @@ type AttemptID int64
 
 type PlacementRef struct {
 	provider          string
+	accountID         string
 	providerTorrentID string
 	attemptID         AttemptID
 }
 
-func NewPlacementRef(provider, providerTorrentID string, attemptID AttemptID) (PlacementRef, error) {
-	placement := outcome.PlacementContext{Provider: provider, ProviderTorrentID: providerTorrentID}
-	if !placement.Named() || attemptID <= 0 {
-		return PlacementRef{}, fmt.Errorf(
-			"placement %q/%q attempt %d is unnamed",
-			provider,
-			providerTorrentID,
-			attemptID,
-		)
+func NewPlacementRef(provider, accountID, providerTorrentID string, attemptID AttemptID) (PlacementRef, error) {
+	placement := outcome.PlacementContext{
+		Provider: provider, AccountID: accountID, ProviderTorrentID: providerTorrentID,
 	}
-	return PlacementRef{provider: provider, providerTorrentID: providerTorrentID, attemptID: attemptID}, nil
+	if !placement.Named() || attemptID <= 0 {
+		return PlacementRef{}, fmt.Errorf("placement %q/%q/%q attempt %d is unnamed",
+			provider, accountID, providerTorrentID, attemptID)
+	}
+	return PlacementRef{
+		provider: provider, accountID: accountID, providerTorrentID: providerTorrentID, attemptID: attemptID,
+	}, nil
 }
 
 func (r PlacementRef) Provider() string { return r.provider }
+
+func (r PlacementRef) AccountID() string { return r.accountID }
 
 func (r PlacementRef) ProviderTorrentID() string { return r.providerTorrentID }
 

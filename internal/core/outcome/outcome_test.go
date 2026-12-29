@@ -15,7 +15,12 @@ import (
 const why = "why"
 
 func named() outcome.PlacementContext {
-	return outcome.PlacementContext{Provider: "realdebrid", ProviderTorrentID: "ABC", AddedAt: time.Unix(1, 0)}
+	return outcome.PlacementContext{
+		Provider:          "realdebrid",
+		AccountID:         "main",
+		ProviderTorrentID: "ABC",
+		AddedAt:           time.Unix(1, 0),
+	}
 }
 
 type constructor struct {
@@ -76,17 +81,22 @@ func TestObservationOfAnUnnamedPlacementIsInvalid(t *testing.T) {
 	for _, tc := range constructors() {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := tc.build(outcome.PlacementContext{ProviderTorrentID: "ABC"}); got != (outcome.Observation{}) {
+			if got := tc.build(
+				outcome.PlacementContext{AccountID: "main", ProviderTorrentID: "ABC"},
+			); got != (outcome.Observation{}) {
 				t.Errorf("without a provider = %+v, want the zero value", got)
 			}
 			want := tc.kind
 			if tc.placed {
 				want = outcome.ObsInvalid
 			}
-			for _, id := range []string{"", "0"} {
-				got := tc.build(outcome.PlacementContext{Provider: "realdebrid", ProviderTorrentID: id})
-				if got.Kind() != want {
-					t.Errorf("with torrent id %q = %v, want %v", id, got.Kind(), want)
+			for _, p := range []outcome.PlacementContext{
+				{Provider: "realdebrid", AccountID: "main"},
+				{Provider: "realdebrid", AccountID: "main", ProviderTorrentID: "0"},
+				{Provider: "realdebrid", ProviderTorrentID: "ABC"},
+			} {
+				if got := tc.build(p); got.Kind() != want {
+					t.Errorf("with %+v = %v, want %v", p, got.Kind(), want)
 				}
 			}
 		})
