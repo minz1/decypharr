@@ -268,7 +268,7 @@ func (c *Collector) collectDebrids(ctx context.Context, cfg *config.Config) []de
 			profile = *cached
 		}
 		profile.Name = held.Name
-		stats := debridTypes.Stats{Profile: &profile, Accounts: client.AccountManager().Stats()}
+		stats := debridTypes.Stats{Profile: &profile, Accounts: client.AccountStats()}
 		for _, entry := range entries {
 			if entry.Active.Provider == held.Name {
 				stats.Library.Total++

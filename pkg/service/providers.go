@@ -18,13 +18,6 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/provider/torbox"
 	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
-	legacyalldebrid "github.com/sirrobot01/decypharr/pkg/debrid/providers/alldebrid"
-	legacydebridlink "github.com/sirrobot01/decypharr/pkg/debrid/providers/debridlink"
-	legacypremiumize "github.com/sirrobot01/decypharr/pkg/debrid/providers/premiumize"
-	legacyrealdebrid "github.com/sirrobot01/decypharr/pkg/debrid/providers/realdebrid"
-	legacytorbox "github.com/sirrobot01/decypharr/pkg/debrid/providers/torbox"
-	debridtypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/library"
 	"github.com/sirrobot01/decypharr/pkg/version"
 )
@@ -43,7 +36,7 @@ type debridAccount struct {
 	config    config.Debrid
 	client    provider.Client
 	downloads []provider.Client
-	legacy    debrid.Client
+	info      *DebridClient
 }
 
 func (s *Service) debridAccounts() []debridAccount {
@@ -62,14 +55,12 @@ func (s *Service) debridAccounts() []debridAccount {
 }
 
 func (s *Service) debridAccount(held config.Debrid) (debridAccount, error) {
-	limits := map[string]ratelimit.Limiter{
-		"main":     utils.ParseRateLimit(held.RateLimit),
-		"repair":   utils.ParseRateLimit(held.RateLimit),
-		"download": utils.ParseRateLimit(cmp.Or(held.DownloadRateLimit, held.RateLimit)),
-	}
+	mainLimit := utils.ParseRateLimit(held.RateLimit)
+	downloadLimit := utils.ParseRateLimit(cmp.Or(held.DownloadRateLimit, held.RateLimit))
+	throttle := &request.Throttle{}
 	out := debridAccount{config: held}
 	var err error
-	if out.client, err = s.providerClient(held, held.APIKey, limits["main"]); err != nil {
+	if out.client, err = s.providerClient(held, held.APIKey, mainLimit, throttle); err != nil {
 		return debridAccount{}, err
 	}
 	for _, key := range held.DownloadAPIKeys {
@@ -80,21 +71,26 @@ func (s *Service) debridAccount(held config.Debrid) (debridAccount, error) {
 			out.downloads = append(out.downloads, out.client)
 			continue
 		}
-		extra, extraErr := s.providerClient(held, key, limits["download"])
+		extra, extraErr := s.providerClient(held, key, downloadLimit, &request.Throttle{})
 		if extraErr != nil {
 			return debridAccount{}, extraErr
 		}
 		out.downloads = append(out.downloads, extra)
 	}
-	if out.legacy, err = s.legacyClient(held, limits); err != nil {
+	if out.info, err = s.debridInfo(held, mainLimit, throttle); err != nil {
 		return debridAccount{}, err
 	}
 	return out, nil
 }
 
-func (s *Service) providerClient(held config.Debrid, key string, limit ratelimit.Limiter) (provider.Client, error) {
+func (s *Service) providerClient(
+	held config.Debrid,
+	key string,
+	limit ratelimit.Limiter,
+	throttle *request.Throttle,
+) (provider.Client, error) {
 	options := []request.ClientOption{
-		request.WithThrottle(&request.Throttle{}),
+		request.WithThrottle(throttle),
 		request.WithMaxRetries(s.booted.Retries),
 		request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway),
 		request.WithProxy(held.Proxy),
@@ -126,25 +122,26 @@ func (s *Service) fileAllowed(name string, size int64) bool {
 	return s.Config.Get().ValidateFileAllowed(name, size) == nil
 }
 
-func (s *Service) legacyClient(held config.Debrid, limits map[string]ratelimit.Limiter) (debrid.Client, error) {
-	options := debridtypes.ProviderOptions{
-		Retries:      s.booted.Retries,
-		ValidateFile: func(name string, size int64) error { return s.Config.Get().ValidateFileAllowed(name, size) },
-		Logger:       s.logs.New(held.Name), TLSConfig: s.TLS, Bandwidth: s.Bandwidth,
+func (s *Service) debridInfo(
+	held config.Debrid,
+	limit ratelimit.Limiter,
+	throttle *request.Throttle,
+) (*DebridClient, error) {
+	headers := map[string]string{
+		"Authorization": "Bearer " + held.APIKey,
+		"User-Agent":    cmp.Or(held.UserAgent, "Decypharr/"+version.GetInfo().String()),
 	}
-	switch held.Provider {
-	case realDebrid:
-		return legacyrealdebrid.New(held, limits, options)
-	case allDebrid:
-		return legacyalldebrid.New(held, limits, options)
-	case debridLink:
-		return legacydebridlink.New(held, limits, options)
-	case premium:
-		return legacypremiumize.New(held, limits, options)
-	case torBox:
-		return legacytorbox.New(held, limits, options)
+	options := []request.ClientOption{
+		request.WithHeaders(headers),
+		request.WithThrottle(throttle),
+		request.WithMaxRetries(s.booted.Retries),
+		request.WithRetryableStatus(http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable),
+		request.WithProxy(held.Proxy),
 	}
-	return nil, fmt.Errorf("%w: %q", errUnsupportedDebrid, held.Provider)
+	if limit != nil {
+		options = append(options, request.WithRateLimiter(limit))
+	}
+	return newDebridClient(held, request.New(s.logs.New(held.Name), s.TLS, options...))
 }
 
 func (s *Service) providers() []provider.Client {
