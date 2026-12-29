@@ -107,8 +107,8 @@ func TestPublishLibraryItem(t *testing.T) {
 func TestPublishingAgainKeepsTheItemAndItsBackups(t *testing.T) {
 	t.Parallel()
 	s := memoryStore(t)
-	publish(t, s, published("i"))
-	if _, err := s.MarkLibraryItemBad(t.Context(), "i", true, clockAt(4)); err != nil {
+	first := publish(t, s, published("i"))
+	if _, err := s.MarkLibraryItemBad(t.Context(), "i", true, first.UpdatedAt, clockAt(4)); err != nil {
 		t.Fatal(err)
 	}
 	again := published("i")
@@ -219,8 +219,8 @@ func TestSwitchLibraryPlacement(t *testing.T) {
 func TestMarkLibraryItemBad(t *testing.T) {
 	t.Parallel()
 	s := memoryStore(t)
-	publish(t, s, published("i"))
-	item, err := s.MarkLibraryItemBad(t.Context(), "i", true, clockAt(9), reacquire("i-a", 9))
+	first := publish(t, s, published("i"))
+	item, err := s.MarkLibraryItemBad(t.Context(), "i", true, first.UpdatedAt, clockAt(9), reacquire("i-a", 9))
 	if err != nil || !item.Bad || item.UpdatedAt != clockAt(9) {
 		t.Errorf("marked %+v, %v", item, err)
 	}
@@ -234,23 +234,23 @@ func TestMarkLibraryItemBad(t *testing.T) {
 	}
 	again := reacquire("i-a", 10)
 	again.Intent.Reason = "another reason"
-	if _, err = s.MarkLibraryItemBad(t.Context(), "i", true, clockAt(10), again); err != nil {
+	if item, err = s.MarkLibraryItemBad(t.Context(), "i", true, item.UpdatedAt, clockAt(10), again); err != nil {
 		t.Error(err)
 	}
 	if held := listed(t, s, OutboxFilter{}); len(held) != 1 || held[0].Intent != reacquire("i-a", 9).Intent {
 		t.Errorf("owing the same again left %+v", held)
 	}
-	if item, err = s.MarkLibraryItemBad(t.Context(), "i", false, clockAt(10)); err != nil || item.Bad {
+	if item, err = s.MarkLibraryItemBad(t.Context(), "i", false, item.UpdatedAt, clockAt(10)); err != nil || item.Bad {
 		t.Errorf("cleared %+v, %v", item, err)
 	}
-	_, err = s.MarkLibraryItemBad(t.Context(), "missing", true, clockAt(10))
+	_, err = s.MarkLibraryItemBad(t.Context(), "missing", true, item.UpdatedAt, clockAt(10))
 	wantMissing(t, err, "marking an unknown item")
-	if _, err = s.MarkLibraryItemBad(t.Context(), "i", true, time.Time{}); err == nil {
+	if _, err = s.MarkLibraryItemBad(t.Context(), "i", true, item.UpdatedAt, time.Time{}); err == nil {
 		t.Error("marked without a time")
 	}
 	foreign := reacquire("f", 9)
 	foreign.Intent.ItemID = "other"
-	if _, err = s.MarkLibraryItemBad(t.Context(), "i", true, clockAt(11), foreign); err == nil {
+	if _, err = s.MarkLibraryItemBad(t.Context(), "i", true, item.UpdatedAt, clockAt(11), foreign); err == nil {
 		t.Error("an intent of another item was stored")
 	}
 	if item, _, err = s.GetLibraryItem(t.Context(), "i"); err != nil || item.Bad {
@@ -358,7 +358,10 @@ func TestAStaleLibraryWriterChangesNothing(t *testing.T) {
 		_, switchErr := s.SwitchLibraryPlacement(t.Context(), "i", "realdebrid", "main", torrent, expected, at)
 		return switchErr
 	}
-	_, markErr := s.MarkLibraryItemBad(t.Context(), "i", true, clockAt(8), reacquire("i-a", 8))
+	marking := func(expected, at time.Time) error {
+		_, markErr := s.MarkLibraryItemBad(t.Context(), "i", true, expected, at, reacquire("i-a", 10))
+		return markErr
+	}
 	for name, staleErr := range map[string]error{
 		"a replayed publish":            publishing(clockAt(3), time.Time{}),
 		"a publish of another version":  publishing(clockAt(10), first.UpdatedAt),
@@ -366,7 +369,9 @@ func TestAStaleLibraryWriterChangesNothing(t *testing.T) {
 		"a switch of another version":   switching(first.UpdatedAt, clockAt(10)),
 		"a switch without a version":    switching(time.Time{}, clockAt(10)),
 		"an older switch":               switching(second.UpdatedAt, clockAt(8)),
-		"an older mark":                 markErr,
+		"a mark of another version":     marking(first.UpdatedAt, clockAt(10)),
+		"a mark without a version":      marking(time.Time{}, clockAt(10)),
+		"an older mark":                 marking(second.UpdatedAt, clockAt(8)),
 	} {
 		wantConflict(t, staleErr, name)
 	}
@@ -375,6 +380,13 @@ func TestAStaleLibraryWriterChangesNothing(t *testing.T) {
 	}
 	if owed := listed(t, s, OutboxFilter{}); len(owed) != 0 {
 		t.Errorf("stale writers left %q", summary(owed))
+	}
+	if deleted, delErr := s.DeleteLibraryItem(t.Context(), "i"); delErr != nil || !deleted {
+		t.Fatalf("DeleteLibraryItem = %v, %v", deleted, delErr)
+	}
+	wantConflict(t, publishing(clockAt(11), second.UpdatedAt), "a publish after delete")
+	if _, found, getErr := s.GetLibraryItem(t.Context(), "i"); getErr != nil || found {
+		t.Errorf("stale publish resurrected deleted item: %v, %v", found, getErr)
 	}
 }
 
@@ -392,7 +404,7 @@ func TestAWriteAtTheSameTimeStillMovesTheVersion(t *testing.T) {
 			return s.SwitchLibraryPlacement(t.Context(), "i", "torbox", "main", "T1", at, at)
 		},
 		"mark": func(at time.Time) (LibraryItemSnapshot, error) {
-			return s.MarkLibraryItemBad(t.Context(), "i", true, at)
+			return s.MarkLibraryItemBad(t.Context(), "i", true, at, at)
 		},
 	} {
 		next, err := write(first.UpdatedAt)

@@ -85,7 +85,7 @@ func TestATimePast2262IsRefusedEverywhere(t *testing.T) {
 		"published":    func() error { return publishAt(tooLate(), clockAt(1)) },
 		"library file": func() error { return publishAt(clockAt(9), tooLate()) },
 		"bad": func() error {
-			_, err := s.MarkLibraryItemBad(ctx, "i", true, tooLate())
+			_, err := s.MarkLibraryItemBad(ctx, "i", true, clockAt(3), tooLate())
 			return err
 		},
 		"switch": func() error {

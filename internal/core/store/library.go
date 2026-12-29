@@ -83,6 +83,9 @@ func (s *Store) PublishLibraryItem(
 		if err != nil {
 			return LibraryItemSnapshot{}, err
 		}
+		if !found && !params.ExpectedUpdatedAt.IsZero() {
+			return LibraryItemSnapshot{}, &ConflictError{entityItem, params.ID, "it was deleted"}
+		}
 		if found {
 			if params.PublishedAt, err = params.follow(current); err != nil {
 				return LibraryItemSnapshot{}, err
@@ -215,7 +218,7 @@ func (s *Store) GetLibraryFile(ctx context.Context, fileID string) (LibraryFileS
 }
 
 func (s *Store) MarkLibraryItemBad(
-	ctx context.Context, itemID string, bad bool, updatedAt time.Time, owed ...OutboxIntent,
+	ctx context.Context, itemID string, bad bool, expectedUpdatedAt, updatedAt time.Time, owed ...OutboxIntent,
 ) (LibraryItemSnapshot, error) {
 	return writing(ctx, s, "mark library item "+itemID, func(tx *sql.Tx) (LibraryItemSnapshot, error) {
 		if err := dated(updatedAt, "update time"); err != nil {
@@ -223,6 +226,9 @@ func (s *Store) MarkLibraryItemBad(
 		}
 		item, err := mustFindItem(ctx, tx, itemID)
 		if err != nil {
+			return LibraryItemSnapshot{}, err
+		}
+		if err = item.expect(expectedUpdatedAt); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
 		if updatedAt, err = item.nextUpdate(updatedAt); err != nil {

@@ -160,7 +160,7 @@ func TestEveryOperationReportsAClosedStore(t *testing.T) {
 		"ListLibraryItems":      func() error { _, e := s.ListLibraryItems(ctx); return e },
 		"GetLibraryFile":        func() error { _, _, e := s.GetLibraryFile(ctx, "f"); return e },
 		"DeleteLibraryItem":     func() error { _, e := s.DeleteLibraryItem(ctx, "i"); return e },
-		"MarkLibraryItemBad":    func() error { _, e := s.MarkLibraryItemBad(ctx, "i", true, now); return e },
+		"MarkLibraryItemBad":    func() error { _, e := s.MarkLibraryItemBad(ctx, "i", true, now, now); return e },
 		"EnqueueIntent":         func() error { _, e := s.EnqueueIntent(ctx, OutboxIntent{}); return e },
 		"LeaseDueIntents":       func() error { _, e := s.LeaseDueIntents(ctx, now, 1); return e },
 		"NextIntentDueAt":       func() error { _, _, e := s.NextIntentDueAt(ctx); return e },
