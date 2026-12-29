@@ -411,22 +411,22 @@ func TestAParseThatKeepsRunningOutOfTimeFailsOnceItsRetriesAreUsed(t *testing.T)
 	store := newTestStore(t)
 	synctest.Test(t, func(t *testing.T) {
 		r := newNZBRetryRig(t, store)
-		rounds := 0
+		var rounds atomic.Int32
 		r.m.parseNZBFunc = func(ctx context.Context, _, _ string, _ []byte, _ string) (*parser.Parsed, error) {
-			rounds++
+			rounds.Add(1)
 			return &parser.Parsed{Outcome: missing()}, waitOutBudget(ctx)
 		}
 		const reason = "usenet parse failed: NZB parse ran out of time"
 		r.start()
 		time.Sleep(3 * time.Minute)
 		synctest.Wait()
-		if got := r.lastError(); !strings.HasPrefix(got, reason) || rounds < 2 {
-			t.Fatalf("after %d parses the grab says %q, want it waiting on its time budget", rounds, got)
+		if got := r.lastError(); !strings.HasPrefix(got, reason) || rounds.Load() < 2 {
+			t.Fatalf("after %d parses the grab says %q, want it waiting on its time budget", rounds.Load(), got)
 		}
 		time.Sleep(time.Hour)
 		r.mustBe("nzb-1", grab.PhaseFailed)
-		if rounds != 2*allNZBAttempts {
-			t.Errorf("parsed %d times, want two rounds in each of %d attempts", rounds, allNZBAttempts)
+		if got := rounds.Load(); got != 2*allNZBAttempts {
+			t.Errorf("parsed %d times, want two rounds in each of %d attempts", got, allNZBAttempts)
 		}
 		if got := r.failure(); !strings.HasPrefix(got.Reason, reason) || got.Cause != "" {
 			t.Errorf("failure %+v, want the time budget with no cause", got)
