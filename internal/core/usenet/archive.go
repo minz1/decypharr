@@ -198,7 +198,7 @@ func (l *listing) unlock(level archiveLevel, reader io.ReaderAt) opened {
 func (l *listing) list(level archiveLevel) error {
 	reader := spanReader{base: l.base, spans: level.spans}
 	found := l.unlock(level, reader)
-	if found.trust == keyWrong {
+	if found.trust == keyWrong || found.trust == keyUnproven {
 		return archive.Fail(archive.FaultPassword, "the password does not open the archive")
 	}
 	if found.err != nil {
@@ -330,11 +330,14 @@ func fileType(kind FileKind) meta.FileType {
 }
 
 func (r *run) outputs(c *candidate, found contents) finding {
-	files := found.files
-	if c.sole && len(files) == 1 {
+	sole := c.sole && len(found.files) == 1
+	files := slices.DeleteFunc(found.files, func(f meta.File) bool { return r.rules.refusal(f.Name, f.Size) != "" })
+	if sole && len(files) == 1 {
 		files[0].Name = soleOutputName(c.name, path.Ext(files[0].Name))
+		if r.rules.refusal(files[0].Name, files[0].Size) != "" {
+			files = nil
+		}
 	}
-	files = slices.DeleteFunc(files, func(f meta.File) bool { return r.rules.refusal(f.Name, f.Size) != "" })
 	switch {
 	case len(files) > 0:
 		groups := c.groups()

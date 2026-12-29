@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -19,6 +18,7 @@ const (
 	maxHeaderBytes     = 32 << 20
 	maxBodyBytes       = 512 << 20
 	maxFiles           = 1 << 16
+	maxGroups          = 1024
 	minFileRecord      = 14
 	minSegmentRecord   = 6
 	maxSegments        = 1 << 22
@@ -68,8 +68,14 @@ func (c codec) close() error {
 }
 
 func (c codec) encode(manifest Manifest) ([]byte, error) {
+	if len(manifest.Groups) > maxGroups {
+		return nil, fmt.Errorf("%d groups: %w", len(manifest.Groups), errTooLarge)
+	}
 	segments := 0
 	for _, file := range manifest.Files {
+		if len(file.Groups) > maxGroups {
+			return nil, fmt.Errorf("%d file groups: %w", len(file.Groups), errTooLarge)
+		}
 		segments += len(file.Segments)
 	}
 	if len(manifest.Files) > maxFiles || segments > maxSegments {
@@ -243,7 +249,7 @@ func decodeHeader(buf []byte) (decodedHeader, error) {
 	manifest.TotalSize = r.varint()
 	manifest.DatePosted = r.time()
 	r.span()
-	manifest.Groups = r.strings(math.MaxInt32)
+	manifest.Groups = r.strings(maxGroups)
 	r.boolean()
 	r.varint()
 	r.varint()
@@ -279,7 +285,7 @@ func decodeFile(r *byteReader, f *File) int {
 	f.InternalPath = r.str()
 	f.Size = r.varint()
 	f.StartOffset = r.varint()
-	f.Groups = r.strings(math.MaxInt32)
+	f.Groups = r.strings(maxGroups)
 	f.Type = FileType(r.str())
 	f.Password = r.str()
 	f.Deleted = r.boolean()

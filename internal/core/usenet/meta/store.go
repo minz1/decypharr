@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -24,10 +25,12 @@ const (
 )
 
 type Store struct {
-	dir        string
-	codec      codec
-	mu         sync.Mutex
-	collecting func(string)
+	dir         string
+	codec       codec
+	mu          sync.Mutex
+	activeTemps map[string]struct{}
+	collecting  func(string)
+	beforeSync  func(string)
 }
 
 func Open(dir string) (*Store, error) {
@@ -41,7 +44,7 @@ func Open(dir string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open NZB manifests: %w", err)
 	}
-	return &Store{dir: dir, codec: c}, nil
+	return &Store{dir: dir, codec: c, activeTemps: map[string]struct{}{}}, nil
 }
 
 func (s *Store) Close() error { return s.codec.close() }
@@ -61,29 +64,56 @@ func (s *Store) Write(manifest Manifest) error {
 	return nil
 }
 
-func (s *Store) replace(path string, data []byte) error {
+func (s *Store) createTemp() (*os.File, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	temporary, err := os.CreateTemp(s.dir, temporaryPrefix+"*"+temporarySuffix)
+	if err != nil {
+		return nil, "", err
+	}
+	name := filepath.Base(temporary.Name())
+	s.activeTemps[name] = struct{}{}
+	return temporary, name, nil
+}
+
+func (s *Store) releaseTemp(name string) {
+	s.mu.Lock()
+	delete(s.activeTemps, name)
+	s.mu.Unlock()
+}
+
+func (s *Store) replace(path string, data []byte) error {
+	temporary, tempName, err := s.createTemp()
 	if err != nil {
 		return err
 	}
 	_, writeErr := temporary.Write(data)
+	if writeErr == nil && s.beforeSync != nil {
+		s.beforeSync(temporary.Name())
+	}
 	if writeErr == nil {
 		writeErr = temporary.Sync()
 	}
 	err = errors.Join(writeErr, temporary.Close())
 	if err == nil {
-		err = s.rename(temporary.Name(), path)
+		err = s.rename(temporary.Name(), path, tempName)
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(temporary.Name()))
+		removeErr := os.Remove(temporary.Name())
+		s.releaseTemp(tempName)
+		return errors.Join(err, removeErr)
 	}
 	return syncDir(s.dir)
 }
 
-func (s *Store) rename(from, to string) error {
+func (s *Store) rename(from, to, tempName string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return os.Rename(from, to)
+	err := os.Rename(from, to)
+	if err == nil {
+		delete(s.activeTemps, tempName)
+	}
+	return err
 }
 
 func syncDir(dir string) error {
@@ -236,6 +266,9 @@ func (s *Store) removeOlderThan(name string, cutoff time.Time) (bool, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, active := s.activeTemps[name]; active {
+		return false, nil
+	}
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil

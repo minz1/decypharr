@@ -74,15 +74,49 @@ func List(r io.ReaderAt, vols []archive.Volume, _ string) ([]archive.Entry, erro
 	if err = archive.ReadFull(r, l.tail, l.tailAt); err != nil {
 		return nil, fmt.Errorf("zip: %w", err)
 	}
-	dir, err := l.directory()
-	if err != nil {
-		return nil, fmt.Errorf("zip: %w", err)
-	}
-	entries, err := l.entries(dir)
+	entries, err := l.list()
 	if err != nil {
 		return nil, fmt.Errorf("zip: %w", err)
 	}
 	return entries, nil
+}
+
+func (l *lister) list() ([]archive.Entry, error) {
+	candidates := l.endRecords()
+	if len(candidates) == 0 {
+		return nil, malformed("end record")
+	}
+	var firstErr error
+	hasEmpty := false
+	for _, cand := range candidates {
+		entries, stub, err := l.listCandidate(cand)
+		if err != nil {
+			if archive.FaultOf(err) == 0 {
+				return nil, err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if len(entries) > 0 || stub == 0 {
+			return entries, nil
+		}
+		hasEmpty = true
+	}
+	if hasEmpty {
+		return nil, nil
+	}
+	return nil, firstErr
+}
+
+func (l *lister) listCandidate(cand endCandidate) ([]archive.Entry, int64, error) {
+	l.exact = cand.exact
+	dir, err := l.directoryAt(cand.at)
+	if err != nil {
+		return nil, 0, err
+	}
+	return l.entries(dir)
 }
 
 func malformed(what string) error {
@@ -109,29 +143,37 @@ func (l *lister) bytes(off, n int64) ([]byte, error) {
 	return b, archive.ReadFull(l.r, b, off)
 }
 
-func (l *lister) endRecord() int64 {
+type endCandidate struct {
+	at    int64
+	exact bool
+}
+
+func (l *lister) endRecords() []endCandidate {
+	var exact []endCandidate
 	fallback := -1
 	for i := len(l.tail) - lenEnd; i >= 0; i-- {
 		b := l.tail[i:]
 		if binary.LittleEndian.Uint32(b) != sigEnd {
 			continue
 		}
+		if lenEnd+int(binary.LittleEndian.Uint16(b[endCommentAt:])) == len(b) {
+			exact = append(exact, endCandidate{at: int64(i), exact: true})
+			continue
+		}
 		if fallback < 0 {
 			fallback = i
 		}
-		if lenEnd+int(binary.LittleEndian.Uint16(b[endCommentAt:])) == len(b) {
-			l.exact = true
-			return int64(i)
-		}
 	}
-	return int64(fallback)
+	if len(exact) > 0 {
+		return exact
+	}
+	if fallback >= 0 {
+		return []endCandidate{{at: int64(fallback), exact: false}}
+	}
+	return nil
 }
 
-func (l *lister) directory() (directory, error) {
-	at := l.endRecord()
-	if at < 0 {
-		return directory{}, malformed("end record")
-	}
+func (l *lister) directoryAt(at int64) (directory, error) {
 	b := l.tail[at:]
 	at += l.tailAt
 	dir := directory{
@@ -195,27 +237,27 @@ type header struct {
 	at, packed int64
 }
 
-func (l *lister) entries(dir directory) ([]archive.Entry, error) {
+func (l *lister) entries(dir directory) ([]archive.Entry, int64, error) {
 	declared, placed := l.position(dir.disk, dir.offset, 0)
 	size, fits := archive.Int64(dir.size)
 	if !placed || !fits || size > dir.end || size > maxCentral {
-		return nil, malformed("central directory")
+		return nil, 0, malformed("central directory")
 	}
 	at := dir.end - size
 	stub := at - declared
 	if stub < 0 {
-		return nil, archive.Fail(archive.FaultFormat, "ZIP central directory is before its declared offset")
+		return nil, 0, archive.Fail(archive.FaultFormat, "ZIP central directory is before its declared offset")
 	}
 	l.exact = l.exact && stub == 0
 	b, err := l.bytes(at, size)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	entries, headers, err := l.central(b, dir.count, stub)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return entries, l.locate(entries, headers)
+	return entries, stub, l.locate(entries, headers)
 }
 
 func (l *lister) locate(entries []archive.Entry, headers []header) error {

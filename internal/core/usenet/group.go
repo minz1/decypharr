@@ -53,7 +53,11 @@ func identify(file *postedFile) (groupKey, volume) {
 	vol, volumed := parseVolume(file.name)
 	if volumed && (vol.style == styleNumbered || vol.kind == file.kind) &&
 		(file.kind.archive() || file.kind == KindPlain && vol.style == styleNumbered) {
-		key.base = strings.ToLower(vol.stem)
+		if vol.style == styleNumbered {
+			key.base = splitSet(file.name)
+		} else {
+			key.base = strings.ToLower(vol.stem)
+		}
 		return key, vol
 	}
 	if !file.kind.archive() {

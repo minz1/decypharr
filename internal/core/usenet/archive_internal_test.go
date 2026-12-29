@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"slices"
@@ -320,8 +321,9 @@ func TestAnUnpostedLastVolumeIsNotPublished(t *testing.T) {
 func TestAZIPCommentHoldingAnEndSignatureIsAccepted(t *testing.T) {
 	t.Parallel()
 	for name, comment := range map[string]string{
-		"at its end":    "notes PK\x05\x06",
-		"with a record": "PK\x05\x06" + strings.Repeat("\x00", 18) + "tail",
+		"at its end":         "notes PK\x05\x06",
+		"with a record":      "PK\x05\x06" + strings.Repeat("\x00", 18) + "tail",
+		"fake record at end": "PK\x05\x06" + strings.Repeat("\x00", 18),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -353,5 +355,44 @@ func TestASingleWrongPasswordPublishesNothing(t *testing.T) {
 				t.Fatal("a wrong password is not retryable")
 			}
 		})
+	}
+}
+
+func rar4EncryptedStored(name string, size int) []byte {
+	main := make([]byte, 13)
+	main[2] = 0x73
+	binary.LittleEndian.PutUint16(main[5:], uint16(len(main)))
+	binary.LittleEndian.PutUint16(main[0:], uint16(crc32.ChecksumIEEE(main[2:])))
+
+	head := make([]byte, 32+len(name)+8)
+	head[2] = 0x74
+	binary.LittleEndian.PutUint16(head[3:], 0x8000|0x0004|0x0400)
+	binary.LittleEndian.PutUint16(head[5:], uint16(len(head)))
+	binary.LittleEndian.PutUint32(head[7:], uint32(size))
+	binary.LittleEndian.PutUint32(head[11:], uint32(size))
+	head[24] = 29
+	head[25] = 0x30
+	binary.LittleEndian.PutUint16(head[26:], uint16(len(name)))
+	copy(head[32:], name)
+	binary.LittleEndian.PutUint16(head[0:], uint16(crc32.ChecksumIEEE(head[2:])))
+
+	out := make([]byte, 0, 7+len(main)+len(head)+size)
+	out = append(out, "Rar!\x1a\x07\x00"...)
+	out = append(out, main...)
+	out = append(out, head...)
+	return append(out, make([]byte, size)...)
+}
+
+func TestAnUnprovenEncryptedRAR4EntryIsRejected(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.post("release.rar", rar4EncryptedStored("track.mp3", maxSummedFile+16))
+	got := s.run("Release.nzb", func(r *Request, _ *Config) {
+		r.Password = "wrong"
+		r.Rules.Allowed = []string{"mp3"}
+	})
+	refused(t, got, lockedRelease)
+	if got.Retryable {
+		t.Fatal("an unproven password is not retryable")
 	}
 }

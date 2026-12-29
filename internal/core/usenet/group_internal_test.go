@@ -147,3 +147,31 @@ func TestSameBaseArchivesOfTwoFormatsStayApart(t *testing.T) {
 		}
 	}
 }
+
+func TestSameBaseNumberedArchivesWithSameSniffedKindStayApart(t *testing.T) {
+	t.Parallel()
+	names := []string{"Book.zip.001", "Book.zip.002", "Book.7z.001", "Book.7z.002"}
+	files := make([]*postedFile, len(names))
+	for i, name := range names {
+		files[i] = &postedFile{order: i, name: name, prefix: []byte("PK\x03\x04")}
+		files[i].kind = classify(files[i])
+	}
+	got := map[string]string{}
+	for _, c := range group(files) {
+		members := make([]string, len(c.files))
+		for i, file := range c.files {
+			members[i] = file.name
+		}
+		got[c.kind.String()+" "+strings.Join(members, "+")] = c.fault
+	}
+	keys := slices.Sorted(maps.Keys(got))
+	want := []string{"zip Book.7z.001+Book.7z.002", "zip Book.zip.001+Book.zip.002"}
+	if !slices.Equal(keys, want) {
+		t.Fatalf("groups = %q, want %q", keys, want)
+	}
+	for label, fault := range got {
+		if fault != "" {
+			t.Errorf("%s: fault = %q, want none", label, fault)
+		}
+	}
+}

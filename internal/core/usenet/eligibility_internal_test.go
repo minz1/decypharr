@@ -53,6 +53,13 @@ func TestATailMissCountsOnlyAfterTheContentsAreScreened(t *testing.T) {
 			},
 			func(tb testing.TB, got ran) { refused(tb, got, verdict.ReasonNothingLeft) },
 		},
+		"a sample entry, tail gone on STAT": {
+			"movie-sample.mkv", false,
+			func(s *site, file *upload) {
+				s.source.change(file.ids[len(file.ids)-1:], func(e *served) { e.statGone = true })
+			},
+			func(tb testing.TB, got ran) { refused(tb, got, verdict.ReasonNothingLeft) },
+		},
 		"an unwanted entry, tail needed by the listing": {"setup.exe", true, loseLastArticle, unscreened},
 		"a wanted entry, tail needed by the listing":    {"movie.mkv", true, loseLastArticle, articlesMissing},
 		"a wanted entry, tail gone":                     {"movie.mkv", false, loseLastArticle, articlesMissing},

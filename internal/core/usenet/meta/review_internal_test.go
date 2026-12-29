@@ -50,6 +50,19 @@ func TestReadBoundsWhatItAllocates(t *testing.T) {
 			header := headerWith([]byte{2}, file(maxSegments), file(maxSegments), []byte{1})
 			return crafted(t, store, header, make([]byte, 2*maxSegments*minSegmentRecord), nil)
 		},
+		"too many header groups": func(store *Store) []byte {
+			header := encodeHeader(Manifest{ID: "crafted", Groups: make([]string, maxGroups+1)})
+			columns, ids := encodeSegments(nil)
+			return crafted(t, store, header, columns, ids)
+		},
+		"too many file groups": func(store *Store) []byte {
+			header := encodeHeader(Manifest{
+				ID:    "crafted",
+				Files: []File{{Name: "a.mkv", Groups: make([]string, maxGroups+1)}},
+			})
+			columns, ids := encodeSegments(nil)
+			return crafted(t, store, header, columns, ids)
+		},
 	} {
 		dir := t.TempDir()
 		store := openStore(t, dir)
@@ -90,12 +103,17 @@ func TestReadRefusesAnOversizedFile(t *testing.T) {
 func TestWriteRefusesWhatReadWouldRefuse(t *testing.T) {
 	t.Parallel()
 	store := openStore(t, t.TempDir())
-	manifest := Manifest{ID: "big", Files: make([]File, maxFiles+1)}
-	if err := store.Write(manifest); !errors.Is(err, errTooLarge) {
-		t.Fatalf("Write = %v, want too large", err)
-	}
-	if found, err := store.Exists("big"); found || err != nil {
-		t.Fatalf("Exists = %v, %v", found, err)
+	for name, manifest := range map[string]Manifest{
+		"too many files":       {ID: "big-files", Files: make([]File, maxFiles+1)},
+		"too many groups":      {ID: "big-groups", Groups: make([]string, maxGroups+1)},
+		"too many file groups": {ID: "big-file-groups", Files: []File{{Groups: make([]string, maxGroups+1)}}},
+	} {
+		if err := store.Write(manifest); !errors.Is(err, errTooLarge) {
+			t.Errorf("%s: Write = %v, want too large", name, err)
+		}
+		if found, err := store.Exists(manifest.ID); found || err != nil {
+			t.Errorf("%s: Exists = %v, %v", name, found, err)
+		}
 	}
 }
 
@@ -147,5 +165,39 @@ func TestGCDoesNotDeleteAManifestWrittenWhileItRuns(t *testing.T) {
 	writing.Wait()
 	if found, err := store.Exists("release"); !found || err != nil {
 		t.Fatalf("the manifest written during collection is gone: %v, %v", found, err)
+	}
+}
+
+func TestGCDoesNotDeleteAnActiveTemporaryFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := openStore(t, dir)
+	paused := make(chan string, 1)
+	resume := make(chan struct{})
+	store.beforeSync = func(tempPath string) {
+		old := time.Now().Add(-48 * time.Hour)
+		if err := os.Chtimes(tempPath, old, old); err != nil {
+			t.Error(err)
+		}
+		paused <- tempPath
+		<-resume
+	}
+	var writing sync.WaitGroup
+	var writeErr error
+	writing.Go(func() {
+		writeErr = store.Write(sample("in-flight"))
+	})
+	<-paused
+	removed, err := store.GCOrphans(t.Context(), map[string]bool{}, time.Hour, time.Now())
+	close(resume)
+	writing.Wait()
+	if err != nil || len(removed) != 0 {
+		t.Fatalf("GC removed %v, err = %v", removed, err)
+	}
+	if writeErr != nil {
+		t.Fatalf("Write failed during concurrent GC: %v", writeErr)
+	}
+	if found, existsErr := store.Exists("in-flight"); !found || existsErr != nil {
+		t.Fatalf("manifest missing after write: %v, %v", found, existsErr)
 	}
 }

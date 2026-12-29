@@ -131,6 +131,7 @@ func (r *byteReader) strings(limit int) []string {
 	n := r.count()
 	if n > limit {
 		r.fail(fmt.Sprintf("%d names are above %d", n, limit))
+		return nil
 	}
 	var out []string
 	for range n {
