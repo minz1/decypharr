@@ -49,6 +49,8 @@ func TestJoinURLKeepsBasePathAndSlashes(t *testing.T) {
 		{"http://h:1/sonarr/", []string{"api/v3/command"}, "http://h:1/sonarr/api/v3/command"},
 		{"http://h:1", []string{"/", "webdav"}, "http://h:1/webdav"},
 		{"http://h:1", []string{"/dec/", "webdav"}, "http://h:1/dec/webdav"},
+		{"http://h:1", []string{"/media;hd/", "webdav"}, "http://h:1/media;hd/webdav"},
+		{"http://h:1", []string{"/media,hd/", "webdav"}, "http://h:1/media,hd/webdav"},
 		{"http://h:1", []string{"vfs/forget/"}, "http://h:1/vfs/forget/"},
 		{"http://h:1", []string{"a b", "c#d"}, "http://h:1/a%20b/c%23d"},
 	} {

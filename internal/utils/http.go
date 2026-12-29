@@ -108,20 +108,34 @@ func JoinURL(base string, paths ...string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	u = u.JoinPath()
+	if len(paths) == 0 {
+		return u.String(), nil
+	}
 	var element, query string
 	var hasQuery bool
+	parts := make([]string, 0, len(paths)+1)
+	if u.Path != "" {
+		parts = append(parts, u.Path)
+	}
 	for i := range paths {
 		element = paths[i]
 		if i == len(paths)-1 {
 			element, query, hasQuery = strings.Cut(element, "?")
 		}
-		for segment := range strings.SplitSeq(element, "/") {
-			u = u.JoinPath(url.PathEscape(segment))
+		if element != "" {
+			parts = append(parts, element)
 		}
 	}
-	if strings.HasSuffix(element, "/") {
-		u = u.JoinPath("/")
+	if len(parts) > 0 {
+		joined := path.Join(parts...)
+		if joined != "" && !strings.HasPrefix(joined, "/") && (u.Host != "" || strings.HasPrefix(u.Path, "/")) {
+			joined = "/" + joined
+		}
+		if strings.HasSuffix(element, "/") && !strings.HasSuffix(joined, "/") {
+			joined += "/"
+		}
+		u.Path = joined
+		u.RawPath = ""
 	}
 	if hasQuery {
 		return u.String() + "?" + query, nil
