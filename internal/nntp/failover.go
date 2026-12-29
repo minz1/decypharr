@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/config"
@@ -72,23 +71,10 @@ type failoverState struct {
 	missingBackbones map[string]struct{}
 	unproven         bool
 	acquireFailed    bool
+	transient        error
 }
 
-func hasTimeoutNode(err error) bool {
-	if err == nil {
-		return false
-	}
-	if timedOut(err) {
-		return true
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		return hasTimeoutNode(wrapped.Unwrap())
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		return slices.ContainsFunc(joined.Unwrap(), hasTimeoutNode)
-	}
-	return false
-}
+func hasTimeoutNode(err error) bool { return hasNode(err, timedOut) }
 
 func (s *failoverState) track(provider config.UsenetProvider, outcome attemptOutcome, cmd commandResult, err error) {
 	counts := outcome == attemptExcludeMissing &&
@@ -111,6 +97,13 @@ func (s *failoverState) track(provider config.UsenetProvider, outcome attemptOut
 		}
 		s.missingBackbones[provider.Backbone] = struct{}{}
 	}
+}
+
+func (s *failoverState) withTransient(err error) error {
+	if s.transient == nil || IsTransientError(err) || classifyAttempt(err) != attemptFatal {
+		return err
+	}
+	return fmt.Errorf("%w (after another provider failed: %w)", err, s.transient)
 }
 
 func (s *failoverState) provenMissingEverywhere(providers []config.UsenetProvider) bool {
@@ -229,10 +222,13 @@ func (c *Client) executeState(
 		}
 		lastErr = err
 		ev = lastEvent{kind: eventAttempt, outcome: outcome}
+		if outcome == attemptTransient {
+			st.transient = err
+		}
 		st.track(provider, outcome, cmd, err)
 		delay, fatal := st.record(c, provider, outcome)
 		if fatal {
-			return st.answer(c.providers, lastEvent{kind: eventFatal}), st, err
+			return st.answer(c.providers, lastEvent{kind: eventFatal}), st, st.withTransient(err)
 		}
 		if delay > 0 && sleepCtx(ctx, delay) != nil {
 			return st.answer(c.providers, lastEvent{kind: eventCtx}), st, ctx.Err()
@@ -243,7 +239,7 @@ func (c *Client) executeState(
 	}
 	err := ErrAllProvidersFailed
 	if lastErr != nil {
-		err = fmt.Errorf("%w: %w", ErrAllProvidersFailed, lastErr)
+		err = fmt.Errorf("%w: %w", ErrAllProvidersFailed, st.withTransient(lastErr))
 	}
 	return st.answer(c.providers, ev), st, err
 }

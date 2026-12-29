@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -224,6 +225,36 @@ func IsArticleNotFoundError(err error) bool {
 func IsYencDecodeError(err error) bool {
 	var nntpErr *Error
 	return errors.As(err, &nntpErr) && nntpErr.Type == ErrorTypeYencDecode
+}
+
+func IsTransientError(err error) bool {
+	return hasNode(err, func(node error) bool {
+		typed, ok := errors.AsType[*Error](node)
+		return ok && typed.IsRetryable() || timedOut(node)
+	})
+}
+
+func UnprovenAsTransient(answer Answer, err error) error {
+	if answer.Kind() == AnswerMissing || !IsArticleNotFoundError(err) {
+		return err
+	}
+	return NewConnectionError(fmt.Errorf("article not found, but not every provider could say so: %w", err))
+}
+
+func hasNode(err error, match func(node error) bool) bool {
+	if err == nil {
+		return false
+	}
+	if match(err) {
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return hasNode(wrapped.Unwrap(), match)
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return slices.ContainsFunc(joined.Unwrap(), func(node error) bool { return hasNode(node, match) })
+	}
+	return false
 }
 
 func timedOut(node error) bool {

@@ -907,7 +907,9 @@ func (c *Client) scanEligible(
 			// wait it out, don't surface it.
 			scan.busy++
 		} else {
-			scan.err = err
+			if !IsTransientError(scan.err) {
+				scan.err = err
+			}
 			scan.failed++
 		}
 	}

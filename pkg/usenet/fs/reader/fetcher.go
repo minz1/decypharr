@@ -806,14 +806,10 @@ var errProvenMissing = errors.New("article missing on every provider")
 func ProvenMissing(err error) bool { return errors.Is(err, errProvenMissing) }
 
 func ArticleError(offset, length int64, answer nntp.Answer, err error) error {
-	switch {
-	case !nntp.IsArticleNotFoundError(err):
+	if err = nntp.UnprovenAsTransient(answer, err); !nntp.IsArticleNotFoundError(err) {
 		return err
-	case answer.Kind() == nntp.AnswerMissing:
-		return &MissingSegmentError{Offset: offset, Length: length, Answer: answer, Err: err}
 	}
-	return nntp.NewConnectionError(
-		fmt.Errorf("segment at offset %d not found, but not every provider could say so: %w", offset, err))
+	return &MissingSegmentError{Offset: offset, Length: length, Answer: answer, Err: err}
 }
 
 func (e *MissingSegmentError) Error() string {
