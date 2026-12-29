@@ -1,17 +1,22 @@
 package server
 
 import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/config"
 )
 
-const redactedSecret = "********"
+const (
+	redactedSecret = "********"
+	keyHandleBytes = 4
+)
 
 type secretKind uint8
 
@@ -34,6 +39,7 @@ func globalSecrets(c *config.Config) []secretRef {
 		{"smb.password", &c.SMB.Password, secretOptional},
 		{"mount.external_rclone.rc_password", &c.Mount.ExternalRclone.RCPassword, secretOptional},
 		{"mount.external_rclone.rc_url", &c.Mount.ExternalRclone.RCUrl, secretURL},
+		{"app_url", &c.AppURL, secretURL},
 		{"strm.secret", &c.Strm.Secret, secretRequired},
 	}
 }
@@ -87,34 +93,41 @@ func redactRefs(refs []secretRef) {
 	}
 }
 
-func redactURL(raw string) string {
-	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.User == nil && strings.Contains(raw, "@")) {
-		return redactedSecret
-	}
-	if parsed.User == nil {
-		return raw
-	}
-	userinfo := redactedSecret
-	if _, hasPassword := parsed.User.Password(); hasPassword {
-		userinfo = url.User(parsed.User.Username()).String() + ":" + redactedSecret
-	}
-	parsed.User = nil
-	return strings.Replace(parsed.String(), "//", "//"+userinfo+"@", 1)
+func keyHandle(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return redactedSecret + "#" + hex.EncodeToString(sum[:keyHandleBytes])
 }
 
 func redactKeys(keys []string) []string {
 	redacted := slices.Clone(keys)
 	for i, key := range redacted {
 		if key != "" {
-			redacted[i] = redactedSecret + "#" + strconv.Itoa(i+1)
+			redacted[i] = keyHandle(key)
 		}
 	}
 	return redacted
 }
 
+func restoreKeys(submitted, stored []string) error {
+	for i, handle := range submitted {
+		if !strings.HasPrefix(handle, redactedSecret) {
+			continue
+		}
+		j := slices.IndexFunc(stored, func(key string) bool { return key != "" && keyHandle(key) == handle })
+		if j < 0 {
+			return missingSecret()
+		}
+		submitted[i] = stored[j]
+	}
+	return nil
+}
+
 func missingSecret() error {
 	return errors.New("there is no stored value behind the placeholder; enter the secret again")
+}
+
+func movedSecret() error {
+	return errors.New("its destination or account changed, so the stored secret is not reused; enter it again")
 }
 
 func restoreRefs(next, stored []secretRef) error {
@@ -142,57 +155,15 @@ func restoreSecret(submitted, stored string, kind secretKind) (string, error) {
 	return stored, nil
 }
 
-func restoreURL(submitted, stored string) (string, error) {
-	if !strings.Contains(submitted, redactedSecret) {
-		return submitted, nil
-	}
-	if stored != "" && submitted == redactURL(stored) {
-		return stored, nil
-	}
-	edited, editedErr := url.Parse(submitted)
-	old, oldErr := url.Parse(stored)
-	if editedErr != nil || oldErr != nil || edited.User == nil || old.User == nil {
-		return "", missingSecret()
-	}
-	password, hasPassword := edited.User.Password()
-	oldPassword, oldHasPassword := old.User.Password()
-	switch {
-	case password == redactedSecret && oldHasPassword:
-		edited.User = url.UserPassword(edited.User.Username(), oldPassword)
-	case !hasPassword && edited.User.Username() == redactedSecret && !oldHasPassword:
-		edited.User = old.User
-	default:
-		return "", missingSecret()
-	}
-	return edited.String(), nil
-}
-
-func restoreKeys(submitted, stored []string) error {
-	for i, key := range submitted {
-		suffix, redacted := strings.CutPrefix(key, redactedSecret)
-		if !redacted {
-			continue
-		}
-		index := i
-		if number, numbered := strings.CutPrefix(suffix, "#"); numbered {
-			position, err := strconv.Atoi(number)
-			if err != nil {
-				return missingSecret()
-			}
-			index = position - 1
-		}
-		if index < 0 || index >= len(stored) {
-			return missingSecret()
-		}
-		submitted[i] = stored[index]
-	}
-	return nil
-}
-
 func carriesPlaceholder(refs []secretRef) bool {
 	return slices.ContainsFunc(refs, func(ref secretRef) bool {
 		return strings.Contains(*ref.value, redactedSecret)
 	})
+}
+
+func movedFrom(next, stored string) bool {
+	resolved, err := restoreURL(next, stored)
+	return err == nil && destination(resolved) != destination(stored)
 }
 
 type itemTier[T any] struct {
@@ -203,8 +174,12 @@ type itemTier[T any] struct {
 type itemRules[T any] struct {
 	tiers    []itemTier[T]
 	redacted func(T) bool
+	unbind   func(next T, kept *T)
 	restore  func(next, stored *T) error
+	lost     func(next, old T) bool
 }
+
+func debridProvider(d config.Debrid) string { return cmp.Or(d.Provider, d.Name) }
 
 func debridRules() itemRules[config.Debrid] {
 	redacted := func(d config.Debrid) bool {
@@ -219,6 +194,14 @@ func debridRules() itemRules[config.Debrid] {
 			{key: func(d config.Debrid) string { return d.Provider }, applies: redacted},
 		},
 		redacted: redacted,
+		unbind: func(next config.Debrid, kept *config.Debrid) {
+			if debridProvider(next) != debridProvider(*kept) {
+				kept.APIKey, kept.DownloadAPIKeys = "", nil
+			}
+			if movedFrom(next.RcURL, kept.RcURL) {
+				kept.RcPass = ""
+			}
+		},
 		restore: func(next, stored *config.Debrid) error {
 			err := restoreRefs(debridSecrets(next), debridSecrets(stored))
 			if err == nil {
@@ -229,48 +212,115 @@ func debridRules() itemRules[config.Debrid] {
 			}
 			return nil
 		},
+		lost: func(next, old config.Debrid) bool {
+			return debridProvider(next) != debridProvider(old) && old.APIKey != "" && next.APIKey == ""
+		},
 	}
 }
 
 func arrRules() itemRules[config.Arr] {
 	redacted := func(a config.Arr) bool { return carriesPlaceholder(arrSecrets(&a)) }
+	named := func(name, host string) string {
+		if name == "" || host == "" {
+			return ""
+		}
+		return name + "\x00" + host
+	}
 	return itemRules[config.Arr]{
 		tiers: []itemTier[config.Arr]{
-			{key: func(a config.Arr) string { return a.Name }},
+			{key: func(a config.Arr) string { return named(a.Name, redactURL(a.Host)) }},
 			{
 				key:     func(a config.Arr) string { return redactURL(a.Host) },
 				applies: func(a config.Arr) bool { return a.Host != "" && (a.Token == "" || redacted(a)) },
 			},
+			{key: func(a config.Arr) string {
+				if a.Host == "" {
+					return ""
+				}
+				return named(a.Name, destination(a.Host))
+			}},
+			{
+				key:     func(a config.Arr) string { return a.Name },
+				applies: func(a config.Arr) bool { return a.Host == "" || a.Token != "" && !redacted(a) },
+			},
 		},
 		redacted: redacted,
+		unbind: func(next config.Arr, kept *config.Arr) {
+			if movedFrom(next.Host, kept.Host) {
+				kept.Token = ""
+			}
+		},
 		restore: func(next, stored *config.Arr) error {
 			if err := restoreRefs(arrSecrets(next), arrSecrets(stored)); err != nil {
 				return fmt.Errorf("arr %q: %w", next.Name, err)
 			}
 			return nil
 		},
+		lost: func(next, old config.Arr) bool {
+			return destination(next.Host) != destination(old.Host) && old.Token != "" && next.Token == ""
+		},
 	}
+}
+
+func providerIdentity(p config.UsenetProvider) string {
+	if p.Host == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s:%d/%t/%s", strings.ToLower(p.Host), p.Port, p.SSL, p.Username)
 }
 
 func providerRules() itemRules[config.UsenetProvider] {
 	return itemRules[config.UsenetProvider]{
 		tiers: []itemTier[config.UsenetProvider]{
-			{key: func(p config.UsenetProvider) string {
-				if p.Host == "" {
-					return ""
-				}
-				return p.ID()
-			}},
+			{key: providerIdentity},
 			{key: func(p config.UsenetProvider) string { return p.Host }},
 		},
 		redacted: func(p config.UsenetProvider) bool { return carriesPlaceholder(providerSecrets(&p)) },
+		unbind: func(next config.UsenetProvider, kept *config.UsenetProvider) {
+			if providerIdentity(next) != providerIdentity(*kept) {
+				kept.Password = ""
+			}
+		},
 		restore: func(next, stored *config.UsenetProvider) error {
 			if err := restoreRefs(providerSecrets(next), providerSecrets(stored)); err != nil {
 				return fmt.Errorf("usenet provider %q: %w", next.Host, err)
 			}
 			return nil
 		},
+		lost: func(next, old config.UsenetProvider) bool {
+			return providerIdentity(next) != providerIdentity(old) && old.Password != "" && next.Password == ""
+		},
 	}
+}
+
+func retireLegacyCredentials(current, next *config.Config) error {
+	legacy := map[string]string{}
+	if current.Notifications.WebhookURL != "" && next.Notifications.WebhookURL == "" {
+		legacy["discord_webhook_url"] = ""
+	}
+	if current.Notifications.CallbackURL != "" && next.Notifications.CallbackURL == "" {
+		legacy["callback_url"] = ""
+	}
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		return err
+	}
+	if err = json.Unmarshal(data, next); err != nil {
+		return err
+	}
+	before, after := current.Mount.ExternalRclone, next.Mount.ExternalRclone
+	for i := range next.Debrids {
+		if before.RCUrl != "" && after.RCUrl == "" {
+			next.Debrids[i].RcURL = ""
+		}
+		if before.RCUsername != "" && after.RCUsername == "" {
+			next.Debrids[i].RcUser = ""
+		}
+		if before.RCPassword != "" && after.RCPassword == "" {
+			next.Debrids[i].RcPass = ""
+		}
+	}
+	return nil
 }
 
 func matchItems[T any](old, submitted []T, rules itemRules[T]) []int {

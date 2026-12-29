@@ -111,7 +111,7 @@ const legacyNoEditSave = {
       add_samples: false,
       user_agent: "",
       limit: 0,
-      download_api_keys: ["********#1"],
+      download_api_keys: ["********#2c70e12b"],
       torrents_refresh_interval: "10m",
       download_links_refresh_interval: "5m",
       auto_expire_links_after: "3d",

@@ -272,7 +272,9 @@ func restoreSetupPassword(stored []config.UsenetProvider, next *config.UsenetPro
 	if next.Password != redactedSecret {
 		return nil
 	}
-	i := slices.IndexFunc(stored, func(p config.UsenetProvider) bool { return p.Host == next.Host })
+	i := slices.IndexFunc(stored, func(p config.UsenetProvider) bool {
+		return providerIdentity(p) == providerIdentity(*next)
+	})
 	if i < 0 || stored[i].Password == "" {
 		return fmt.Errorf("usenet password: %w", missingSecret())
 	}

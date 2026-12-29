@@ -846,6 +846,9 @@ func secretCases() []secretCase {
 		{"callback url", []any{"notifications", "callback_url"},
 			func(v *c) string { return v.Notifications.CallbackURL },
 			"http://callback.test/leak-callback", "http://callback.test/new", false},
+		{"app url credentials", []any{"app_url"},
+			func(v *c) string { return v.AppURL },
+			"http://app:leak-app@dec.test/?token=leak-app-token", "http://app:new@dec.test/?token=next", false},
 		{"strm secret", []any{"strm", "secret"},
 			func(v *c) string { return v.Strm.Secret }, "leak-strm", "new-strm", true},
 	}
@@ -876,6 +879,7 @@ func seedSecrets(cfg *config.Config) {
 	cfg.Notifications.WebhookURL = values["webhook url"]
 	cfg.Notifications.CallbackURL = values["callback url"]
 	cfg.Strm.Secret = values["strm secret"]
+	cfg.AppURL = values["app url credentials"]
 	deprecated := `{"discord_webhook_url":"https://d.test/leak-old","callback_url":"http://c.test/leak-old"}`
 	if err := json.Unmarshal([]byte(deprecated), cfg); err != nil {
 		panic(err)
@@ -949,8 +953,8 @@ func TestGetConfigNeverLeaksSecrets(t *testing.T) {
 	if strings.Contains(body, "leak-") {
 		t.Fatalf("GET /api/config leaks a secret: %s", body)
 	}
-	if !strings.Contains(body, `"api_token": "********"`) || !strings.Contains(body, `"********#2"`) ||
-		!strings.Contains(body, "http://user:********@proxy.test:8080") {
+	if !strings.Contains(body, `"api_token": "********"`) || !strings.Contains(body, keyHandle("leak-dl-two")) ||
+		!strings.Contains(body, "http://********:********@proxy.test:8080") {
 		t.Fatalf("GET /api/config lacks the placeholders: %s", body)
 	}
 	for _, c := range secretCases() {
@@ -996,7 +1000,7 @@ func TestSaveKeepsAndRotatesEverySecret(t *testing.T) {
 
 func TestSecretLookingConfigFieldsAreRedacted(t *testing.T) {
 	t.Parallel()
-	looksSecret := regexp.MustCompile(`(?i)(api_keys?|token|pass|secret|webhook|callback|proxy|rc_url|host)`)
+	looksSecret := regexp.MustCompile(`(?i)(api_keys?|token|pass|secret|webhook|callback|proxy|rc_url|host|app_url)`)
 	public := map[string]bool{
 		"usenet.providers[].host": true, "repair.breaker_percent": true, "auth_token_only": true,
 	}
@@ -1061,8 +1065,8 @@ func listOf(v map[string]any, keys ...string) []any {
 	return list
 }
 
-func objectAt(list []any, i int) map[string]any {
-	object, _ := list[i].(map[string]any)
+func firstObject(list []any) map[string]any {
+	object, _ := list[0].(map[string]any)
 	return object
 }
 
@@ -1108,7 +1112,7 @@ func TestSaveMatchesRedactedItems(t *testing.T) {
 		},
 		"renamed": {
 			edit: func(v map[string]any) {
-				objectAt(listOf(v, "debrids"), 0)["name"] = "rd2"
+				firstObject(listOf(v, "debrids"))["name"] = "rd2"
 				for _, item := range listOf(v, "arrs") {
 					object, _ := item.(map[string]any)
 					if object["name"] == "sonarr" {
@@ -1133,11 +1137,11 @@ func TestSaveMatchesRedactedItems(t *testing.T) {
 	}
 }
 
-func TestSaveKeepsDownloadKeysByPlaceholderNumber(t *testing.T) {
+func TestSaveKeepsDownloadKeysByTheirHandle(t *testing.T) {
 	t.Parallel()
 	server, store := seededServer(t, twoOfEach)
 	body := editConfigBody(t, getConfigBody(t, server), func(v map[string]any) {
-		objectAt(listOf(v, "debrids"), 0)["download_api_keys"] = []any{"********#3", "d", "********#1"}
+		firstObject(listOf(v, "debrids"))["download_api_keys"] = []any{keyHandle("c"), "d", keyHandle("a")}
 	})
 	postConfig(t, server, body)
 	if got := store.Get().Debrids[0].DownloadAPIKeys; !slices.Equal(got, []string{"c", "d", "a"}) {
@@ -1195,7 +1199,7 @@ func TestSetupKeepsRedactedSecrets(t *testing.T) {
 	cfg.Debrids = []config.Debrid{
 		{Name: "realdebrid", Provider: "realdebrid", APIKey: "rd-key", DownloadAPIKeys: []string{"dl"}},
 	}
-	cfg.Usenet.Providers = []config.UsenetProvider{{Host: "news.test", Password: "nntp"}}
+	cfg.Usenet.Providers = []config.UsenetProvider{{Host: "news.test", Port: 563, Password: "nntp"}}
 	req := &SetupCompleteRequest{}
 	req.Debrid.Provider, req.Debrid.APIKey = "realdebrid", redactedSecret
 	req.Usenet.Host, req.Usenet.Port, req.Usenet.Password = "news.test", 563, redactedSecret

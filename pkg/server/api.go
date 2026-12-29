@@ -56,7 +56,7 @@ func (s *Server) handleGetArrs(w http.ResponseWriter, _ *http.Request) {
 	for _, instance := range instances {
 		views = append(views, arrView{
 			Name:             instance.Name,
-			Host:             instance.Host,
+			Host:             redactURL(instance.Host),
 			Type:             instance.Type,
 			SkipRepair:       instance.SkipRepair,
 			DownloadUncached: instance.DownloadUncached,
@@ -181,6 +181,9 @@ func (s *Server) handleGetTorrents(w http.ResponseWriter, r *http.Request) {
 	allTorrents := make([]*dashboardTorrent, len(views))
 	for i := range views {
 		views[i].Entry.Sanitize()
+		if views[i].Entry.CallbackURL != "" {
+			views[i].Entry.CallbackURL = redactedSecret
+		}
 		p := grab.Project(views[i].State, views[i].Entry.Progress)
 		allTorrents[i] = &dashboardTorrent{Entry: &views[i].Entry, Phase: views[i].State.Phase.String(), Label: p.Label,
 			Deadline: newDeadlineView(views[i].Deadline),
@@ -454,17 +457,33 @@ func prepareConfigUpdate(current *config.Config, body []byte, liveArrs ...config
 	next.Auth = current.Auth
 	next.SessionSecret = current.SessionSecret
 	next.UseAuth = current.UseAuth
-	validArrs := make([]config.Arr, 0, len(next.Arrs))
-	for _, a := range next.Arrs {
-		if a.Name != "" && a.Host != "" && a.Token != "" {
-			validArrs = append(validArrs, a)
-		}
+	if next.Arrs, err = completeArrs(current.Arrs, next.Arrs); err != nil {
+		return config.Config{}, err
 	}
-	next.Arrs = validArrs
+	if retireErr := retireLegacyCredentials(current, &next); retireErr != nil {
+		return config.Config{}, retireErr
+	}
 	if checkErr := next.CheckLoadable(); checkErr != nil {
 		return config.Config{}, checkErr
 	}
 	return next, nil
+}
+
+func completeArrs(stored, submitted []config.Arr) ([]config.Arr, error) {
+	complete := make([]config.Arr, 0, len(submitted))
+	for _, a := range submitted {
+		alreadyStored := slices.ContainsFunc(stored, func(old config.Arr) bool {
+			return old.Name == a.Name && old.Host == a.Host && old.Token == a.Token
+		})
+		switch {
+		case a.Name != "" && a.Host != "" && a.Token != "":
+			complete = append(complete, a)
+		case a.Name == "" && a.Host == "" && a.Token == "":
+		case !alreadyStored:
+			return nil, fmt.Errorf("arr %q needs a name, a host and an API token", a.Name)
+		}
+	}
+	return complete, nil
 }
 
 // applyLiveConfig pushes a saved config that needs no restart into the
@@ -501,7 +520,13 @@ func mergeConfigUpdate(current *config.Config, update io.Reader, liveArrs ...con
 	if decodeErr := json.Unmarshal(body, merged); decodeErr != nil {
 		return config.Config{}, decodeErr
 	}
-	if restoreErr := restoreRefs(globalSecrets(merged), globalSecrets(current)); restoreErr != nil {
+	held := current
+	if movedFrom(merged.Mount.ExternalRclone.RCUrl, current.Mount.ExternalRclone.RCUrl) {
+		if held, merged, err = decodeWithoutRCPassword(current, body); err != nil {
+			return config.Config{}, err
+		}
+	}
+	if restoreErr := restoreRefs(globalSecrets(merged), globalSecrets(held)); restoreErr != nil {
 		return config.Config{}, restoreErr
 	}
 	// encoding/json decodes an array into a slice's existing elements by
@@ -542,6 +567,22 @@ func mergeConfigUpdate(current *config.Config, update io.Reader, liveArrs ...con
 	return *merged, nil
 }
 
+func decodeWithoutRCPassword(current *config.Config, body []byte) (*config.Config, *config.Config, error) {
+	held, err := current.Clone()
+	if err != nil {
+		return nil, nil, fmt.Errorf("copy current config: %w", err)
+	}
+	held.Mount.ExternalRclone.RCPassword = ""
+	merged, err := held.Clone()
+	if err != nil {
+		return nil, nil, fmt.Errorf("copy current config: %w", err)
+	}
+	if err = json.Unmarshal(body, merged); err != nil {
+		return nil, nil, err
+	}
+	return held, merged, nil
+}
+
 func withLiveArrs(configured, live []config.Arr) []config.Arr {
 	for _, instance := range live {
 		i := slices.IndexFunc(configured, func(a config.Arr) bool { return a.Name == instance.Name })
@@ -549,7 +590,9 @@ func withLiveArrs(configured, live []config.Arr) []config.Arr {
 			configured = append(configured, instance)
 			continue
 		}
-		configured[i].Host = cmp.Or(configured[i].Host, instance.Host)
+		if instance.Host != "" && instance.Host != configured[i].Host {
+			configured[i].Host, configured[i].Token = instance.Host, instance.Token
+		}
 		configured[i].Token = cmp.Or(configured[i].Token, instance.Token)
 	}
 	return configured
@@ -578,8 +621,15 @@ func mergeKeyed[T any](stored, base []T, raw json.RawMessage, decoded []T, rules
 	merged := make([]T, len(items))
 	for i, item := range items {
 		var previous T
-		if j := matched[i]; j >= 0 {
+		j := matched[i]
+		if j >= 0 {
+			next, err := overlay(stored[j], item)
+			if err != nil {
+				return nil, err
+			}
 			merged[i], previous = base[j], stored[j]
+			rules.unbind(next, &merged[i])
+			rules.unbind(next, &previous)
 		}
 		if err := json.Unmarshal(item, &merged[i]); err != nil {
 			return nil, err
@@ -587,8 +637,23 @@ func mergeKeyed[T any](stored, base []T, raw json.RawMessage, decoded []T, rules
 		if err := rules.restore(&merged[i], &previous); err != nil {
 			return nil, err
 		}
+		if j >= 0 && rules.lost(merged[i], stored[j]) {
+			return nil, fmt.Errorf("item %d: %w", i+1, movedSecret())
+		}
 	}
 	return merged, nil
+}
+
+func overlay[T any](old T, item json.RawMessage) (T, error) {
+	var next T
+	data, err := json.Marshal(old)
+	if err == nil {
+		err = json.Unmarshal(data, &next)
+	}
+	if err == nil {
+		err = json.Unmarshal(item, &next)
+	}
+	return next, err
 }
 
 func (s *Server) handlePreviewVirtualFolder(w http.ResponseWriter, r *http.Request) {
