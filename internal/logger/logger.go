@@ -50,6 +50,7 @@ type Factory struct {
 	level   zerolog.Level
 	console io.Writer
 	file    io.Writer
+	json    io.Writer
 }
 
 // NewFactory returns a Factory logging at level (debug, info, warn, error or
@@ -57,6 +58,10 @@ type Factory struct {
 // without. Either writer may be nil to skip it.
 func NewFactory(level string, console, file io.Writer) *Factory {
 	return &Factory{level: ParseLevel(level), console: console, file: file}
+}
+
+func NewJSONFactory(level string, out io.Writer) *Factory {
+	return &Factory{level: ParseLevel(level), json: out}
 }
 
 // Discard returns a Factory whose loggers write nothing.
@@ -76,6 +81,9 @@ func ParseLevel(level string) zerolog.Level {
 func (f *Factory) New(prefix string) zerolog.Logger {
 	if f == nil {
 		return zerolog.Nop()
+	}
+	if f.json != nil {
+		return zerolog.New(f.json).With().Timestamp().Str("component", prefix).Logger().Level(f.level)
 	}
 	formatMessage := func(i any) string {
 		return fmt.Sprintf("[%s] %v", prefix, i)

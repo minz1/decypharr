@@ -23,6 +23,7 @@ func guards() map[string]guard {
 		"default http client": httpDefaultGuard,
 		"dot imports":         dotImportGuard,
 		"nntp answers":        answerGuard,
+		"verdict symbols":     verdictSymbolsGuard,
 		"test names":          testNameGuard,
 		"generated code":      codegenGuard,
 		"dependencies":        dependencyGuard,

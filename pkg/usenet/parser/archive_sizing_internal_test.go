@@ -77,14 +77,14 @@ func TestEnrichSizesLastArchiveVolumeFromItsOwnHeader(t *testing.T) {
 			t.Parallel()
 			group, source := scrambledArchive(tc.fileType, tc.names)
 			p := NewParserWithSource(source, 2, zerolog.Nop())
-			if err := p.enrichGroupWithFileInfo(context.Background(), group); err != nil {
+			if _, err := p.enrichGroupWithFileInfo(context.Background(), group); err != nil {
 				t.Fatal(err)
 			}
 			last := group.Files[len(group.Files)-1]
 			if last.Filename != tc.names[2] {
 				t.Fatalf("last volume is %s, want %s", last.Filename, tc.names[2])
 			}
-			got, _, _ := getNZBSegments(len(group.Files)-1, last, group)
+			got, _, _, _ := getNZBSegments(len(group.Files)-1, last, group)
 			if want := int64(sizingArticle + sizingTail); got != want {
 				t.Fatalf("last volume %s sized %d, yEnc says %d", last.Filename, got, want)
 			}

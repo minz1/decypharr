@@ -17,7 +17,7 @@
             pname = "decypharr";
             version = "2.3-minz";
             src = ./.;
-            vendorHash = "sha256-V36IhHJM/7IYskBw/EVaAgFfFBQYiFCD8E7okGXroRo=";
+            vendorHash = "sha256-ZXvO+5xkvIRdX5IVeiAWEXjHiyZqcAGIaLDnFbcyP9w=";
             subPackages = [ "." ];
             ldflags = [ "-s" "-w" ];
             nativeBuildInputs = [ pkgs.pkg-config pkgs.makeBinaryWrapper ];

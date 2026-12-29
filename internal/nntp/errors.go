@@ -83,6 +83,10 @@ func NewProtocolError(code int, message string) *Error {
 	}
 }
 
+// ErrNoDecodedData marks an article the server has but whose body decodes to
+// nothing. It is a decode failure and never means the article is missing.
+var ErrNoDecodedData = errors.New("article produced no data after decoding")
+
 // NewYencDecodeError reports a body that failed yEnc decoding or CRC checks.
 func NewYencDecodeError(err error) *Error {
 	return &Error{
@@ -222,45 +226,7 @@ func IsYencDecodeError(err error) bool {
 	return errors.As(err, &nntpErr) && nntpErr.Type == ErrorTypeYencDecode
 }
 
-type NotFoundEverywhereError struct{ Err error }
-
-func (e *NotFoundEverywhereError) Error() string { return e.Err.Error() }
-
-func (e *NotFoundEverywhereError) Unwrap() error { return e.Err }
-
-func (e *NotFoundEverywhereError) proof() *NotFoundEverywhereError { return e }
-
-func (e *Error) nntpError() *Error { return e }
-
-func IsNotFoundEverywhere(err error) bool {
-	for node := err; node != nil; node = errors.Unwrap(node) {
-		if timedOut(node) {
-			return false
-		}
-		if marked, ok := node.(interface {
-			proof() *NotFoundEverywhereError
-		}); ok {
-			return any(marked.proof()) == any(node)
-		}
-	}
-	return false
-}
-
 func timedOut(node error) bool {
 	timeout, ok := node.(interface{ Timeout() bool })
 	return ok && timeout.Timeout()
-}
-
-func isNoSuchArticle(err error) bool {
-	for node := err; node != nil; node = errors.Unwrap(node) {
-		if timedOut(node) {
-			return false
-		}
-		if typed, ok := node.(interface{ nntpError() *Error }); ok {
-			nntpErr := typed.nntpError()
-			return any(nntpErr) == any(node) && nntpErr.Type == ErrorTypeArticleNotFound &&
-				nntpErr.Code == codeNoSuchArticle
-		}
-	}
-	return false
 }

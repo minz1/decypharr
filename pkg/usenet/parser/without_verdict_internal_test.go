@@ -1,6 +1,7 @@
 package parser
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sirrobot01/decypharr/pkg/storage"
@@ -12,16 +13,16 @@ func TestWithoutVerdictZeroesTheOutcomeAndSharesTheRest(t *testing.T) {
 	parsed := &Parsed{
 		NZB:     &storage.NZB{ID: "x"},
 		Groups:  groups,
-		Outcome: Outcome{Verdict: VerdictNone, Rule: outcomeRuleErrorChain},
+		Outcome: Outcome{Verdict: VerdictNone, Rule: "kept"},
 	}
 	kept := parsed.WithoutVerdict()
-	if kept.Outcome != (Outcome{}) {
+	if !reflect.DeepEqual(kept.Outcome, Outcome{}) {
 		t.Fatalf("Outcome = %+v, want zero", kept.Outcome)
 	}
 	if kept == parsed || kept.NZB != parsed.NZB || kept.Groups["a"] != groups["a"] {
 		t.Fatal("WithoutVerdict must copy the Parsed and share its NZB and Groups")
 	}
-	if want := (Outcome{Verdict: VerdictNone, Rule: outcomeRuleErrorChain}); parsed.Outcome != want {
+	if want := (Outcome{Verdict: VerdictNone, Rule: "kept"}); !reflect.DeepEqual(parsed.Outcome, want) {
 		t.Fatalf("original Outcome = %+v, want %+v", parsed.Outcome, want)
 	}
 	kept.Groups["b"] = &FileGroup{}

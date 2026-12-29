@@ -33,6 +33,8 @@ import (
 // [unsafe.String] (one allocation for all ids instead of one per segment).
 const codecMagicV2 = 0xB1
 
+const messageIDsLiteral = 1
+
 // errFileNotFound reports that an NZB has no live file with the given name.
 var errFileNotFound = errors.New("file not found in NZB")
 
@@ -345,6 +347,7 @@ func encodeHeader(nzb *storage.NZB) []byte {
 		w.boolean(f.IsEncrypted)
 		w.uvarint(uint64(len(f.Segments)))
 	}
+	w.uvarint(messageIDsLiteral)
 	return w.buf
 }
 
@@ -440,7 +443,7 @@ func (c *nzbCodec) decodeNZBV2Header(data []byte) (*storage.NZB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nzbcodec: decompress header: %w", err)
 	}
-	nzb, _, err := decodeHeader(header)
+	nzb, _, _, err := decodeHeader(header)
 	return nzb, err
 }
 
@@ -454,7 +457,7 @@ func (c *nzbCodec) decodeNZBV2(data []byte) (*storage.NZB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nzbcodec: decompress header: %w", err)
 	}
-	nzb, counts, err := decodeHeader(header)
+	nzb, counts, readID, err := decodeHeader(header)
 	if err != nil {
 		return nil, err
 	}
@@ -469,16 +472,20 @@ func (c *nzbCodec) decodeNZBV2(data []byte) (*storage.NZB, error) {
 		return nil, fmt.Errorf("nzbcodec: decompress msg ids: %w", err)
 	}
 
-	if decodeSegmentsErr := decodeSegments(nzb, counts, segMeta, msgIDs); decodeSegmentsErr != nil {
+	if decodeSegmentsErr := decodeSegments(nzb, counts, readID, segMeta, msgIDs); decodeSegmentsErr != nil {
 		return nil, decodeSegmentsErr
 	}
 	return nzb, nil
 }
 
+type messageIDReader func(string) string
+
+func literalID(id string) string { return id }
+
 // decodeHeader returns the NZB (segments nil) and the per-file segment counts.
 // Header strings are long-lived and few; they are copied so the (small)
 // header buffer can be freed.
-func decodeHeader(buf []byte) (*storage.NZB, []int, error) {
+func decodeHeader(buf []byte) (*storage.NZB, []int, messageIDReader, error) {
 	r := &byteReader{buf: buf}
 	nzb := &storage.NZB{}
 	nzb.ID = r.strCopy()
@@ -506,7 +513,7 @@ func decodeHeader(buf []byte) (*storage.NZB, []int, error) {
 
 	nFiles := r.count()
 	if r.err != nil {
-		return nil, nil, r.err
+		return nil, nil, nil, r.err
 	}
 	nzb.Files = make([]storage.NZBFile, nFiles)
 	counts := make([]int, nFiles)
@@ -514,10 +521,14 @@ func decodeHeader(buf []byte) (*storage.NZB, []int, error) {
 		counts[i] = decodeFileHeader(r, &nzb.Files[i])
 		nzb.Files[i].NzbID = nzb.ID
 	}
-	if r.err != nil {
-		return nil, nil, r.err
+	readID := messageIDReader(decodeEntities)
+	if r.err == nil && r.pos < len(r.buf) && r.uvarint() == messageIDsLiteral {
+		readID = literalID
 	}
-	return nzb, counts, nil
+	if r.err != nil {
+		return nil, nil, nil, r.err
+	}
+	return nzb, counts, readID, nil
 }
 
 // decodeFileHeader reads one file's metadata and returns its segment count.
@@ -576,7 +587,12 @@ func decodeSegmentWindow(r *byteReader, segs []storage.NZBSegment, before, after
 // decodeSegments fills nzb.Files[*].Segments from the columnar segMeta and the
 // aliased msgIDs buffer. All segments share one backing array; each file takes
 // a sub-slice. msgIDs must remain alive for the lifetime of the NZB.
-func decodeSegments(nzb *storage.NZB, counts []int, segMeta, msgIDs []byte) error {
+func decodeSegments(
+	nzb *storage.NZB,
+	counts []int,
+	readID messageIDReader,
+	segMeta, msgIDs []byte,
+) error {
 	total := 0
 	for _, c := range counts {
 		total += c
@@ -592,7 +608,7 @@ func decodeSegments(nzb *storage.NZB, counts []int, segMeta, msgIDs []byte) erro
 	// Message ids alias the msgIDs buffer (no per-id allocation).
 	mr := &byteReader{buf: msgIDs}
 	for i := range segs {
-		segs[i].MessageID = mr.strAlias()
+		segs[i].MessageID = readID(mr.strAlias())
 	}
 	if err := errors.Join(r.err, mr.err); err != nil {
 		return err
@@ -638,7 +654,7 @@ func (c *nzbCodec) decodeFileV2(data []byte, filename string) (*storage.NZBFile,
 	if err != nil {
 		return nil, fmt.Errorf("nzbcodec: decompress header: %w", err)
 	}
-	nzb, counts, err := decodeHeader(header)
+	nzb, counts, readID, err := decodeHeader(header)
 	if err != nil {
 		return nil, err
 	}
@@ -683,7 +699,7 @@ func (c *nzbCodec) decodeFileV2(data []byte, filename string) (*storage.NZBFile,
 	}
 	for i := range segs {
 		// Owned copies: lets the decompressed buffer be collected.
-		segs[i].MessageID = mr.strCopy()
+		segs[i].MessageID = readID(mr.strCopy())
 	}
 	if mr.err != nil {
 		return nil, mr.err
@@ -709,7 +725,7 @@ func (c *nzbCodec) decodeFileMessageIDsSampled(data []byte, filename string, per
 	if err != nil {
 		return nil, fmt.Errorf("nzbcodec: decompress header: %w", err)
 	}
-	nzb, counts, err := decodeHeader(header)
+	nzb, counts, readID, err := decodeHeader(header)
 	if err != nil {
 		return nil, err
 	}
@@ -746,7 +762,7 @@ func (c *nzbCodec) decodeFileMessageIDsSampled(data []byte, filename string, per
 		id := mr.span()
 		if _, ok := wantSet[j]; ok {
 			// Owned copy: lets the decompressed buffer be collected.
-			out = append(out, string(id))
+			out = append(out, readID(string(id)))
 		}
 	}
 	if mr.err != nil {

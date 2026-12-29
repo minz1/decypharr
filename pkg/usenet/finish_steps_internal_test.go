@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
+	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/internal/gate"
@@ -75,7 +77,7 @@ func TestFinishFailsClosedOnNoResultAfterAPass(t *testing.T) {
 		stepReturning(&ran, "one", gate.Pass()),
 		stepReturning(&ran, "two", gate.Result{}),
 	})
-	if err == nil || err.Error() != "two returned no result" || got != (ProcessResult{}) {
+	if err == nil || err.Error() != "two returned no result" || !reflect.DeepEqual(got, ProcessResult{}) {
 		t.Fatalf("finish = %+v, %v, want two returned no result", got, err)
 	}
 	if !slices.Equal(ran, []string{"one", "two"}) {
@@ -95,7 +97,7 @@ func TestFinishFailsClosedOnAStepThatReturnsNoResult(t *testing.T) {
 	if err == nil || err.Error() != "probe returned no result" {
 		t.Fatalf("finish error = %v, want probe returned no result", err)
 	}
-	if got != (ProcessResult{}) {
+	if !reflect.DeepEqual(got, ProcessResult{}) {
 		t.Fatalf("ProcessResult = %+v, want none", got)
 	}
 	if nzb.Status != NZBStatusFailed || nzb.FailMessage != "probe returned no result" {
@@ -153,7 +155,7 @@ func TestFinishWithNoStepsCompletes(t *testing.T) {
 	t.Parallel()
 	u, _ := gateHarness(t, nil)
 	nzb := gateNZB(t, u, gateFile(8))
-	if got, err := u.finish(t.Context(), nzb, nil); err != nil || got != (ProcessResult{}) {
+	if got, err := u.finish(t.Context(), nzb, nil); err != nil || !reflect.DeepEqual(got, ProcessResult{}) {
 		t.Fatalf("finish = %+v, %v, want completed", got, err)
 	}
 	if status := storedStatus(t, u, nzb); status != NZBStatusCompleted {
@@ -229,11 +231,19 @@ func TestImportAvailabilitySamplesTheConfiguredPercent(t *testing.T) {
 func TestWarnSinkCountRejectsFieldLikeSuffixes(t *testing.T) {
 	t.Parallel()
 	sink := &warnSink{}
-	lines := "2026 | WARN | x] msg file=a.mkv\n2026 | WARN | x] msg\n2026 | WARN | x] msg retrying=true\n2026 | WARN | x] msg again\n"
-	if _, err := sink.Write([]byte(lines)); err != nil {
-		t.Fatal(err)
-	}
+	log := logger.NewJSONFactory("info", sink).New("x")
+	log.Warn().Str("file", "a.mkv").Msg("msg")
+	log.Warn().Msg("msg")
+	log.Warn().Msg("msg file=b.mkv")
+	log.Warn().Msg("msg again")
+	log.Info().Msg("msg")
 	if got := sink.count("msg"); got != 2 {
-		t.Fatalf("count = %d, want 2 (plain and known-field lines only)", got)
+		t.Errorf("count = %d, want 2 (the whole message only)", got)
+	}
+	if got := sink.total(); got != 4 {
+		t.Errorf("total = %d, want the 4 warnings", got)
+	}
+	if !sink.has("file=a.mkv") || sink.has("file=b.mkv") {
+		t.Error("has must read the logged fields, not the message text")
 	}
 }

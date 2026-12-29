@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -87,7 +88,7 @@ func TestParseNZBGivesUpAfterTwoBudgets(t *testing.T) {
 				return &parser.Parsed{
 					NZB:     &storage.NZB{Name: "Show.S01"},
 					Groups:  parsedGroups(),
-					Outcome: parser.Outcome{Verdict: parser.VerdictArticlesMissing, Rule: "error chain"},
+					Outcome: parser.Outcome{Verdict: parser.VerdictArticlesMissing, Rule: "every group failed"},
 				}, waitOutBudget(ctx)
 			},
 		)
@@ -100,7 +101,7 @@ func TestParseNZBGivesUpAfterTwoBudgets(t *testing.T) {
 				calls.Load(),
 			)
 		}
-		if parsed.Outcome != (parser.Outcome{}) {
+		if !reflect.DeepEqual(parsed.Outcome, parser.Outcome{}) {
 			t.Fatalf("budget expiry kept the outcome %+v, want none", parsed.Outcome)
 		}
 		if parsed.NZB == nil || len(parsed.Groups) != 1 {
@@ -350,7 +351,7 @@ func TestParseNZBFirstExpiryOfAnUnqueuedEntryCarriesNoOutcome(t *testing.T) {
 		ran := &parser.Parsed{
 			NZB:     &storage.NZB{Name: "Show.S01"},
 			Groups:  parsedGroups(),
-			Outcome: parser.Outcome{Verdict: parser.VerdictArticlesMissing, Rule: "error chain"},
+			Outcome: parser.Outcome{Verdict: parser.VerdictArticlesMissing, Rule: "every group failed"},
 		}
 		var calls atomic.Int32
 		var m *Manager
@@ -369,7 +370,7 @@ func TestParseNZBFirstExpiryOfAnUnqueuedEntryCarriesNoOutcome(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errParseBudget) || calls.Load() != 1 {
 			t.Fatalf("parse err = %v after %d calls, want the raw deadline after 1", err, calls.Load())
 		}
-		if parsed.Outcome != (parser.Outcome{}) {
+		if !reflect.DeepEqual(parsed.Outcome, parser.Outcome{}) {
 			t.Fatalf("budget expiry kept the outcome %+v, want none", parsed.Outcome)
 		}
 		if parsed.NZB != ran.NZB || len(parsed.Groups) != 1 {
@@ -394,7 +395,7 @@ func TestParseChildGivesAnUnqueuedBudgetExpiryNoCause(t *testing.T) {
 				}
 				return &parser.Parsed{
 					Groups:  groups,
-					Outcome: parser.Outcome{Verdict: parser.VerdictArticlesMissing, Rule: "error chain"},
+					Outcome: parser.Outcome{Verdict: parser.VerdictArticlesMissing, Rule: "every group failed"},
 				}, waitOutBudget(ctx)
 			},
 			oneFile(48*time.Hour),

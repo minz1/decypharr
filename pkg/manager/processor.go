@@ -335,11 +335,11 @@ func (m *Manager) submitToProvider(
 		return nil, err
 	}
 	_logger.Info().
-		Str("Provider", db.Config().Name).
-		Str("Arr", importRequest.Arr.Name).
-		Str("Hash", hash).
-		Str("Name", debridTorrent.Name).
-		Str("Action", string(importRequest.Action)).
+		Str("provider", db.Config().Name).
+		Str("arr", importRequest.Arr.Name).
+		Str("hash", hash).
+		Str("name", debridTorrent.Name).
+		Str("action", string(importRequest.Action)).
 		Msg("Processing torrent")
 
 	dbt, err := db.SubmitMagnet(ctx, debridTorrent)
@@ -442,9 +442,9 @@ func (m *Manager) applyHint(
 	}
 	logger := db.Logger()
 	logger.Info().
-		Str("Provider", db.Config().Name).
-		Str("Hash", hash).
-		Str("Arr", importRequest.Arr.Name).
+		Str("provider", db.Config().Name).
+		Str("hash", hash).
+		Str("arr", importRequest.Arr.Name).
 		Msg("Hearsay hint bypassed: the provider answers")
 	return nil
 }

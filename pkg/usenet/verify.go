@@ -133,6 +133,11 @@ func classifyHeadReadError(name string, err error) gate.Result {
 	if nntp.IsArticleNotFoundError(err) {
 		return gate.Missing(fmt.Errorf("head article of %q missing: %w", name, customerror.ErrUsenetSegmentMissing))
 	}
+	if errors.Is(err, nntp.ErrNoDecodedData) {
+		return gate.Failed(
+			fmt.Errorf("head article of %q holds no data: %w", name, customerror.ErrUsenetCorruptContent),
+		)
+	}
 	return gate.Unchecked(err)
 }
 

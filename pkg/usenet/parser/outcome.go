@@ -6,12 +6,16 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
-const outcomeRuleErrorChain = "error chain"
+type Verdict uint8
 
-type Outcome struct {
-	Verdict Verdict
-	Rule    string
-}
+const (
+	VerdictNone Verdict = iota
+	VerdictArticlesMissing
+	VerdictSegmentsMissing
+	VerdictArchiveEncrypted
+	VerdictArchiveUnsupported
+	VerdictArchiveBroken
+)
 
 func (v Verdict) String() string {
 	switch v {
@@ -19,27 +23,42 @@ func (v Verdict) String() string {
 		return "articles_missing"
 	case VerdictSegmentsMissing:
 		return "segments_missing"
+	case VerdictArchiveEncrypted:
+		return "archive_encrypted"
+	case VerdictArchiveUnsupported:
+		return "archive_unsupported"
+	case VerdictArchiveBroken:
+		return "archive_broken"
 	case VerdictNone:
 		return "none"
 	}
 	return "none"
 }
 
-func (o Outcome) MarshalZerologObject(e *zerolog.Event) {
-	e.Stringer("verdict", o.Verdict).Str("rule", o.Rule)
+type Outcome struct {
+	Verdict Verdict
+	Rule    string
+	units   []proof
 }
 
-func outcomeOf(err error) Outcome {
-	if err == nil {
-		return Outcome{}
+func (o Outcome) MarshalZerologObject(e *zerolog.Event) {
+	e.Stringer("verdict", o.Verdict).Str("rule", o.Rule)
+	if len(o.units) > 0 {
+		e.Array("units", proofUnits(o.units))
 	}
-	return Outcome{Verdict: VerdictOf(err), Rule: outcomeRuleErrorChain}
+}
+
+func outcomeOf(p proof) Outcome {
+	return Outcome{Verdict: p.verdict, Rule: p.rule, units: p.units}
 }
 
 type Parsed struct {
 	NZB     *storage.NZB
 	Groups  map[string]*FileGroup
 	Outcome Outcome
+
+	withheld  string
+	passwords []string
 }
 
 func (p *Parsed) WithoutVerdict() *Parsed {

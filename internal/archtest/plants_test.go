@@ -48,6 +48,7 @@ func plants() map[string]plant {
 	maps.Copy(out, sleepPlants())
 	maps.Copy(out, bubblePlants())
 	maps.Copy(out, repoPlants())
+	maps.Copy(out, verdictPlants())
 	return out
 }
 
@@ -429,6 +430,67 @@ func inner(t *testing.T) { time.Sleep(time.Second) }
 func shadowed(t *testing.T) { time.Sleep(time.Second) }
 `},
 			want: []string{"pkg/x/x_test.go:14:"},
+		},
+	}
+}
+
+func verdictPlants() map[string]plant {
+	const reads = `package x
+
+import wire "github.com/sirrobot01/decypharr/internal/nntp"
+
+var a, b = wire.IsArticleNotFoundError, wire.IsYencDecodeError
+
+func f(err error) bool {
+	typed, ok := errors.AsType[*wire.Error](err)
+	var target *wire.Error
+	return ok && errors.As(err, &target) && typed.Type == wire.ErrorTypeArticleNotFound
+}
+`
+	gone := goneVerdictSymbols()
+	var deleted strings.Builder
+	deleted.WriteString("package x\n\n")
+	want := make([]string, 0, len(gone))
+	for i, name := range gone {
+		fmt.Fprintf(&deleted, "var _ = %s\n", name)
+		want = append(want, fmt.Sprintf("pkg/x/x_test.go:%d: %s was deleted", i+3, name))
+	}
+	return map[string]plant{
+		"deleted verdict symbols, also in a test": {
+			guard: "verdict symbols",
+			files: map[string]string{
+				"pkg/x/x_test.go": deleted.String(),
+				"pkg/x/x.go":      "package x\n\n// VerdictOf is gone.\nvar a = \"VerdictOf\"\n",
+			},
+			want: want,
+		},
+		"Usenet.Touch declared and called": {
+			guard: "verdict symbols",
+			files: map[string]string{
+				"pkg/x/x.go": `package x
+
+func (u *Usenet) Touch(id string) {}
+
+func (o other) Touch(id string) {}
+
+func f(m manager, o other) { m.usenet.Touch("id"); o.Touch("id") }
+`,
+			},
+			want: []string{"pkg/x/x.go:3: Usenet.Touch", "pkg/x/x.go:7: Usenet.Touch"},
+		},
+		"parser reads the error class": {
+			guard: "verdict symbols",
+			files: map[string]string{
+				"pkg/usenet/parser/x.go":               reads,
+				"pkg/usenet/parser/x_internal_test.go": reads,
+				"pkg/usenet/x.go":                      reads,
+			},
+			want: []string{
+				"pkg/usenet/parser/x.go:5: nntp.IsArticleNotFoundError",
+				"pkg/usenet/parser/x.go:5: nntp.IsYencDecodeError",
+				"pkg/usenet/parser/x.go:8: nntp.Error",
+				"pkg/usenet/parser/x.go:9: nntp.Error",
+			},
 		},
 	}
 }

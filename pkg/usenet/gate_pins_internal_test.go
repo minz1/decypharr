@@ -3,9 +3,10 @@ package usenet
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -42,25 +43,41 @@ func (w *warnSink) Write(p []byte) (int, error) {
 	return w.buf.Write(p)
 }
 
-func (w *warnSink) count(message string) int {
+func (w *warnSink) warnings() []map[string]any {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	line := regexp.MustCompile(`(?m)\] ` + regexp.QuoteMeta(message) + warnFieldSuffix)
-	return len(line.FindAllString(w.buf.String(), -1))
+	var lines []map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(w.buf.Bytes()))
+	for {
+		var line map[string]any
+		if err := decoder.Decode(&line); err != nil {
+			return lines
+		}
+		if line[zerolog.LevelFieldName] == zerolog.LevelWarnValue {
+			lines = append(lines, line)
+		}
+	}
+}
+
+func (w *warnSink) count(message string) int {
+	n := 0
+	for _, line := range w.warnings() {
+		if line[zerolog.MessageFieldName] == message {
+			n++
+		}
+	}
+	return n
 }
 
 func (w *warnSink) has(field string) bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	out := w.buf.String()
-	return strings.Contains(out, " "+field+" ") || strings.Contains(out, " "+field+"\n")
+	key, value, _ := strings.Cut(field, "=")
+	return slices.ContainsFunc(w.warnings(), func(line map[string]any) bool {
+		got, ok := line[key]
+		return ok && fmt.Sprint(got) == value
+	})
 }
 
-func (w *warnSink) total() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return strings.Count(w.buf.String(), "| WARN")
-}
+func (w *warnSink) total() int { return len(w.warnings()) }
 
 type probeLog struct {
 	mu  sync.Mutex
@@ -105,7 +122,7 @@ func newPinRig(t *testing.T, reply func(command, messageID string) string) *pinR
 	t.Cleanup(srv.Close)
 	_, port := srv.Addr()
 	rig.srv = srv
-	rig.u, rig.root = newLifecycleUsenetLogged(t, port, 2, logger.NewFactory("warn", nil, rig.warns))
+	rig.u, rig.root = newLifecycleUsenetLogged(t, port, 2, logger.NewJSONFactory("warn", rig.warns))
 	return rig
 }
 
@@ -164,8 +181,6 @@ func bodyGoneReply(command, _ string) string {
 }
 
 const pinSegments = 20
-
-const warnFieldSuffix = `( (?:error|nzb_id|file|sampled_segments|available_segments|missing_segments|error_count)=|$)`
 
 func junkPayload() []byte { return []byte(strings.Repeat("not a media container ", 40)) }
 
@@ -581,7 +596,7 @@ func TestPinFinishBoundary(t *testing.T) {
 			nzb := gateNZB(t, rig.u, gateFile(len(tc.payload)))
 			ctx := pinContext(t, tc.ended, tc.expired)
 			got, err := rig.u.finish(ctx, nzb, rig.u.gateSteps(ctx, nzb))
-			if got != tc.result {
+			if !reflect.DeepEqual(got, tc.result) {
 				t.Errorf("ProcessResult = %+v, want %+v", got, tc.result)
 			}
 			if !errorText(err, tc.err) {
@@ -886,7 +901,7 @@ func TestDeviationReaderErrorWrappingASentinelIsUnchecked(t *testing.T) {
 	}
 
 	got, err := rig.u.finish(t.Context(), nzb, rig.u.gateSteps(t.Context(), nzb))
-	if err != nil || got != (ProcessResult{}) {
+	if err != nil || !reflect.DeepEqual(got, ProcessResult{}) {
 		t.Fatalf("finish = %+v, %v, want the NZB completed (HEAD failed it)", got, err)
 	}
 	if nzb.Status != NZBStatusCompleted {

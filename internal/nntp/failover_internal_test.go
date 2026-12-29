@@ -3,7 +3,6 @@ package nntp
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 	"strconv"
@@ -182,10 +181,6 @@ func (s scriptStep) run(conn *Connection) error {
 	return err
 }
 
-func bare430() error {
-	return &Error{Type: ErrorTypeArticleNotFound, Code: 430, Message: "no such article"}
-}
-
 func notFound430() scriptStep {
 	return scriptStep{reply: "430"}
 }
@@ -220,18 +215,15 @@ func (s *scripted) fn(conn *Connection) error {
 	return step.run(conn)
 }
 
-func runScripted(t *testing.T, client *Client, prove bool, script map[string][]scriptStep) ([]string, error) {
+func runScripted(t *testing.T, client *Client, prove bool, script map[string][]scriptStep) ([]string, Answer, error) {
 	t.Helper()
 	s := &scripted{script: script}
-	run := client.ExecuteWithFailover
-	if prove {
-		run = func(ctx context.Context, workload Workload, fn func(*Connection) error) error {
-			_, err := client.ExecuteArticle(ctx, workload, fn)
-			return err
-		}
+	if !prove {
+		err := client.ExecuteWithFailover(t.Context(), WorkloadDownload, s.fn)
+		return s.seen, Answer{}, err
 	}
-	err := run(t.Context(), WorkloadDownload, s.fn)
-	return s.seen, err
+	answer, err := client.ExecuteArticle(t.Context(), WorkloadDownload, s.fn)
+	return s.seen, answer, err
 }
 
 func twoHosts(t *testing.T, labelA, labelB string) *Client {
@@ -246,8 +238,8 @@ func twoHosts(t *testing.T, labelA, labelB string) *Client {
 func TestExecuteWithFailoverNeverProves(t *testing.T) {
 	t.Parallel()
 	client := twoHosts(t, "", "")
-	_, err := runScripted(t, client, false, map[string][]scriptStep{"a": {notFound430()}, "b": {notFound430()}})
-	if err == nil || IsNotFoundEverywhere(err) || !IsArticleNotFoundError(err) {
+	_, _, err := runScripted(t, client, false, map[string][]scriptStep{"a": {notFound430()}, "b": {notFound430()}})
+	if err == nil || !IsArticleNotFoundError(err) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -257,9 +249,9 @@ func TestFailoverEveryProvider430IsNotFoundEverywhere(t *testing.T) {
 	script := func() map[string][]scriptStep {
 		return map[string][]scriptStep{"a": {notFound430()}, "b": {notFound430()}}
 	}
-	_, plain := runScripted(t, twoHosts(t, "", ""), false, script())
-	_, proven := runScripted(t, twoHosts(t, "", ""), true, script())
-	if !IsNotFoundEverywhere(proven) || !IsArticleNotFoundError(proven) || !errors.Is(proven, ErrAllProvidersFailed) {
+	_, _, plain := runScripted(t, twoHosts(t, "", ""), false, script())
+	_, answer, proven := runScripted(t, twoHosts(t, "", ""), true, script())
+	if answer.Kind() != AnswerMissing || !IsArticleNotFoundError(proven) || !errors.Is(proven, ErrAllProvidersFailed) {
 		t.Fatalf("err = %v", proven)
 	}
 	if proven.Error() != plain.Error() {
@@ -270,8 +262,8 @@ func TestFailoverEveryProvider430IsNotFoundEverywhere(t *testing.T) {
 func TestFailoverSharedBackbone430CoversTheLabel(t *testing.T) {
 	t.Parallel()
 	client := twoHosts(t, "shared", "shared")
-	seen, err := runScripted(t, client, true, map[string][]scriptStep{"a": {notFound430()}})
-	if !IsNotFoundEverywhere(err) || !slices.Equal(seen, []string{"a"}) {
+	seen, answer, err := runScripted(t, client, true, map[string][]scriptStep{"a": {notFound430()}})
+	if answer.Kind() != AnswerMissing || !slices.Equal(seen, []string{"a"}) {
 		t.Fatalf("err = %v, seen = %v", err, seen)
 	}
 }
@@ -283,8 +275,8 @@ func TestFailoverSameHostSecondAccountIsNotProof(t *testing.T) {
 		failoverProvider("127.0.0.1", port, "a", 1, "", false),
 		failoverProvider("127.0.0.1", port, "b", 2, "", false),
 	)
-	seen, err := runScripted(t, client, true, map[string][]scriptStep{"a": {notFound430()}})
-	if !IsArticleNotFoundError(err) || IsNotFoundEverywhere(err) || !slices.Equal(seen, []string{"a"}) {
+	seen, answer, err := runScripted(t, client, true, map[string][]scriptStep{"a": {notFound430()}})
+	if !IsArticleNotFoundError(err) || answer.Kind() == AnswerMissing || !slices.Equal(seen, []string{"a"}) {
 		t.Fatalf("err = %v, seen = %v", err, seen)
 	}
 }
@@ -296,16 +288,16 @@ func TestFailoverBackupCoverage(t *testing.T) {
 		failoverProvider("127.0.0.1", port, "a", 1, "", false),
 		failoverProvider("127.0.0.1", port, "b", 2, "", true),
 	)
-	_, err := runScripted(t, unlabelled, true, map[string][]scriptStep{"a": {notFound430()}})
-	if IsNotFoundEverywhere(err) {
+	_, answer, err := runScripted(t, unlabelled, true, map[string][]scriptStep{"a": {notFound430()}})
+	if answer.Kind() == AnswerMissing {
 		t.Fatalf("unasked backup counted as covered: %v", err)
 	}
 	labelled := failoverClient(t, 0,
 		failoverProvider("127.0.0.1", port, "a", 1, "shared", false),
 		failoverProvider("127.0.0.1", port, "b", 2, "shared", true),
 	)
-	_, err = runScripted(t, labelled, true, map[string][]scriptStep{"a": {notFound430()}})
-	if !IsNotFoundEverywhere(err) {
+	_, answer, err = runScripted(t, labelled, true, map[string][]scriptStep{"a": {notFound430()}})
+	if answer.Kind() != AnswerMissing {
 		t.Fatalf("labelled backup not covered: %v", err)
 	}
 }
@@ -316,8 +308,8 @@ func TestFailoverRecoveredAcquireFailureIsNotProof(t *testing.T) {
 		failoverProvider("localhost", deadPort(t), "a", 1, "shared", false),
 		failoverProvider("127.0.0.1", livePort(t), "b", 2, "shared", false),
 	)
-	seen, err := runScripted(t, client, true, map[string][]scriptStep{"b": {notFound430()}})
-	if !IsArticleNotFoundError(err) || IsNotFoundEverywhere(err) || !slices.Equal(seen, []string{"b"}) {
+	seen, answer, err := runScripted(t, client, true, map[string][]scriptStep{"b": {notFound430()}})
+	if !IsArticleNotFoundError(err) || answer.Kind() == AnswerMissing || !slices.Equal(seen, []string{"b"}) {
 		t.Fatalf("err = %v, seen = %v", err, seen)
 	}
 }
@@ -328,8 +320,8 @@ func TestFailoverTerminalAcquireFailureIsNotProof(t *testing.T) {
 		failoverProvider("127.0.0.1", livePort(t), "a", 1, "", false),
 		failoverProvider("localhost", deadPort(t), "b", 2, "", true),
 	)
-	_, err := runScripted(t, client, true, map[string][]scriptStep{"a": {notFound430()}})
-	if err == nil || IsNotFoundEverywhere(err) {
+	_, answer, err := runScripted(t, client, true, map[string][]scriptStep{"a": {notFound430()}})
+	if err == nil || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -337,11 +329,11 @@ func TestFailoverTerminalAcquireFailureIsNotProof(t *testing.T) {
 func TestFailoverTransientThenNotFoundIsNotProof(t *testing.T) {
 	t.Parallel()
 	transient := raised(NewTimeoutError(errors.New("timeout")))
-	_, err := runScripted(t, failoverClientRetries(t), true, map[string][]scriptStep{
+	_, answer, err := runScripted(t, failoverClientRetries(t), true, map[string][]scriptStep{
 		"a": {transient, notFound430()},
 		"b": {notFound430()},
 	})
-	if !IsArticleNotFoundError(err) || IsNotFoundEverywhere(err) {
+	if !IsArticleNotFoundError(err) || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -359,11 +351,11 @@ func TestFailoverNotFoundThenTransientIsNotProof(t *testing.T) {
 	t.Parallel()
 	transient := raised(NewTimeoutError(errors.New("timeout")))
 	client := failoverClientRetries(t)
-	_, err := runScripted(t, client, true, map[string][]scriptStep{
+	_, answer, err := runScripted(t, client, true, map[string][]scriptStep{
 		"a": {notFound430()},
 		"b": {transient},
 	})
-	if err == nil || IsNotFoundEverywhere(err) || IsArticleNotFoundError(err) {
+	if err == nil || answer.Kind() == AnswerMissing || IsArticleNotFoundError(err) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -371,10 +363,10 @@ func TestFailoverNotFoundThenTransientIsNotProof(t *testing.T) {
 func TestFailoverSingleProviderTransientThenNotFoundIsNotProof(t *testing.T) {
 	t.Parallel()
 	client := failoverClient(t, 1, failoverProvider("127.0.0.1", livePort(t), "a", 1, "", false))
-	seen, err := runScripted(t, client, true, map[string][]scriptStep{
+	seen, answer, err := runScripted(t, client, true, map[string][]scriptStep{
 		"a": {raised(NewTimeoutError(errors.New("timeout"))), notFound430()},
 	})
-	if !slices.Equal(seen, []string{"a", "a"}) || !IsArticleNotFoundError(err) || IsNotFoundEverywhere(err) {
+	if !slices.Equal(seen, []string{"a", "a"}) || !IsArticleNotFoundError(err) || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v, seen = %v", err, seen)
 	}
 }
@@ -382,8 +374,13 @@ func TestFailoverSingleProviderTransientThenNotFoundIsNotProof(t *testing.T) {
 func TestFailover423IsNotProof(t *testing.T) {
 	t.Parallel()
 	notInGroup := scriptStep{reply: "423"}
-	_, err := runScripted(t, twoHosts(t, "", ""), true, map[string][]scriptStep{"a": {notInGroup}, "b": {notInGroup}})
-	if err == nil || IsNotFoundEverywhere(err) {
+	_, answer, err := runScripted(
+		t,
+		twoHosts(t, "", ""),
+		true,
+		map[string][]scriptStep{"a": {notInGroup}, "b": {notInGroup}},
+	)
+	if err == nil || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -391,8 +388,13 @@ func TestFailover423IsNotProof(t *testing.T) {
 func TestFailoverNoDataBodyIsNotProof(t *testing.T) {
 	t.Parallel()
 	noData := scriptStep{reply: scriptBodyCode}
-	_, err := runScripted(t, twoHosts(t, "", ""), true, map[string][]scriptStep{"a": {noData}, "b": {notFound430()}})
-	if err == nil || IsNotFoundEverywhere(err) {
+	_, answer, err := runScripted(
+		t,
+		twoHosts(t, "", ""),
+		true,
+		map[string][]scriptStep{"a": {noData}, "b": {notFound430()}},
+	)
+	if err == nil || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -405,7 +407,7 @@ func TestStatProves(t *testing.T) {
 		failoverProvider("localhost", port, "b", 2, "", false),
 	)
 	_, _, answer, err := client.Stat(t.Context(), WorkloadDownload, "missing@example")
-	if !IsNotFoundEverywhere(err) || answer.Kind() != AnswerMissing {
+	if answer.Kind() != AnswerMissing {
 		t.Fatalf("answer = %v, err = %v", answer, err)
 	}
 }
@@ -413,45 +415,28 @@ func TestStatProves(t *testing.T) {
 func TestFailoverJoined430IsNotProof(t *testing.T) {
 	t.Parallel()
 	joined := wrapped430(func(err error) error { return errors.Join(err, context.DeadlineExceeded) })
-	_, err := runScripted(t, twoHosts(t, "", ""), true, map[string][]scriptStep{"a": {joined}, "b": {notFound430()}})
-	if err == nil || IsNotFoundEverywhere(err) {
+	_, answer, err := runScripted(
+		t,
+		twoHosts(t, "", ""),
+		true,
+		map[string][]scriptStep{"a": {joined}, "b": {notFound430()}},
+	)
+	if err == nil || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v", err)
-	}
-}
-
-func TestIsNotFoundEverywhereRefusesAJoin(t *testing.T) {
-	t.Parallel()
-	proof := &NotFoundEverywhereError{Err: bare430()}
-	if !IsNotFoundEverywhere(fmt.Errorf("stat: %w", proof)) {
-		t.Fatal("a wrapped proof is not read")
-	}
-	if IsNotFoundEverywhere(errors.Join(proof, context.DeadlineExceeded)) {
-		t.Fatal("a joined proof is read as proof")
 	}
 }
 
 func TestFailoverTimeoutAround430IsNotProof(t *testing.T) {
 	t.Parallel()
 	timeout := wrapped430(func(err error) error { return NewTimeoutError(err) })
-	_, err := runScripted(t, twoHosts(t, "", ""), true, map[string][]scriptStep{"a": {timeout}, "b": {notFound430()}})
-	if err == nil || IsNotFoundEverywhere(err) {
+	_, answer, err := runScripted(
+		t,
+		twoHosts(t, "", ""),
+		true,
+		map[string][]scriptStep{"a": {timeout}, "b": {notFound430()}},
+	)
+	if err == nil || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v", err)
-	}
-}
-
-type embeddedProofJoinError struct {
-	*NotFoundEverywhereError
-
-	other error
-}
-
-func (e embeddedProofJoinError) Unwrap() []error { return []error{e.NotFoundEverywhereError, e.other} }
-
-func TestIsNotFoundEverywhereRefusesAnEmbeddedProof(t *testing.T) {
-	t.Parallel()
-	proof := &NotFoundEverywhereError{Err: bare430()}
-	if IsNotFoundEverywhere(embeddedProofJoinError{NotFoundEverywhereError: proof, other: context.DeadlineExceeded}) {
-		t.Fatal("an embedded proof beside a deadline is read as proof")
 	}
 }
 
@@ -474,29 +459,14 @@ func TestFailoverAliasEmbedded430BesideADeadlineIsNotProof(t *testing.T) {
 		}
 		return aliasEmbedded430Error{wireError: inner, other: context.DeadlineExceeded}
 	})
-	_, err := runScripted(t, twoHosts(t, "", ""), true, map[string][]scriptStep{"a": {mixed}, "b": {notFound430()}})
-	if err == nil || IsNotFoundEverywhere(err) {
+	_, answer, err := runScripted(
+		t,
+		twoHosts(t, "", ""),
+		true,
+		map[string][]scriptStep{"a": {mixed}, "b": {notFound430()}},
+	)
+	if err == nil || answer.Kind() == AnswerMissing {
 		t.Fatalf("err = %v", err)
-	}
-}
-
-type aliasEmbeddedTimeoutError struct {
-	*wireError
-}
-
-type embeddedProofError struct {
-	*NotFoundEverywhereError
-}
-
-func TestEmbeddedMarkerRefusesInsteadOfSkipping(t *testing.T) {
-	t.Parallel()
-	timeout := NewTimeoutError(bare430())
-	if isNoSuchArticle(aliasEmbeddedTimeoutError{wireError: timeout}) {
-		t.Fatal("an embedded timeout around a 430 is read as a 430")
-	}
-	proof := &NotFoundEverywhereError{Err: &NotFoundEverywhereError{Err: bare430()}}
-	if IsNotFoundEverywhere(embeddedProofError{NotFoundEverywhereError: proof}) {
-		t.Fatal("an embedded proof is read through its promoted Unwrap")
 	}
 }
 
@@ -508,41 +478,13 @@ func (e timeoutWrapError) Unwrap() error { return e.err }
 
 func (timeoutWrapError) Timeout() bool { return true }
 
-type quietWrapError struct{ timeoutWrapError }
-
-func (quietWrapError) Timeout() bool { return false }
-
-func TestTimeoutAroundAMarkerRefuses(t *testing.T) {
-	t.Parallel()
-	proof := &NotFoundEverywhereError{Err: bare430()}
-	for _, row := range []struct {
-		name  string
-		err   error
-		check func(error) bool
-		want  bool
-	}{
-		{"430 alone", bare430(), isNoSuchArticle, true},
-		{"timeout around a 430", timeoutWrapError{bare430()}, isNoSuchArticle, false},
-		{"timeout around a wrapped 430", timeoutWrapError{fmt.Errorf("read: %w", bare430())}, isNoSuchArticle, false},
-		{"non-timeout wrapper around a 430", quietWrapError{timeoutWrapError{bare430()}}, isNoSuchArticle, true},
-		{"proof alone", proof, IsNotFoundEverywhere, true},
-		{"timeout around a proof", timeoutWrapError{proof}, IsNotFoundEverywhere, false},
-		{"wrapped timeout around a proof", fmt.Errorf("stat: %w", timeoutWrapError{proof}), IsNotFoundEverywhere, false},
-		{"non-timeout wrapper around a proof", quietWrapError{timeoutWrapError{proof}}, IsNotFoundEverywhere, true},
-		{"nntp timeout around a proof", NewTimeoutError(proof), IsNotFoundEverywhere, false}} {
-		if got := row.check(row.err); got != row.want {
-			t.Errorf("%s: got %v, want %v", row.name, got, row.want)
-		}
-	}
-}
-
 func TestFailoverTimeoutWrapped430IsNotProof(t *testing.T) {
 	t.Parallel()
-	_, err := runScripted(t, twoHosts(t, "", ""), true, map[string][]scriptStep{
+	_, answer, err := runScripted(t, twoHosts(t, "", ""), true, map[string][]scriptStep{
 		"a": {wrapped430(func(err error) error { return timeoutWrapError{err} })},
 		"b": {notFound430()},
 	})
-	if IsNotFoundEverywhere(err) {
+	if answer.Kind() == AnswerMissing {
 		t.Fatalf("a timeout around a 430 counted as a miss: %v", err)
 	}
 }

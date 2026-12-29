@@ -1,6 +1,5 @@
-// Package crypto Package rar provides RAR5 encryption/decryption utilities.
-// Implements AES-256-CBC decryption with PBKDF2-HMAC-SHA256 key derivation
-// as specified in the RAR 5.0 archive format.
+// Package crypto derives the AES keys of RAR and 7z archives and decrypts
+// their AES-CBC data.
 package crypto
 
 import (
@@ -38,10 +37,9 @@ const (
 )
 
 var (
-	ErrBadPassword    = errors.New("rar: incorrect password")
-	ErrInvalidKeySize = errors.New("rar: invalid key size")
-	ErrInvalidIVSize  = errors.New("rar: invalid IV size")
-	ErrInvalidData    = errors.New("rar: invalid encrypted data")
+	ErrBadPassword   = errors.New("rar: incorrect password")
+	ErrInvalidIVSize = errors.New("rar: invalid IV size")
+	ErrInvalidData   = errors.New("rar: invalid encrypted data")
 )
 
 // DerivedKeys contains the keys derived from a password using RAR5's PBKDF2.
@@ -126,11 +124,9 @@ func VerifyPassword(keys *DerivedKeys, expectedCheck []byte) bool {
 	return diff == 0
 }
 
-// NewDecrypter creates an AES-256-CBC decrypter with the given key and IV.
+// NewDecrypter creates an AES-CBC decrypter with the given key and IV. The
+// key length selects AES-128, AES-192 or AES-256.
 func NewDecrypter(key, iv []byte) (cipher.BlockMode, error) {
-	if len(key) != AESKeySize {
-		return nil, ErrInvalidKeySize
-	}
 	if len(iv) != BlockSize {
 		return nil, ErrInvalidIVSize
 	}
@@ -143,7 +139,7 @@ func NewDecrypter(key, iv []byte) (cipher.BlockMode, error) {
 	return cipher.NewCBCDecrypter(block, iv), nil
 }
 
-// DecryptBlock decrypts a single block of data using AES-256-CBC.
+// DecryptBlock decrypts data using AES-CBC.
 // The data length must be a multiple of 16 (AES block size).
 // Decryption is done in-place.
 func DecryptBlock(data, key, iv []byte) error {

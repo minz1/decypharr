@@ -46,9 +46,11 @@ func undated() []byte {
 	return []byte(strings.Replace(string(oneFile(0)), stamp, "0", 1))
 }
 
-func missing() error { return &parser.ContentMissingError{Err: errors.New("430")} }
+func missing() parser.Outcome { return parser.Outcome{Verdict: parser.VerdictArticlesMissing} }
 
-func holes() error { return &parser.SegmentHolesError{File: "a.mkv", Present: 1, Span: 2} }
+func holes() parser.Outcome { return parser.Outcome{Verdict: parser.VerdictSegmentsMissing} }
+
+func archiveOutcome(verdict parser.Verdict) parser.Outcome { return parser.Outcome{Verdict: verdict} }
 
 func TestParseFailCause(t *testing.T) {
 	t.Parallel()
@@ -56,7 +58,7 @@ func TestParseFailCause(t *testing.T) {
 	younger := nzbFile(`&quot;young.mkv&quot; yEnc (1/1)`, time.Hour, "y@example")
 	cases := []struct {
 		name    string
-		err     error
+		outcome parser.Outcome
 		content []byte
 		want    string
 	}{
@@ -73,7 +75,9 @@ func TestParseFailCause(t *testing.T) {
 			nzbFile(`&quot;a.mkv&quot; yEnc (1/1)`, 48*time.Hour, "o@example"),
 			nzbFile(`&quot;a.mkv&quot; yEnc (1/1)`, time.Hour, "y@example")), ""},
 		{"older then younger subject", missing(), nzbDoc(older, younger), ""},
-		{"ampersand", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "a&amp;b@x")), ""},
+		{"ampersand", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "a&amp;b@x")), grab.CauseArticlesMissing},
+		{"entity escaped twice", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "a&amp;amp;b@x")), ""},
+		{"unknown entity", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "a&foo;b@x")), ""},
 		{"angle open", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "&lt;x&gt;")), ""},
 		{"angle close", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "x&gt;y")), ""},
 		{"empty id", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "")), ""},
@@ -82,23 +86,34 @@ func TestParseFailCause(t *testing.T) {
 		{"wrapped id", missing(), nzbDoc(nzbFile("a", 48*time.Hour, "\n a@example \n")), grab.CauseArticlesMissing},
 		{"no files", missing(), nzbDoc(), ""},
 		{"garbage", missing(), []byte("garbage"), ""},
-		{"plain error", errors.New("x"), oneFile(48 * time.Hour), ""},
-		{"nil", nil, oneFile(48 * time.Hour), ""},
-		{"bare proof", &nntp.NotFoundEverywhereError{Err: errors.New("430")}, oneFile(48 * time.Hour), ""},
+		{"encrypted archive", archiveOutcome(parser.VerdictArchiveEncrypted), oneFile(0), grab.CauseArchiveEncrypted},
+		{
+			"unsupported archive",
+			archiveOutcome(parser.VerdictArchiveUnsupported),
+			oneFile(0),
+			grab.CauseArchiveUnsupported,
+		},
+		{"broken archive", archiveOutcome(parser.VerdictArchiveBroken), oneFile(0), grab.CauseArchiveBroken},
+		{
+			"archive with an odd id", archiveOutcome(parser.VerdictArchiveBroken),
+			nzbDoc(nzbFile("a", 0, "&lt;x")), grab.CauseArchiveBroken,
+		},
+		{"no verdict", parser.Outcome{Rule: "the header fetch failed"}, oneFile(48 * time.Hour), ""},
+		{"no outcome", parser.Outcome{}, oneFile(48 * time.Hour), ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if got := causeManager().parseFailCause(parser.Outcome{Verdict: parser.VerdictOf(c.err)}, c.content); got != c.want {
+			if got := causeManager().parseFailCause(c.outcome, c.content); got != c.want {
 				t.Errorf("cause %q, want %q", got, c.want)
 			}
 		})
 	}
 }
 
-func parseReturning(err error) parseFunc {
+func parseReturning(outcome parser.Outcome) parseFunc {
 	return func(context.Context, string, string, []byte, string) (*parser.Parsed, error) {
-		return &parser.Parsed{Outcome: parser.Outcome{Verdict: parser.VerdictOf(err)}}, err
+		return &parser.Parsed{Outcome: outcome}, errors.New("every article is gone")
 	}
 }
 
@@ -123,8 +138,8 @@ func TestParseChildClassifiesHolesAtProcess(t *testing.T) {
 	m.pruneNow = causeNow
 	m.usenetTimeout = time.Minute
 	m.processNZBFunc = func(context.Context, *parser.Parsed) (*storage.NZB, usenet.ProcessResult, error) {
-		result := usenet.ProcessResult{Outcome: parser.Outcome{Verdict: parser.VerdictOf(holes())}}
-		return nil, result, fmt.Errorf("analyze: %w", holes())
+		result := usenet.ProcessResult{Outcome: holes()}
+		return nil, result, errors.New("analyze: numbers are not contiguous")
 	}
 
 	msg := m.parseChild(t.Context(), call)

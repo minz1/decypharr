@@ -62,7 +62,7 @@ func (p *NZBParser) copySegmentPrefix(
 	dst []byte,
 	position int64,
 ) (int64, error) {
-	data, err := fetchSegmentData(ctx, p.source, segment)
+	data, _, err := fetchSegmentData(ctx, p.source, segment)
 	if err != nil {
 		return 0, fmt.Errorf("read head segment %s for %q: %w", segment.MessageID, name, err)
 	}
@@ -83,6 +83,7 @@ func (p *NZBParser) ReadFilePrefix(ctx context.Context, file *storage.NZBFile, m
 	if p == nil || p.source == nil {
 		return nil, fmt.Errorf("article source is nil")
 	}
+	ctx = withSlots(ctx, p.maxConcurrent)
 	if file == nil {
 		return nil, fmt.Errorf("NZB file is nil")
 	}

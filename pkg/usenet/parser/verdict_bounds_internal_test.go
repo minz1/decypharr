@@ -3,7 +3,6 @@ package parser
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -38,11 +37,11 @@ func TestSizeFilterWithholdsProof(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Parse: %v", err)
 		}
-		_, _, err = p.Process(t.Context(), parsed)
+		_, outcome, err := p.Process(t.Context(), parsed)
 		if err == nil || !strings.Contains(err.Error(), "not contiguous") {
 			t.Fatalf("Process error = %v, want a hole", err)
 		}
-		return VerdictOf(err)
+		return outcome.Verdict
 	}
 	dead := func(t *testing.T, filter func(string, int64) error, file string) Verdict {
 		t.Helper()
@@ -76,32 +75,29 @@ func TestSizeFilterWithholdsProof(t *testing.T) {
 	}
 }
 
-type bodyScript struct {
-	scriptSource
-
-	body func(id string) ([]byte, error)
-}
-
-func (s bodyScript) Body(_ context.Context, id string) ([]byte, error) { return s.body(id) }
-
 func TestBodySourceVerdictIsNotProof(t *testing.T) {
 	t.Parallel()
-	for name, sourceErr := range map[string]error{
-		"articles": &ContentMissingError{Err: context.DeadlineExceeded},
-		"segments": &SegmentHolesError{File: "movie.mkv", Present: 1, Span: 2},
-		"proof":    proven430(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			source := bodyScript{body: func(string) ([]byte, error) { return nil, sourceErr }}
-			_, err := fetchSegmentData(t.Context(), source, storage.NZBSegment{MessageID: "a@x"})
-			wrapped := fmt.Errorf("zip tail: %w", err)
-			if !errors.Is(err, sourceErr) || VerdictOf(wrapped) != VerdictNone {
-				t.Fatalf("error = %v verdict %v, want the source error with no verdict", err, VerdictOf(wrapped))
-			}
-		})
+	p := NewParserWithSource(newArticleBroker(deadBackend{tb: t}, 2, 1<<20), 2, zerolog.Nop())
+	group := archiveJoinGroup("movie", "movie.rar", storage.NZBFileTypeRar, "a@x")
+	group.metadata = &fileAnalysisResult{fileSize: 15, lastFileSize: 15, segmentSize: 15}
+	_, _, err := p.processArchive(t.Context(), group, nil)
+	if !nntp.IsArticleNotFoundError(err) {
+		t.Fatalf("processArchive error = %v, want the missing body", err)
+	}
+
+	source := bodyless{scriptSource{tb: t, header: healthyHeader}}
+	served := NewParserWithSource(source, 2, zerolog.Nop())
+	volume := archiveJoinGroup("movie", "movie.rar", storage.NZBFileTypeRar, "a@x")
+	volume.Files[0].Segments = numbered(1, 2, 3)
+	result := served.processJoinedGroup(t.Context(), volume, nil)
+	if !nntp.IsArticleNotFoundError(result.err) || result.proof.verdict != VerdictNone {
+		t.Fatalf("group result = %v %+v, want the missing body with no verdict", result.err, result.proof)
 	}
 }
+
+type bodyless struct{ scriptSource }
+
+func (bodyless) Body(context.Context, string) ([]byte, error) { return nil, proven430() }
 
 type deadBackend struct{ tb testing.TB }
 
@@ -160,13 +156,13 @@ func TestZIPProofNeedsBothEnds(t *testing.T) {
 			t.Parallel()
 			p := NewParserWithSource(scriptSource{tb: t}, 1, zerolog.Nop())
 			files := append([]manifest.File(nil), row.files...)
-			err := p.probeContentAvailability(
+			verdict, err := p.probeContentAvailability(
 				t.Context(),
 				zipProbeGroup(files...),
 				statWith(t, func(_ context.Context, id string) error {
 					return row.dead[id]
 				}),
-				false,
+				"",
 			)
 			if row.want == nil {
 				if err != nil {
@@ -174,8 +170,8 @@ func TestZIPProofNeedsBothEnds(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, row.want) || VerdictOf(err) != row.proof {
-				t.Fatalf("error = %v verdict %v, want %v", err, VerdictOf(err), row.proof)
+			if !errors.Is(err, row.want) || verdict.verdict != row.proof {
+				t.Fatalf("error = %v verdict %v, want %v", err, verdict.verdict, row.proof)
 			}
 		})
 	}
@@ -189,16 +185,21 @@ func TestMediaProofKeepsFirstArticleRule(t *testing.T) {
 		Files: []manifest.File{{Filename: "movie.mkv", Segments: segs("first@x", "last@x")}},
 	}}
 	stats := 0
-	err := p.probeContentAvailability(t.Context(), groups, statWith(t, func(_ context.Context, id string) error {
-		stats++
-		if id == "first@x" {
-			return proven430()
-		}
-		return nil
-	}), false)
-	if VerdictOf(err) != VerdictArticlesMissing || stats != 1 {
+	verdict, err := p.probeContentAvailability(
+		t.Context(),
+		groups,
+		statWith(t, func(_ context.Context, id string) error {
+			stats++
+			if id == "first@x" {
+				return proven430()
+			}
+			return nil
+		}),
+		"",
+	)
+	if verdict.verdict != VerdictArticlesMissing || stats != 1 {
 		t.Fatalf("error = %v verdict %v after %d stats, want an articles verdict from the first article alone",
-			err, VerdictOf(err), stats)
+			err, verdict.verdict, stats)
 	}
 }
 
@@ -209,7 +210,7 @@ func archiveJoinGroup(name, file string, kind storage.NZBFileType, id string) *F
 	return group
 }
 
-func TestProcessFileGroupsHealthySiblingWithholds(t *testing.T) {
+func TestProcessFileGroupsVerdictPerGroup(t *testing.T) {
 	t.Parallel()
 	source := scriptSource{tb: t, header: func(id string) (*nntp.YencMetadata, error) {
 		if strings.HasPrefix(id, "ok") {
@@ -224,7 +225,7 @@ func TestProcessFileGroupsHealthySiblingWithholds(t *testing.T) {
 		groups map[string]*FileGroup
 		want   Verdict
 	}{
-		{"healthy sibling", map[string]*FileGroup{"a": joinGroup("a", "ok@x"), "b": joinGroup("b", "dead@x")}, VerdictNone},
+		{"dead beside a healthy group", map[string]*FileGroup{"a": joinGroup("a", "ok@x"), "b": joinGroup("b", "dead@x")}, VerdictArticlesMissing},
 		{
 			"sample-named archive alone",
 			map[string]*FileGroup{"s": archiveJoinGroup("sample-extra", "sample-extra.zip", storage.NZBFileTypeZip, "dead@x")},
@@ -236,7 +237,7 @@ func TestProcessFileGroupsHealthySiblingWithholds(t *testing.T) {
 				"s": archiveJoinGroup("sample-extra", "sample-extra.rar", storage.NZBFileTypeRar, "dead1@x"),
 				"f": archiveJoinGroup("feature", "feature.rar", storage.NZBFileTypeRar, "dead2@x"),
 			},
-			VerdictNone,
+			VerdictArticlesMissing,
 		},
 		{
 			"obfuscated archive whose yEnc name is a sample",
@@ -276,9 +277,9 @@ func TestProcessFileGroupsHealthySiblingWithholds(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			_, err := p.processFileGroups(t.Context(), row.groups, "")
-			if err == nil || VerdictOf(err) != row.want {
-				t.Fatalf("error = %v verdict %v, want %v", err, VerdictOf(err), row.want)
+			_, verdict, err := p.processFileGroups(t.Context(), row.groups, nil)
+			if err == nil || verdict.verdict != row.want {
+				t.Fatalf("error = %v verdict %v, want %v", err, verdict.verdict, row.want)
 			}
 		})
 	}
@@ -312,7 +313,7 @@ func TestFilterErrorIsNotProof(t *testing.T) {
 	t.Parallel()
 	filter := func(_ string, size int64) error {
 		if size == 15 {
-			return &ContentMissingError{Err: errors.New("filter unavailable")}
+			return proven430()
 		}
 		return nil
 	}
@@ -325,8 +326,8 @@ func TestFilterErrorIsNotProof(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	_, _, err = p.Process(t.Context(), parsed)
-	if err == nil || !strings.Contains(err.Error(), "skipped") || VerdictOf(err) != VerdictNone {
-		t.Fatalf("error = %v verdict %v, want a skipped file with no verdict", err, VerdictOf(err))
+	_, outcome, err := p.Process(t.Context(), parsed)
+	if err == nil || !strings.Contains(err.Error(), "skipped") || outcome.Verdict != VerdictNone {
+		t.Fatalf("error = %v verdict %v, want a skipped file with no verdict", err, outcome.Verdict)
 	}
 }

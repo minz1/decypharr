@@ -325,9 +325,9 @@ func TestTheTorrentBypassLineIsLoggedOnlyForABypassedNegative(t *testing.T) {
 					return
 				}
 				line := lines[0]
-				if line["level"] != "info" || line["Provider"] != "rd" || line["Hash"] != hintHash ||
-					line["Arr"] != "sonarr" {
-					t.Fatalf("bypass line = %v, want info with Provider rd, the hash and Arr sonarr", line)
+				if line["level"] != "info" || line["provider"] != "rd" || line["hash"] != hintHash ||
+					line["arr"] != "sonarr" {
+					t.Fatalf("bypass line = %v, want info with provider rd, the hash and arr sonarr", line)
 				}
 			})
 		})

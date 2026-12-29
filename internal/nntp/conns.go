@@ -530,9 +530,7 @@ func (c *Connection) readBodyBuffered(dst []byte, source BodyBuffer, pooled bool
 			return res, NewConnectionError(fmt.Errorf("failed to read body response: %w", err))
 		}
 		if errors.Is(err, nntpyenc.ErrDataMissing) {
-			// The article exists but its body holds no yEnc data — same
-			// taxonomy the segment fetcher applies to zero-byte bodies.
-			return res, &Error{Type: ErrorTypeArticleNotFound, Code: res.StatusCode, Message: err.Error()}
+			err = fmt.Errorf("%w: %w", ErrNoDecodedData, err)
 		}
 		where := fmt.Sprintf("%s, %q part %d", c.address, res.Meta.FileName, res.Meta.PartNumber)
 		return res, classifyTransferError("streaming yenc decode failed ("+where+")", err)

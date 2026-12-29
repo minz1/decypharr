@@ -321,6 +321,7 @@ func decodeLegacy(t *testing.T, source string) *manifest.Manifest {
 	derived := deriveLegacy(t, source)
 	result.NewestDate = derived.newest
 	maps.Copy(result.Metadata, legacy.Meta)
+	result.Passwords = manifest.Passwords(legacy.Meta["password"])
 	for fileIndex, legacyFile := range legacy.Files {
 		segments := make([]manifest.Segment, len(legacyFile.Segments))
 		for segmentIndex, legacySegment := range legacyFile.Segments {
@@ -476,6 +477,89 @@ func TestDecodeDroppedDuplicateIsRewritten(t *testing.T) {
 	if len(spaced.Files[0].Segments) != 1 || !spaced.Files[0].Rewritten {
 		t.Fatalf("whitespace variant: segments %d, rewritten %v",
 			len(spaced.Files[0].Segments), spaced.Files[0].Rewritten)
+	}
+}
+
+func TestDecodeKeepsTheFirstArticleOfEachNumber(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		files     []string
+		want      []string
+		repeated  bool
+		rewritten bool
+	}{
+		{
+			name:  "repeat in the middle",
+			files: []string{fileOf(1, "f", segOf(1, "a@x"), segOf(2, "b@x"), segOf(2, "c@x"), segOf(3, "d@x"))},
+			want:  []string{"1:a@x", "2:b@x", "3:d@x"}, repeated: true,
+		},
+		{
+			name:  "first in the document wins",
+			files: []string{fileOf(1, "f", segOf(2, "b@x"), segOf(1, "a@x"), segOf(2, "a@y"))},
+			want:  []string{"1:a@x", "2:b@x"}, repeated: true,
+		},
+		{
+			name:  "a gap stays a gap",
+			files: []string{fileOf(1, "f", segOf(1, "a@x"), segOf(1, "b@x"), segOf(3, "c@x"))},
+			want:  []string{"1:a@x", "3:c@x"}, repeated: true,
+		},
+		{
+			name:  "the same article under two numbers",
+			files: []string{fileOf(1, "f", segOf(1, "a@x"), segOf(2, "a@x"), segOf(2, "b@x"), segOf(3, "c@x"))},
+			want:  []string{"1:a@x", "2:b@x", "3:c@x"}, rewritten: true,
+		},
+		{
+			name:  "the same article twice",
+			files: []string{fileOf(1, "f", segOf(1, "a@x"), segOf(1, "a@x"), segOf(2, "b@x"))},
+			want:  []string{"1:a@x", "2:b@x"}, repeated: true,
+		},
+		{
+			name: "two posts of one subject are not merged by number",
+			files: []string{
+				fileOf(1, "f", segOf(1, "a@x"), segOf(2, "b@x")),
+				fileOf(1, "f", segOf(1, "c@x"), segOf(2, "d@x"), segOf(3, "e@x")),
+			},
+			want: []string{"1:a@x", "1:c@x", "2:b@x", "2:d@x", "3:e@x"}, rewritten: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			file := mustDecode(t, nzbOf(tc.files...)).Files[0]
+			var got []string
+			for _, segment := range file.Segments {
+				got = append(got, fmt.Sprintf("%d:%s", segment.Number, segment.MessageID))
+			}
+			if !reflect.DeepEqual(got, tc.want) || file.Repeated != tc.repeated || file.Rewritten != tc.rewritten {
+				t.Fatalf("segments %v repeated %v rewritten %v, want %v %v %v",
+					got, file.Repeated, file.Rewritten, tc.want, tc.repeated, tc.rewritten)
+			}
+		})
+	}
+}
+
+func TestDecodeReadsElementTextAsXML(t *testing.T) {
+	t.Parallel()
+	for source, want := range map[string]string{
+		"a&amp;b@x":                   "a&b@x",
+		"a&#36;b@x":                   "a$b@x",
+		"\n  a&amp;b@x\n":             "a&b@x",
+		"<![CDATA[a&b@x]]>":           "a&b@x",
+		"&lt;a@x&gt;":                 "<a@x>",
+		"a&b@x":                       "a&b@x",
+		"a&amp;amp;b@x":               "a&amp;b@x",
+		"<!-- posted by p -->plain@x": "plain@x",
+	} {
+		got := mustDecode(t, nzbOf(
+			`<head><meta type="password">`+source+`</meta></head>`,
+			fileOf(1, "f", segOf(1, source)),
+		))
+		if id := got.Files[0].Segments[0].MessageID; id != want {
+			t.Errorf("message ID of %q = %q, want %q", source, id, want)
+		}
+		if value := strings.TrimSpace(got.Metadata["password"]); value != want {
+			t.Errorf("metadata of %q = %q, want %q", source, value, want)
+		}
 	}
 }
 

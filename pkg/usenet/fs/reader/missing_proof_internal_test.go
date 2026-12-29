@@ -2,6 +2,7 @@ package reader
 
 import (
 	"bytes"
+	"errors"
 	"sync/atomic"
 	"testing"
 
@@ -123,5 +124,64 @@ func TestPipelinedMissProvenAloneIsFilled(t *testing.T) {
 	assertHoleTestSegment(t, sf, segIdx+1)
 	if got := stats.FilledHoles.Load(); got != 1 {
 		t.Fatalf("filled holes = %d, want 1", got)
+	}
+}
+func TestArticleWithoutDataIsNeitherMissingNorFilled(t *testing.T) {
+	t.Parallel()
+	const segIdx = 200
+	const wholeSize = holeTestSegCount * holeTestSegSize
+	for name, fetch := range map[string]func(*SegmentFetcher, *testing.T) error{
+		"read": func(sf *SegmentFetcher, t *testing.T) error {
+			t.Helper()
+			return sf.EnsureSegments(t.Context(), segIdx, segIdx)
+		},
+		"read-ahead": func(sf *SegmentFetcher, t *testing.T) error {
+			t.Helper()
+			return sf.fetchPrefetchBatch(t.Context(), []int{segIdx, segIdx + 1})
+		},
+	} {
+		for body, encoded := range map[string][]byte{
+			"empty yEnc": nntpd.Encode(nil, "hole.bin", segIdx+1, wholeSize, segIdx*holeTestSegSize),
+			"no yEnc":    []byte("plain text\r\n"),
+		} {
+			t.Run(name+" "+body, func(t *testing.T) {
+				t.Parallel()
+				primary := newTestNNTPServer(t)
+				primary.AddArticle(holeTestMessageID(segIdx), encoded)
+				addHoleTestArticle(primary, segIdx+1)
+
+				alone, stats := newHoleTestFetcher(t, newProofClient(t, primary, newTestNNTPServer(t)))
+				if err := fetch(alone, t); err == nil {
+					t.Fatal("an article without data was served")
+				}
+				if got := stats.FilledHoles.Load(); got != 0 {
+					t.Fatalf("filled holes = %d, want 0", got)
+				}
+
+				backup := newTestNNTPServer(t)
+				addHoleTestArticle(backup, segIdx)
+				healed, _ := newHoleTestFetcher(t, newProofClient(t, primary, backup))
+				if err := fetch(healed, t); err != nil {
+					t.Fatalf("the backup provider was not asked: %v", err)
+				}
+				assertHoleTestSegment(t, healed, segIdx)
+			})
+		}
+	}
+}
+
+func TestArticleWithoutDataKeepsItsOwnError(t *testing.T) {
+	t.Parallel()
+	const segIdx = 200
+	primary := newTestNNTPServer(t)
+	primary.AddArticle(holeTestMessageID(segIdx), []byte("plain text\r\n"))
+	backup := newTestNNTPServer(t)
+	backup.AddArticle(holeTestMessageID(segIdx), []byte("plain text\r\n"))
+	sf, _ := newHoleTestFetcher(t, newProofClient(t, primary, backup))
+	err := sf.EnsureSegments(t.Context(), segIdx, segIdx)
+	var missing *MissingSegmentError
+	if !errors.Is(err, nntp.ErrNoDecodedData) || !nntp.IsYencDecodeError(err) ||
+		nntp.IsArticleNotFoundError(err) || errors.As(err, &missing) {
+		t.Fatalf("error = %v, want only a decode error", err)
 	}
 }

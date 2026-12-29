@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -59,15 +60,12 @@ func TestVerdictOfGateErrorsIsNone(t *testing.T) {
 	if !errors.Is(finishErr, customerror.ErrUsenetSegmentMissing) {
 		t.Fatalf("finish = %v, want the availability gate to report missing segments", finishErr)
 	}
-	if got := parser.VerdictOf(finishErr); got != parser.VerdictNone {
-		t.Fatalf("VerdictOf(finish) = %v, want none", got)
-	}
 	if result.Outcome.Verdict != parser.VerdictNone {
 		t.Fatalf("ProcessResult.Outcome.Verdict = %v, want none", result.Outcome.Verdict)
 	}
 
-	proven := &nntp.NotFoundEverywhereError{Err: fmt.Errorf("%w: %w", nntp.ErrAllProvidersFailed,
-		&nntp.Error{Type: nntp.ErrorTypeArticleNotFound, Code: 430, Message: "no such article"})}
+	proven := fmt.Errorf("%w: %w", nntp.ErrAllProvidersFailed,
+		&nntp.Error{Type: nntp.ErrorTypeArticleNotFound, Code: 430, Message: "no such article"})
 	head := classifyHeadReadError("Movie.mkv", proven)
 	if head.Kind() != gate.KindMissing {
 		t.Fatalf("classifyHeadReadError kind = %v, want missing", head.Kind())
@@ -75,9 +73,6 @@ func TestVerdictOfGateErrorsIsNone(t *testing.T) {
 	headErr := head.Err()
 	if !errors.Is(headErr, customerror.ErrUsenetSegmentMissing) {
 		t.Fatalf("classifyHeadReadError = %v, want missing segments", headErr)
-	}
-	if got := parser.VerdictOf(headErr); got != parser.VerdictNone {
-		t.Fatalf("VerdictOf(classifyHeadReadError) = %v, want none", got)
 	}
 }
 
@@ -147,6 +142,7 @@ func TestGateFactProducers(t *testing.T) {
 	const (
 		unavailable = `file "Movie.mkv" unavailable`
 		headMissing = `head article of "Movie.mkv" missing`
+		headEmpty   = `head article of "Movie.mkv" holds no data`
 		noSignature = `head of "Movie.mkv" matches no media container signature`
 	)
 	for _, tc := range []gateProducerCase{
@@ -165,8 +161,12 @@ func TestGateFactProducers(t *testing.T) {
 			wrapper: noSignature,
 		},
 		{
-			name: "head 222 with no yEnc data counts as missing (HEAD behaviour)", reply: bodyNoData, serve: true,
-			want: true, wrapper: headMissing, served: &emptyBodies,
+			name: "head served with no yEnc data", reply: bodyNoData, serve: true,
+			wrapper: headEmpty, served: &emptyBodies,
+		},
+		{
+			name: "head served with no yEnc data via the serving cursor", reply: bodyNoData, serve: true,
+			viaCursor: true, wrapper: headEmpty, served: &emptyBodies,
 		},
 		{name: "context ended", serve: true, ended: true, wrapper: "processing interrupted"},
 	} {
@@ -222,7 +222,7 @@ func (tc gateProducerCase) check(t *testing.T, got ProcessResult, err error) {
 	if got.GateMissing != tc.want {
 		t.Fatalf("GateMissing = %v, want %v (error %v)", got.GateMissing, tc.want, err)
 	}
-	if got.Outcome != (parser.Outcome{}) {
+	if !reflect.DeepEqual(got.Outcome, parser.Outcome{}) {
 		t.Fatalf("Outcome = %+v, want none", got.Outcome)
 	}
 	if tc.want && !errors.Is(err, customerror.ErrUsenetSegmentMissing) {
@@ -381,16 +381,13 @@ func (tc realParserCase) run(t *testing.T) {
 		t.Fatalf("Outcome.Verdict = %v, want %v", result.Outcome.Verdict, parser.VerdictSegmentsMissing)
 	}
 	if tc.goneAfterParse {
-		if !strings.Contains(err.Error(), "failed to fetch first segment header") ||
+		if !strings.Contains(err.Error(), "fetch header of") ||
 			!strings.Contains(err.Error(), "code 430") {
 			t.Fatalf("error = %v, want the first-segment fetch failing with a 430", err)
 		}
-		if want := (parser.Outcome{Verdict: parser.VerdictArticlesMissing, Rule: "error chain"}); result.Outcome != want {
-			t.Fatalf("Outcome = %+v, want %+v", result.Outcome, want)
+		if result.Outcome.Verdict != parser.VerdictArticlesMissing || result.Outcome.Rule == "" {
+			t.Fatalf("Outcome = %+v, want articles missing with its rule", result.Outcome)
 		}
-	}
-	if got := parser.VerdictOf(errors.Unwrap(err)); got != result.Outcome.Verdict {
-		t.Fatalf("Outcome.Verdict = %v, VerdictOf gives %v", result.Outcome.Verdict, got)
 	}
 }
 
@@ -461,7 +458,7 @@ func TestFinishReportsCompletionWriteFailureAsNotMissing(t *testing.T) {
 	if got.GateMissing {
 		t.Fatal("a failed completion write was reported as a missing release")
 	}
-	if got.Outcome != (parser.Outcome{}) {
+	if !reflect.DeepEqual(got.Outcome, parser.Outcome{}) {
 		t.Fatalf("Outcome = %+v, want none", got.Outcome)
 	}
 }
@@ -474,7 +471,7 @@ func TestFinishCompletesWhenBothGatesPass(t *testing.T) {
 	nzb := gateNZB(t, u, gateFile(len(payload)))
 
 	got, err := u.finish(t.Context(), nzb, u.gateSteps(t.Context(), nzb))
-	if err != nil || got != (ProcessResult{}) {
+	if err != nil || !reflect.DeepEqual(got, ProcessResult{}) {
 		t.Fatalf("finish = %+v, %v, want a clean completion", got, err)
 	}
 	if nzb.Status != NZBStatusCompleted {
@@ -631,7 +628,8 @@ func TestProcessCompletesAReleaseThatPassesBothGates(t *testing.T) {
 		t.Fatal(addErr)
 	}
 	updated, result, err := u.Process(t.Context(), parsed)
-	if err != nil || result != (ProcessResult{}) || updated == nil || updated.Status != NZBStatusCompleted {
+	if err != nil || !reflect.DeepEqual(result, ProcessResult{}) || updated == nil ||
+		updated.Status != NZBStatusCompleted {
 		t.Fatalf("Process = %+v, %+v, %v, want a completed NZB and a clean result", updated, result, err)
 	}
 }
@@ -656,7 +654,7 @@ func TestParseWithIDReturnsTheParsedNZB(t *testing.T) {
 		parsed.NZB.Status != NZBStatusParsing || parsed.NZB.Path == "" {
 		t.Fatalf("parsed NZB = %+v, want the given id, category, parsing status and a saved path", parsed.NZB)
 	}
-	if len(parsed.Groups) == 0 || parsed.Outcome != (parser.Outcome{}) {
+	if len(parsed.Groups) == 0 || !reflect.DeepEqual(parsed.Outcome, parser.Outcome{}) {
 		t.Fatalf("parsed = %+v, want groups and no outcome", parsed)
 	}
 	if _, headerErr := u.nzbStorage.GetNZBHeader("given-id"); headerErr != nil {
@@ -681,7 +679,7 @@ func TestProcessRunsTheContentStep(t *testing.T) {
 	if !errors.Is(err, customerror.ErrUsenetCorruptContent) {
 		t.Fatalf("Process error = %v, want the content gate's corrupt content", err)
 	}
-	if result != (ProcessResult{}) {
+	if !reflect.DeepEqual(result, ProcessResult{}) {
 		t.Fatalf("ProcessResult = %+v, want none for corrupt content", result)
 	}
 	if updated == nil || updated.Status == NZBStatusCompleted {

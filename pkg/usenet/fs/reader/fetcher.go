@@ -296,7 +296,7 @@ func (sf *SegmentFetcher) downloadSegment(
 	if sf.cache.memoryMode {
 		var decoded []byte
 		decoded, err = conn.DecodeBodyWithBuffer(messageID, writer)
-		if err == nil {
+		if err == nil && len(decoded) > 0 {
 			n, err = writer.Adopt(decoded)
 		}
 	} else {
@@ -310,11 +310,9 @@ func (sf *SegmentFetcher) downloadSegment(
 		writer.Discard()
 		return err
 	}
-	// Report a zero-byte article as not found, so another provider is asked.
-	// It never proves the article missing: the server does have it.
 	if n == 0 {
 		writer.Discard()
-		return errNoDecodedData()
+		return nntp.NewYencDecodeError(nntp.ErrNoDecodedData)
 	}
 
 	// Commit (updates cache state to StateOnDisk).
@@ -578,6 +576,8 @@ func (pp *prefetchPipeline) record(i int, result nntp.DecodedBodyResult) {
 // finish commits or discards every claimed segment and returns the first
 // failure. A pipelined answer cannot prove an article missing, so each article
 // it reports as not found is asked for again on its own before its claim ends.
+// So is an article that decoded to nothing: the pipeline accepts an empty body
+// as a success, so no other provider has been asked for it yet.
 func (pp *prefetchPipeline) finish(ctx context.Context, answer nntp.Answer, err error) error {
 	if len(pp.claims) == 0 {
 		return err
@@ -595,7 +595,7 @@ func (pp *prefetchPipeline) finish(ctx context.Context, answer nntp.Answer, err 
 	var unproven []prefetchClaim
 	for i, claim := range pp.claims {
 		claimErr := pp.settle(i, err)
-		if len(pp.claims) > 1 && ctx.Err() == nil && nntp.IsArticleNotFoundError(claimErr) {
+		if ctx.Err() == nil && pp.asksAgain(err, claimErr) {
 			unproven = append(unproven, claim)
 			continue
 		}
@@ -606,6 +606,13 @@ func (pp *prefetchPipeline) finish(ctx context.Context, answer nntp.Answer, err 
 		settle(claim, single, claimErr, claimErr)
 	}
 	return firstErr
+}
+
+func (pp *prefetchPipeline) asksAgain(batchErr, claimErr error) bool {
+	if batchErr == nil && errors.Is(claimErr, nntp.ErrNoDecodedData) {
+		return true
+	}
+	return len(pp.claims) > 1 && nntp.IsArticleNotFoundError(claimErr)
 }
 
 // settle finalizes claim i's writer when it holds data, else discards it.
@@ -619,7 +626,7 @@ func (pp *prefetchPipeline) settle(i int, err error) error {
 	writer := pp.writers[i]
 	n, writeErr := pp.accepted(i, err)
 	if writeErr == nil && n == 0 {
-		writeErr = errNoDecodedData()
+		writeErr = nntp.NewYencDecodeError(nntp.ErrNoDecodedData)
 	}
 	if writeErr != nil {
 		writer.Discard()
@@ -644,7 +651,7 @@ func (pp *prefetchPipeline) accepted(i int, err error) (int64, error) {
 	case err != nil:
 		return 0, err
 	}
-	return 0, errNoDecodedData()
+	return 0, nntp.NewYencDecodeError(nntp.ErrNoDecodedData)
 }
 
 func (sf *SegmentFetcher) prefetchBatch(ctx context.Context, segIndices []int) {
@@ -770,15 +777,6 @@ func (sf *SegmentFetcher) retryBackoff(attempt int) time.Duration {
 	d := base << (attempt - 1)
 	d = min(d, maxRetryBackoff)
 	return d
-}
-
-// errNoDecodedData reports an article whose body decodes to nothing: it
-// exists on the server but is empty or corrupt.
-func errNoDecodedData() error {
-	return &nntp.Error{
-		Type:    nntp.ErrorTypeArticleNotFound,
-		Message: "article produced no data after decoding",
-	}
 }
 
 // bitsPerWord is the width of one prefetch dedup bitmap word.

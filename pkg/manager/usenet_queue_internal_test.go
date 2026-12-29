@@ -1,9 +1,11 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,6 +19,7 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/manager/grab"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet"
+	"github.com/sirrobot01/decypharr/pkg/usenet/manifest"
 )
 
 func TestAddNewNZBQueuesBeforeNetworkParsing(t *testing.T) {
@@ -70,6 +73,41 @@ func TestAddNewNZBQueuesBeforeNetworkParsing(t *testing.T) {
 			t.Fatalf("ContentPath = %q, want %q", entry.ContentPath, want)
 		}
 	})
+}
+
+func TestAddNewNZBKeepsThePasswordInTheStagedNZB(t *testing.T) {
+	t.Parallel()
+	m := &Manager{logger: zerolog.Nop()}
+	req := NewNZBRequest(
+		"release{{from name}}.nzb", t.TempDir(), oneFile(0), arr.Arr{Name: "sonarr"},
+		config.DownloadActionSymlink, "", ImportTypeSABnzbd, false,
+	)
+	req.NZBPassword = " a&b "
+	m.keepPasswords(req)
+	if req.Name != "release.nzb" || req.NZBPassword != "" {
+		t.Fatalf("request = %q with password %q, want both moved into the NZB", req.Name, req.NZBPassword)
+	}
+	decoded, err := manifest.Decode(bytes.NewReader(req.NZBContent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{" a&b ", "from name"}; !slices.Equal(decoded.Passwords, want) {
+		t.Fatalf("staged passwords = %q, want %q", decoded.Passwords, want)
+	}
+
+	plain := NewNZBRequest("release.nzb", t.TempDir(), oneFile(0), arr.Arr{Name: "sonarr"},
+		config.DownloadActionSymlink, "", ImportTypeSABnzbd, false)
+	m.keepPasswords(plain)
+	if !bytes.Equal(plain.NZBContent, oneFile(0)) {
+		t.Fatal("an NZB without a password was rewritten")
+	}
+
+	unreadable := NewNZBRequest("release{{pw}}.nzb", t.TempDir(), []byte("garbage"), arr.Arr{Name: "sonarr"},
+		config.DownloadActionSymlink, "", ImportTypeSABnzbd, false)
+	m.keepPasswords(unreadable)
+	if unreadable.Name != "release{{pw}}.nzb" || string(unreadable.NZBContent) != "garbage" {
+		t.Fatalf("request = %q, %q, want it unchanged", unreadable.Name, unreadable.NZBContent)
+	}
 }
 
 // newUnreachableUsenet builds a usenet client whose only provider refuses
