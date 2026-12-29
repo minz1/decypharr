@@ -26,16 +26,17 @@ type LibraryPlacement struct {
 }
 
 type PublishLibraryItemParams struct {
-	ID          string
-	Protocol    grab.Protocol
-	Name        string
-	Category    string
-	MountPath   string
-	Active      grab.PlacementKey
-	NZBMetaID   string
-	Files       []LibraryFile
-	Placements  []LibraryPlacement
-	PublishedAt time.Time
+	ID                string
+	Protocol          grab.Protocol
+	Name              string
+	Category          string
+	MountPath         string
+	Active            grab.PlacementKey
+	NZBMetaID         string
+	Files             []LibraryFile
+	Placements        []LibraryPlacement
+	PublishedAt       time.Time
+	ExpectedUpdatedAt time.Time
 }
 
 type LibraryFileSnapshot struct {
@@ -82,9 +83,9 @@ func (s *Store) PublishLibraryItem(
 		if err != nil {
 			return LibraryItemSnapshot{}, err
 		}
-		if found && current.Protocol != params.Protocol {
-			return LibraryItemSnapshot{}, &ConflictError{
-				entityItem, params.ID, "it is published as " + string(current.Protocol),
+		if found {
+			if params.PublishedAt, err = params.follow(current); err != nil {
+				return LibraryItemSnapshot{}, err
 			}
 		}
 		if err = upsertItem(ctx, tx, params); err != nil {
@@ -93,16 +94,79 @@ func (s *Store) PublishLibraryItem(
 		if err = replaceFiles(ctx, tx, params); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
-		for _, placement := range params.Placements {
-			if err = notBeingDeleted(ctx, tx, entityItem, params.ID, placement.Key); err != nil {
-				return LibraryItemSnapshot{}, err
-			}
-			if err = upsertLibraryPlacement(ctx, tx, params.ID, placement); err != nil {
-				return LibraryItemSnapshot{}, err
-			}
+		if err = replacePlacements(ctx, tx, current, params); err != nil {
+			return LibraryItemSnapshot{}, err
 		}
 		return mustFindItem(ctx, tx, params.ID)
 	})
+}
+
+func (p PublishLibraryItemParams) follow(current LibraryItemSnapshot) (time.Time, error) {
+	if current.Protocol != p.Protocol {
+		return time.Time{}, &ConflictError{entityItem, p.ID, "it is published as " + string(current.Protocol)}
+	}
+	if !p.ExpectedUpdatedAt.IsZero() {
+		if err := current.expect(p.ExpectedUpdatedAt); err != nil {
+			return time.Time{}, err
+		}
+	}
+	return current.nextUpdate(p.PublishedAt)
+}
+
+func (i LibraryItemSnapshot) expect(updatedAt time.Time) error {
+	if i.UpdatedAt.Equal(updatedAt) {
+		return nil
+	}
+	return &ConflictError{entityItem, i.ID, fmt.Sprintf("it was updated at %v, not %v", i.UpdatedAt, updatedAt)}
+}
+
+func (i LibraryItemSnapshot) nextUpdate(at time.Time) (time.Time, error) {
+	if at.Before(i.UpdatedAt) {
+		return time.Time{}, &ConflictError{
+			entityItem,
+			i.ID,
+			fmt.Sprintf("it was updated at %v, after %v", i.UpdatedAt, at),
+		}
+	}
+	if at.Equal(i.UpdatedAt) {
+		at = at.Add(time.Nanosecond)
+	}
+	return at, dated(at, "update time")
+}
+
+func replacePlacements(
+	ctx context.Context, tx *sql.Tx, current LibraryItemSnapshot, params PublishLibraryItemParams,
+) error {
+	for _, placement := range params.Placements {
+		if err := notBeingDeleted(ctx, tx, entityItem, params.ID, placement.Key); err != nil {
+			return err
+		}
+		if err := displace(ctx, tx, current, placement.Key, params.PublishedAt); err != nil {
+			return err
+		}
+		if err := upsertLibraryPlacement(ctx, tx, params.ID, placement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func displace(
+	ctx context.Context, tx *sql.Tx, current LibraryItemSnapshot, key grab.PlacementKey, at time.Time,
+) error {
+	for _, held := range current.Placements {
+		if held.Key == key || held.Key.Provider != key.Provider || held.Key.AccountID != key.AccountID {
+			continue
+		}
+		if _, err := insertIntent(ctx, tx, OutboxIntent{
+			Intent: grab.DeleteLibraryPlacement(current.ID, fmt.Sprintf("republish:%d", nanos(at)), held.Key,
+				"displaced by a newer library placement"),
+			CreatedAt: at,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p PublishLibraryItemParams) check() error {
@@ -117,6 +181,15 @@ func (p PublishLibraryItemParams) check() error {
 	}
 	if !slices.ContainsFunc(p.Placements, func(l LibraryPlacement) bool { return l.Key == p.Active }) {
 		return errors.New("the active placement is not one of the published placements")
+	}
+	accounts := map[grab.PlacementKey]bool{}
+	for _, placement := range p.Placements {
+		account := placement.Key
+		account.ProviderTorrentID = ""
+		if accounts[account] {
+			return fmt.Errorf("two placements at %q", account.Bucket())
+		}
+		accounts[account] = true
 	}
 	return nil
 }
@@ -148,11 +221,18 @@ func (s *Store) MarkLibraryItemBad(
 		if err := dated(updatedAt, "update time"); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE library_items SET bad = :bad, updated_at_ns = :now WHERE id = :id",
+		item, err := mustFindItem(ctx, tx, itemID)
+		if err != nil {
+			return LibraryItemSnapshot{}, err
+		}
+		if updatedAt, err = item.nextUpdate(updatedAt); err != nil {
+			return LibraryItemSnapshot{}, err
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE library_items SET bad = :bad, updated_at_ns = :now WHERE id = :id",
 			sql.Named("bad", bad), sql.Named("now", nanos(updatedAt)), sql.Named("id", itemID)); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
-		if err := insertItemIntents(ctx, tx, itemID, owed); err != nil {
+		if err = insertItemIntents(ctx, tx, itemID, owed); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
 		return mustFindItem(ctx, tx, itemID)
@@ -160,7 +240,7 @@ func (s *Store) MarkLibraryItemBad(
 }
 
 func (s *Store) SwitchLibraryPlacement(
-	ctx context.Context, itemID, provider, accountID, torrentID string, updatedAt time.Time,
+	ctx context.Context, itemID, provider, accountID, torrentID string, expectedUpdatedAt, updatedAt time.Time,
 ) (LibraryItemSnapshot, error) {
 	return writing(ctx, s, "switch library item "+itemID, func(tx *sql.Tx) (LibraryItemSnapshot, error) {
 		if err := dated(updatedAt, "update time"); err != nil {
@@ -168,6 +248,12 @@ func (s *Store) SwitchLibraryPlacement(
 		}
 		item, err := mustFindItem(ctx, tx, itemID)
 		if err != nil {
+			return LibraryItemSnapshot{}, err
+		}
+		if err = item.expect(expectedUpdatedAt); err != nil {
+			return LibraryItemSnapshot{}, err
+		}
+		if updatedAt, err = item.nextUpdate(updatedAt); err != nil {
 			return LibraryItemSnapshot{}, err
 		}
 		key := grab.PlacementKey{Provider: provider, AccountID: accountID, ProviderTorrentID: torrentID}

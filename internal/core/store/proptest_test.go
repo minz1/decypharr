@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -113,7 +114,7 @@ func handlers() map[string]handler {
 		"retry_request":  {3, true, event(func(w *world) grab.Event { return grab.RetryRequested{At: w.now} })},
 		"deadline":       {2, false, (*world).expire},
 		"delete_request": {3, false, (*world).remove},
-		"publish":        {6, true, (*world).publish},
+		"publish":        {6, false, (*world).publish},
 		"outbox":         {6, true, (*world).drain},
 		"reopen_db":      {0, true, (*world).reopen},
 	}
@@ -166,7 +167,7 @@ type world struct {
 	slots    [propSlots]*tracked
 	removed  map[string]bool
 	replaced map[string]bool
-	library  map[string]bool
+	library  map[string]store.LibraryItemSnapshot
 	intents  map[int64]store.OutboxIntent
 	flying   []store.OutboxIntent
 	gone     []grab.State
@@ -461,6 +462,7 @@ func (w *world) publish(o op) {
 	if g == nil || (g.state.Phase != grab.PhaseActing && g.state.Phase != grab.PhaseComplete) {
 		return
 	}
+	before, known := w.library[g.state.LookupKey]
 	params := store.PublishLibraryItemParams{
 		ID:        g.state.LookupKey,
 		Protocol:  g.state.Protocol,
@@ -471,20 +473,60 @@ func (w *world) publish(o op) {
 		Files: []store.LibraryFile{
 			{ID: "file-" + g.state.LookupKey, Name: "a.mkv", RelPath: "a.mkv", SizeBytes: 1},
 		},
-		PublishedAt: w.now,
+		PublishedAt: w.now, ExpectedUpdatedAt: before.UpdatedAt,
+	}
+	if params.PublishedAt.Before(before.UpdatedAt) {
+		params.PublishedAt = before.UpdatedAt
 	}
 	if g.state.Active.Named() {
 		params.Active = g.state.Active.Key()
 		params.Placements = []store.LibraryPlacement{{Key: params.Active, DownloadedAt: g.state.DownloadedAt}}
 	}
-	_, err := w.db.PublishLibraryItem(w.t.Context(), params)
+	if known {
+		w.stalePublish(o, params)
+	}
+	item, err := w.db.PublishLibraryItem(w.t.Context(), params)
 	if params.Active.Named() && w.refused(o, params.Active, err) {
 		return
 	}
 	if err != nil {
 		w.failf("publish: %v", err)
+		return
 	}
-	w.library[params.ID] = true
+	w.library[params.ID] = item
+	w.checkDisplaced(o, before.Active, item)
+}
+
+func (w *world) stalePublish(o op, params store.PublishLibraryItemParams) {
+	late, moved := params, params
+	late.PublishedAt = params.ExpectedUpdatedAt.Add(-time.Nanosecond)
+	moved.ExpectedUpdatedAt = params.ExpectedUpdatedAt.Add(-time.Nanosecond)
+	for _, stale := range []store.PublishLibraryItemParams{late, moved} {
+		_, err := w.db.PublishLibraryItem(w.t.Context(), stale)
+		if _, conflict := errors.AsType[*store.ConflictError](err); !conflict {
+			w.failf("%v: a stale publish = %v, want a conflict", o, err)
+		}
+	}
+}
+
+func (w *world) checkDisplaced(o op, before grab.PlacementKey, item store.LibraryItemSnapshot) {
+	intents, err := w.db.ListIntents(w.t.Context(), store.OutboxFilter{ItemID: item.ID})
+	if err != nil {
+		w.failf("list intents of %s: %v", item.ID, err)
+	}
+	owed := 0
+	for _, intent := range intents {
+		if _, known := w.intents[intent.ID]; known {
+			continue
+		}
+		owed++
+		if intent.Intent.Target() != before || intent.State != store.IntentPending {
+			w.failf("%v: displacing %+v owes %+v", o, before, intent)
+		}
+	}
+	if displaced := before.Named() && before != item.Active; displaced != (owed == 1) || owed > 1 {
+		w.failf("%v: replacing %+v by %+v owes %d deletes", o, before, item.Active, owed)
+	}
 }
 
 func (w *world) drain(o op) {
@@ -735,9 +777,8 @@ func (w *world) checkReferences(grabs []store.GrabSnapshot, items []store.Librar
 		for _, placement := range item.Placements {
 			want[placement.Key]++
 		}
-		if !w.library[item.ID] || len(item.Files) != 1 ||
-			item.Active.Named() != (item.Protocol == grab.ProtocolTorrent) {
-			w.failf("the library holds %+v", item)
+		if !reflect.DeepEqual(item, w.library[item.ID]) {
+			w.failf("the library holds %+v, want %+v", item, w.library[item.ID])
 		}
 	}
 	if len(items) != len(w.library) {
@@ -758,7 +799,7 @@ func replay(t *testing.T, ops []op, reached map[grab.Phase]int) []string {
 		now:      time.Unix(1_800_000_000, 0),
 		removed:  map[string]bool{},
 		replaced: map[string]bool{},
-		library:  map[string]bool{},
+		library:  map[string]store.LibraryItemSnapshot{},
 		intents:  map[int64]store.OutboxIntent{},
 		reached:  reached,
 	}

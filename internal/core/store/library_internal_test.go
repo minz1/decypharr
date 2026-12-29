@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -148,6 +149,7 @@ func TestPublishIsAllOrNothing(t *testing.T) {
 		"an unnamed placement": {published, func(p *PublishLibraryItemParams) { p.Placements[0].Key.ProviderTorrentID = "0" }},
 		"broken files":         {published, func(p *PublishLibraryItemParams) { p.Placements[1].FilesJSON = "[" }},
 		"another item's file":  {published, func(p *PublishLibraryItemParams) { p.Files[1].ID = "other-a" }},
+		"two at one account":   {published, func(p *PublishLibraryItemParams) { p.Placements[0].Key = libraryKey("realdebrid", "T9") }},
 		"a repeated name":      {published, func(p *PublishLibraryItemParams) { p.Files[1].Name = "b.mkv" }},
 		"a negative size":      {published, func(p *PublishLibraryItemParams) { p.Files[1].SizeBytes = -1 }},
 		"no manifest":          {publishedNZB, func(p *PublishLibraryItemParams) { p.NZBMetaID = "" }},
@@ -182,19 +184,32 @@ func TestSwitchLibraryPlacement(t *testing.T) {
 	s := memoryStore(t)
 	publish(t, s, published("i"))
 	publish(t, s, publishedNZB("n"))
-	item, err := s.SwitchLibraryPlacement(t.Context(), "i", "torbox", "main", "T1", clockAt(9))
+	item, err := s.SwitchLibraryPlacement(t.Context(), "i", "torbox", "main", "T1", clockAt(3), clockAt(9))
 	if err != nil || item.Active != libraryKey("torbox", "T1") || item.UpdatedAt != clockAt(9) {
 		t.Errorf("switched to %+v, %v", item, err)
 	}
 	for _, target := range [][4]string{
 		{"i", "torbox", "main", "T2"}, {"i", "torbox", "spare", "T1"}, {"i", "", "", ""}, {"n", "torbox", "main", "T1"},
 	} {
-		_, err = s.SwitchLibraryPlacement(t.Context(), target[0], target[1], target[2], target[3], clockAt(10))
+		current, _, getErr := s.GetLibraryItem(t.Context(), target[0])
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		_, err = s.SwitchLibraryPlacement(t.Context(), target[0], target[1], target[2], target[3],
+			current.UpdatedAt, clockAt(10))
 		wantConflict(t, err, "a switch to a placement the item does not have")
 	}
-	_, err = s.SwitchLibraryPlacement(t.Context(), "missing", "torbox", "main", "T1", clockAt(10))
+	_, err = s.SwitchLibraryPlacement(t.Context(), "missing", "torbox", "main", "T1", clockAt(9), clockAt(10))
 	wantMissing(t, err, "a switch of an unknown item")
-	if _, err = s.SwitchLibraryPlacement(t.Context(), "i", "torbox", "main", "T1", time.Time{}); err == nil {
+	if _, err = s.SwitchLibraryPlacement(
+		t.Context(),
+		"i",
+		"torbox",
+		"main",
+		"T1",
+		clockAt(9),
+		time.Time{},
+	); err == nil {
 		t.Error("switched without a time")
 	}
 }
@@ -283,5 +298,107 @@ func TestAnItemKeepsItsProtocol(t *testing.T) {
 	wantConflict(t, err, "publishing a torrent again as an NZB")
 	if item, _, getErr := s.GetLibraryItem(t.Context(), "i"); getErr != nil || !reflect.DeepEqual(item, before) {
 		t.Errorf("a refused publish left %+v, %v", item, getErr)
+	}
+}
+
+func TestARepublishDeletesTheTorrentItDisplaces(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	publish(t, s, published("i"))
+	for i, step := range []struct {
+		torrentID string
+		displaced []string
+	}{{torrent, nil}, {"NEW", []string{torrent}}, {torrent, []string{"NEW"}}, {"NEW", []string{torrent}}} {
+		params := published("i")
+		params.Active = libraryKey("realdebrid", step.torrentID)
+		params.Placements = []LibraryPlacement{{Key: params.Active}}
+		params.PublishedAt = clockAt(9 + i)
+		item := publish(t, s, params)
+		if want := []grab.PlacementKey{params.Active, libraryKey("torbox", "T1")}; !slices.Equal(
+			placementKeys(item), want) {
+			t.Errorf("published %s with the placements %+v, want %+v", step.torrentID, placementKeys(item), want)
+		}
+		want := make([]grab.Intent, 0, len(step.displaced))
+		for _, displaced := range step.displaced {
+			want = append(want, grab.DeleteLibraryPlacement("i", fmt.Sprintf("republish:%d", nanos(clockAt(9+i))),
+				libraryKey("realdebrid", displaced), "displaced by a newer library placement"))
+		}
+		got := make([]grab.Intent, 0, len(want))
+		for _, leased := range lease(t, s, 9+i, 9) {
+			got = append(got, leased.Intent)
+			if _, moved, err := s.AckIntent(t.Context(), leased.ID, clockAt(9+i)); err != nil || !moved {
+				t.Fatal(err)
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("publishing %s owes %+v, want %+v", step.torrentID, got, want)
+		}
+	}
+}
+
+func TestAStaleLibraryWriterChangesNothing(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	first := publish(t, s, published("i"))
+	second, err := s.SwitchLibraryPlacement(t.Context(), "i", "torbox", "main", "T1", first.UpdatedAt, clockAt(9))
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishing := func(at, expected time.Time) error {
+		params := published("i")
+		params.Active = libraryKey("realdebrid", "OLD")
+		params.Placements[1].Key = params.Active
+		params.PublishedAt, params.ExpectedUpdatedAt = at, expected
+		_, publishErr := s.PublishLibraryItem(t.Context(), params)
+		return publishErr
+	}
+	switching := func(expected, at time.Time) error {
+		_, switchErr := s.SwitchLibraryPlacement(t.Context(), "i", "realdebrid", "main", torrent, expected, at)
+		return switchErr
+	}
+	_, markErr := s.MarkLibraryItemBad(t.Context(), "i", true, clockAt(8), reacquire("i-a", 8))
+	for name, staleErr := range map[string]error{
+		"a replayed publish":            publishing(clockAt(3), time.Time{}),
+		"a publish of another version":  publishing(clockAt(10), first.UpdatedAt),
+		"an expected but older publish": publishing(clockAt(8), second.UpdatedAt),
+		"a switch of another version":   switching(first.UpdatedAt, clockAt(10)),
+		"a switch without a version":    switching(time.Time{}, clockAt(10)),
+		"an older switch":               switching(second.UpdatedAt, clockAt(8)),
+		"an older mark":                 markErr,
+	} {
+		wantConflict(t, staleErr, name)
+	}
+	if item, _, getErr := s.GetLibraryItem(t.Context(), "i"); getErr != nil || !reflect.DeepEqual(item, second) {
+		t.Errorf("stale writers left %+v, %v; want %+v", item, getErr, second)
+	}
+	if owed := listed(t, s, OutboxFilter{}); len(owed) != 0 {
+		t.Errorf("stale writers left %q", summary(owed))
+	}
+}
+
+func TestAWriteAtTheSameTimeStillMovesTheVersion(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	first := publish(t, s, published("i"))
+	for name, write := range map[string]func(at time.Time) (LibraryItemSnapshot, error){
+		"publish": func(at time.Time) (LibraryItemSnapshot, error) {
+			params := published("i")
+			params.PublishedAt, params.ExpectedUpdatedAt = at, at
+			return s.PublishLibraryItem(t.Context(), params)
+		},
+		"switch": func(at time.Time) (LibraryItemSnapshot, error) {
+			return s.SwitchLibraryPlacement(t.Context(), "i", "torbox", "main", "T1", at, at)
+		},
+		"mark": func(at time.Time) (LibraryItemSnapshot, error) {
+			return s.MarkLibraryItemBad(t.Context(), "i", true, at)
+		},
+	} {
+		next, err := write(first.UpdatedAt)
+		if err != nil || next.UpdatedAt != first.UpdatedAt.Add(time.Nanosecond) {
+			t.Errorf("%s at the same time = %+v, %v; want it one nanosecond later", name, next, err)
+		}
+		_, err = write(first.UpdatedAt)
+		wantConflict(t, err, "a second "+name+" from the same version")
+		first = next
 	}
 }

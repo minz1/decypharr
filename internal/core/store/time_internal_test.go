@@ -83,7 +83,7 @@ func TestATimePast2262IsRefusedEverywhere(t *testing.T) {
 			return err
 		},
 		"switch": func() error {
-			_, err := s.SwitchLibraryPlacement(ctx, "i", "torbox", "main", "T1", tooLate())
+			_, err := s.SwitchLibraryPlacement(ctx, "i", "torbox", "main", "T1", clockAt(3), tooLate())
 			return err
 		},
 		"enqueued": func() error {
