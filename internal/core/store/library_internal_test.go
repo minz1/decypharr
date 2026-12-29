@@ -207,7 +207,12 @@ func TestMarkLibraryItemBad(t *testing.T) {
 	if err != nil || !item.Bad || item.UpdatedAt != clockAt(9) {
 		t.Errorf("marked %+v, %v", item, err)
 	}
-	if got := summary(listed(t, s, OutboxFilter{})); !slices.Equal(got, []string{"arr_reacquire:i:i-a pending"}) {
+	if got := summary(
+		listed(t, s, OutboxFilter{}),
+	); !slices.Equal(
+		got,
+		[]string{"arr_reacquire:i:i-a:repair-1 pending"},
+	) {
 		t.Errorf("the outbox holds %q", got)
 	}
 	again := reacquire("i-a", 10)
@@ -244,7 +249,7 @@ func TestDeleteLibraryItem(t *testing.T) {
 		t.Fatal(err)
 	}
 	release := OutboxIntent{
-		Intent: grab.DeleteLibraryPlacement("i", libraryKey("torbox", "T1"), why), CreatedAt: clockAt(9),
+		Intent: grab.DeleteLibraryPlacement("i", "scan-1", libraryKey("torbox", "T1"), why), CreatedAt: clockAt(9),
 	}
 	broken := release
 	broken.CreatedAt = time.Time{}

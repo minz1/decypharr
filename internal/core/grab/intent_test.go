@@ -36,16 +36,20 @@ func TestIntentKeysAndBuckets(t *testing.T) {
 			"provider_delete:g:7", "realdebrid:main", library(),
 		},
 		"library delete": {
-			grab.DeleteLibraryPlacement("i", library(), why),
-			`provider_delete:i:"realdebrid":"main":"ABC"`, "realdebrid:main", library(),
+			grab.DeleteLibraryPlacement("i", "scan-1", library(), why),
+			"provider_delete:i:scan-1:realdebrid:main:ABC", "realdebrid:main", library(),
+		},
+		"orphan delete": {
+			grab.DeleteOrphanPlacement("g", library(), why),
+			"provider_delete:orphan:g:realdebrid:main:ABC", "realdebrid:main", library(),
 		},
 		"directory": {
 			grab.Intent{Kind: grab.IntentDirCleanup, GrabID: "g", DownloadDir: "/downloads/tv/g"},
 			"dir_cleanup:g", "filesystem", grab.PlacementKey{},
 		},
 		"reacquire": {
-			grab.ReacquireLibraryFile("sonarr", provider, "i", "f", why),
-			"arr_reacquire:i:f", "sonarr:realdebrid", grab.PlacementKey{},
+			grab.ReacquireLibraryFile("sonarr", provider, "i", "f", "repair-1", why),
+			"arr_reacquire:i:f:repair-1", "sonarr:realdebrid", grab.PlacementKey{},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -87,17 +91,35 @@ func TestIntentValidateRefusesWhatCannotBeCarriedOut(t *testing.T) {
 		"delete of both": {
 			Kind: grab.IntentProviderDelete, GrabID: "g", ItemID: "i", Placement: ref, LibraryPlacement: library(),
 		},
-		"library delete, zero id": grab.DeleteLibraryPlacement("i",
+		"library delete, zero id": grab.DeleteLibraryPlacement("i", "scan-1",
 			grab.PlacementKey{Provider: provider, AccountID: account, ProviderTorrentID: "0"}, why),
-		"library delete, no item": grab.DeleteLibraryPlacement("", library(), why),
-		"directory, no path":      {Kind: grab.IntentDirCleanup, GrabID: "g"},
-		"directory, no grab":      {Kind: grab.IntentDirCleanup, DownloadDir: "/downloads/tv/g"},
+		"library delete, no item":       grab.DeleteLibraryPlacement("", "scan-1", library(), why),
+		"library delete, no occurrence": grab.DeleteLibraryPlacement("i", "", library(), why),
+		"library delete of a grab": {
+			Kind: grab.IntentProviderDelete, GrabID: "g", ItemID: "i", Occurrence: "scan-1", LibraryPlacement: library(),
+		},
+		"orphan delete, no grab":    grab.DeleteOrphanPlacement("", library(), why),
+		"orphan delete, no torrent": grab.DeleteOrphanPlacement("g", grab.PlacementKey{Provider: provider}, why),
+		"orphan delete, repeated": {
+			Kind: grab.IntentProviderDelete, GrabID: "g", Occurrence: "scan-1", LibraryPlacement: library(),
+		},
+		"grab delete, repeated":  {Kind: grab.IntentProviderDelete, GrabID: "g", Occurrence: "scan-1", Placement: ref},
+		"grab delete of an item": {Kind: grab.IntentProviderDelete, GrabID: "g", ItemID: "i", Placement: ref},
+		"directory, repeated": {
+			Kind: grab.IntentDirCleanup, GrabID: "g", Occurrence: "scan-1", DownloadDir: "/downloads/tv/g",
+		},
+		"fail, repeated": {
+			Kind: grab.IntentArrFail, GrabID: "g", Occurrence: "scan-1", FailureSeq: 1, Arr: "sonarr", DownloadID: "h",
+		},
+		"directory, no path": {Kind: grab.IntentDirCleanup, GrabID: "g"},
+		"directory, no grab": {Kind: grab.IntentDirCleanup, DownloadDir: "/downloads/tv/g"},
 		"directory with a verdict": {
 			Kind: grab.IntentDirCleanup, GrabID: "g", DownloadDir: "/downloads/tv/g", Verdict: missing,
 		},
-		"reacquire, no item": grab.ReacquireLibraryFile("sonarr", provider, "", "f", why),
-		"reacquire, no file": grab.ReacquireLibraryFile("sonarr", provider, "i", "", why),
-		"reacquire, no arr":  grab.ReacquireLibraryFile("", provider, "i", "f", why),
+		"reacquire, no item":       grab.ReacquireLibraryFile("sonarr", provider, "", "f", "repair-1", why),
+		"reacquire, no file":       grab.ReacquireLibraryFile("sonarr", provider, "i", "", "repair-1", why),
+		"reacquire, no arr":        grab.ReacquireLibraryFile("", provider, "i", "f", "repair-1", why),
+		"reacquire, no occurrence": grab.ReacquireLibraryFile("sonarr", provider, "i", "f", "", why),
 	} {
 		if err := intent.Validate(); err == nil {
 			t.Errorf("%s was accepted: %+v", name, intent)
@@ -125,11 +147,39 @@ func TestParsePhase(t *testing.T) {
 func TestLibraryIntentsReplaceUnreadableText(t *testing.T) {
 	t.Parallel()
 	for _, intent := range []grab.Intent{
-		grab.DeleteLibraryPlacement("i", library(), "b\xffd"),
-		grab.ReacquireLibraryFile("sonarr", provider, "i", "f", "b\xffd"),
+		grab.DeleteLibraryPlacement("i", "scan-1", library(), "b\xffd"),
+		grab.DeleteOrphanPlacement("g", library(), "b\xffd"),
+		grab.ReacquireLibraryFile("sonarr", provider, "i", "f", "repair-1", "b\xffd"),
 	} {
 		if intent.Reason != "b\uFFFDd" {
 			t.Errorf("%s carries the reason %q", intent.Kind, intent.Reason)
 		}
+	}
+}
+
+func TestDifferentIntentsNeverShareAKey(t *testing.T) {
+	t.Parallel()
+	placement := func(provider, account string) grab.PlacementKey {
+		return grab.PlacementKey{Provider: provider, AccountID: account, ProviderTorrentID: torrent}
+	}
+	seen := map[string]grab.Intent{}
+	for _, intent := range []grab.Intent{
+		grab.DeleteOrphanPlacement("g", library(), why),
+		grab.DeleteLibraryPlacement("orphan", "g", library(), why),
+		grab.DeleteLibraryPlacement("i", "g", library(), why),
+		grab.DeleteLibraryPlacement("i", "g:realdebrid", placement("x", "y"), why),
+		grab.DeleteLibraryPlacement("i:g", "realdebrid", placement("x", "y"), why),
+		grab.DeleteLibraryPlacement("i", "a", placement("b:c", "d"), why),
+		grab.DeleteLibraryPlacement("i", "a", placement("b", "c:d"), why),
+		grab.DeleteLibraryPlacement("i", "a:b", placement("c", "d"), why),
+		grab.DeleteLibraryPlacement("i", `"a:b"`, placement("c", "d"), why),
+		grab.ReacquireLibraryFile("sonarr", provider, "i", "f:1", "2", why),
+		grab.ReacquireLibraryFile("sonarr", provider, "i", "f", "1:2", why),
+	} {
+		key := intent.DedupeKey()
+		if other, taken := seen[key]; taken {
+			t.Errorf("%+v and %+v share the key %q", intent, other, key)
+		}
+		seen[key] = intent
 	}
 }

@@ -13,7 +13,7 @@ import (
 
 func reacquire(file string, second int) OutboxIntent {
 	return OutboxIntent{
-		Intent:    grab.ReacquireLibraryFile("sonarr", "realdebrid", "i", file, why),
+		Intent:    grab.ReacquireLibraryFile("sonarr", "realdebrid", "i", file, "repair-1", why),
 		CreatedAt: clockAt(second), NextAttemptAt: clockAt(second),
 	}
 }
@@ -130,13 +130,19 @@ func TestLeaseTakesDueIntentsOldestFirst(t *testing.T) {
 		t.Errorf("leased %q before they were due", summary(early))
 	}
 	got := lease(t, s, 5, 2)
-	if want := []string{"arr_reacquire:i:b running", "arr_reacquire:i:a running"}; !slices.Equal(summary(got), want) {
+	if want := []string{
+		"arr_reacquire:i:b:repair-1 running",
+		"arr_reacquire:i:a:repair-1 running",
+	}; !slices.Equal(
+		summary(got),
+		want,
+	) {
 		t.Errorf("leased %q, want %q", summary(got), want)
 	}
 	if got[0].Attempts != 1 || got[0].UpdatedAt != clockAt(5) {
 		t.Errorf("leased %+v", got[0])
 	}
-	if rest := summary(lease(t, s, 5, 9)); !slices.Equal(rest, []string{"arr_reacquire:i:late running"}) {
+	if rest := summary(lease(t, s, 5, 9)); !slices.Equal(rest, []string{"arr_reacquire:i:late:repair-1 running"}) {
 		t.Errorf("then leased %q", rest)
 	}
 	if none := lease(t, s, 5, 9); len(none) != 0 {
@@ -266,7 +272,7 @@ func TestRecoverRunningIntents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"arr_reacquire:i:a pending", "arr_reacquire:i:b pending"}
+	want := []string{"arr_reacquire:i:a:repair-1 pending", "arr_reacquire:i:b:repair-1 pending"}
 	if got := summary(recovered); !slices.Equal(got, want) {
 		t.Errorf("recovered %q, want %q", got, want)
 	}
@@ -347,14 +353,14 @@ func TestListIntentsFilters(t *testing.T) {
 		want   []string
 	}{
 		"all": {OutboxFilter{}, []string{
-			"arr_reacquire:i:f pending", "arr_fail:g:1 pending", "provider_delete:g:1 pending",
+			"arr_reacquire:i:f:repair-1 pending", "arr_fail:g:1 pending", "provider_delete:g:1 pending",
 		}},
 		"by state": {OutboxFilter{States: []IntentState{IntentDone, IntentDead}}, []string{}},
 		"by kind": {OutboxFilter{Kinds: []grab.IntentKind{grab.IntentProviderDelete, grab.IntentDirCleanup}}, []string{
 			"provider_delete:g:1 pending",
 		}},
 		"by grab": {OutboxFilter{GrabID: "g"}, []string{"arr_fail:g:1 pending", "provider_delete:g:1 pending"}},
-		"by item": {OutboxFilter{ItemID: "i"}, []string{"arr_reacquire:i:f pending"}},
+		"by item": {OutboxFilter{ItemID: "i"}, []string{"arr_reacquire:i:f:repair-1 pending"}},
 	} {
 		if got := summary(listed(t, s, tc.filter)); !slices.Equal(got, tc.want) {
 			t.Errorf("%s = %q, want %q", name, got, tc.want)
@@ -365,9 +371,9 @@ func TestListIntentsFilters(t *testing.T) {
 func TestATamperedIntentIsNotRead(t *testing.T) {
 	t.Parallel()
 	for _, payload := range []string{
-		"{", `{"kind":"arr_reacquire","item_id":"i","file_id":"other","arr":"sonarr"}`,
-		`{"kind":"arr_reacquire","item_id":"i","file_id":"f","arr":"sonarr","verdict":"none"}`,
-		`{"kind":"arr_reacquire","item_id":"i","file_id":"f","arr":"sonarr","placement":{"attempt_id":7}}`,
+		"{", `{"kind":"arr_reacquire","item_id":"i","file_id":"other","occurrence":"repair-1","arr":"sonarr"}`,
+		`{"kind":"arr_reacquire","item_id":"i","file_id":"f","occurrence":"repair-1","arr":"sonarr","verdict":"none"}`,
+		`{"kind":"arr_reacquire","item_id":"i","file_id":"f","occurrence":"repair-1","arr":"sonarr","placement":{"attempt_id":7}}`,
 	} {
 		s := memoryStore(t)
 		enqueue(t, s, reacquire("f", 1))
@@ -399,5 +405,45 @@ func TestAStoredIntentKeepsItsVerdict(t *testing.T) {
 		if leased := lease(t, s, 1, 1); len(leased) != 1 || leased[0].Intent != given {
 			t.Errorf("leased %+v, want %+v", leased, given)
 		}
+	}
+}
+
+func TestALaterOccurrenceIsNotHeldBackByAnEarlierOne(t *testing.T) {
+	t.Parallel()
+	ack := func(s *Store, id int64) (OutboxIntent, bool, error) { return s.AckIntent(t.Context(), id, clockAt(2)) }
+	cancel := func(s *Store, id int64) (OutboxIntent, bool, error) {
+		return s.CancelIntent(t.Context(), id, "still in use", clockAt(2))
+	}
+	for name, tc := range map[string]struct {
+		build  func(occurrence string) grab.Intent
+		finish func(*Store, int64) (OutboxIntent, bool, error)
+	}{
+		"reacquire after a delivery": {func(occurrence string) grab.Intent {
+			return grab.ReacquireLibraryFile("sonarr", "realdebrid", "i", "f", occurrence, why)
+		}, ack},
+		"library delete after a cancellation": {func(occurrence string) grab.Intent {
+			return grab.DeleteLibraryPlacement("i", occurrence, libraryKey("torbox", "T1"), why)
+		}, cancel},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := memoryStore(t)
+			first := enqueue(t, s, OutboxIntent{Intent: tc.build("one"), CreatedAt: clockAt(1)})
+			lease(t, s, 1, 1)
+			finished, moved, err := tc.finish(s, first.ID)
+			if err != nil || !moved {
+				t.Fatalf("finished %+v, %v, %v", finished, moved, err)
+			}
+			if again := enqueue(t, s, OutboxIntent{Intent: tc.build("one"), CreatedAt: clockAt(3)}); again != finished {
+				t.Errorf("the same occurrence became %+v, want %+v", again, finished)
+			}
+			later := enqueue(t, s, OutboxIntent{Intent: tc.build("two"), CreatedAt: clockAt(3)})
+			if later.ID == first.ID || later.State != IntentPending {
+				t.Errorf("a later occurrence became %+v", later)
+			}
+			if leased := lease(t, s, 3, 9); len(leased) != 1 || leased[0].ID != later.ID {
+				t.Errorf("leased %q, want only the later occurrence", summary(leased))
+			}
+		})
 	}
 }

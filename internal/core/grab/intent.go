@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 )
@@ -17,11 +18,14 @@ const (
 	IntentArrReacquire   IntentKind = "arr_reacquire"
 )
 
+const orphanKey = "orphan"
+
 type Intent struct {
 	Kind             IntentKind             `json:"kind"`
 	GrabID           string                 `json:"grab_id,omitempty"`
 	ItemID           string                 `json:"item_id,omitempty"`
 	FileID           string                 `json:"file_id,omitempty"`
+	Occurrence       string                 `json:"occurrence,omitempty"`
 	FailureSeq       int                    `json:"failure_seq,omitempty"`
 	Arr              string                 `json:"arr,omitempty"`
 	Provider         string                 `json:"provider,omitempty"`
@@ -34,21 +38,24 @@ type Intent struct {
 	Reason           string                 `json:"reason"`
 }
 
-func DeleteLibraryPlacement(itemID string, placement PlacementKey, reason string) Intent {
+func DeleteLibraryPlacement(itemID, occurrence string, placement PlacementKey, reason string) Intent {
 	return Intent{
-		Kind: IntentProviderDelete, ItemID: itemID, Provider: placement.Provider,
+		Kind: IntentProviderDelete, ItemID: itemID, Occurrence: occurrence, Provider: placement.Provider,
 		LibraryPlacement: placement, Reason: readable(reason),
 	}
 }
 
-func ReacquireLibraryFile(arr, provider, itemID, fileID, reason string) Intent {
+func DeleteOrphanPlacement(grabID string, placement PlacementKey, reason string) Intent {
 	return Intent{
-		Kind:     IntentArrReacquire,
-		ItemID:   itemID,
-		FileID:   fileID,
-		Arr:      arr,
-		Provider: provider,
-		Reason:   readable(reason),
+		Kind: IntentProviderDelete, GrabID: grabID, Provider: placement.Provider,
+		LibraryPlacement: placement, Reason: readable(reason),
+	}
+}
+
+func ReacquireLibraryFile(arr, provider, itemID, fileID, occurrence, reason string) Intent {
+	return Intent{
+		Kind: IntentArrReacquire, ItemID: itemID, FileID: fileID, Occurrence: occurrence, Arr: arr,
+		Provider: provider, Reason: readable(reason),
 	}
 }
 
@@ -63,14 +70,13 @@ func (i Intent) Validate() error {
 	var complete bool
 	switch i.Kind {
 	case IntentArrFail:
-		complete = i.GrabID != "" && i.FailureSeq > 0 && i.Arr != "" && i.DownloadID != ""
+		complete = i.GrabID != "" && i.FailureSeq > 0 && i.Arr != "" && i.DownloadID != "" && i.Occurrence == ""
 	case IntentProviderDelete:
-		complete = i.GrabID != "" && i.Placement.Named() && i.LibraryPlacement == (PlacementKey{}) ||
-			i.ItemID != "" && !i.Placement.Named() && i.LibraryPlacement.Named()
+		complete = i.validDelete()
 	case IntentDirCleanup:
-		complete = i.GrabID != "" && i.DownloadDir != ""
+		complete = i.GrabID != "" && i.DownloadDir != "" && i.Occurrence == ""
 	case IntentArrReacquire:
-		complete = i.ItemID != "" && i.FileID != "" && i.Arr != ""
+		complete = i.ItemID != "" && i.FileID != "" && i.Occurrence != "" && i.Arr != ""
 	default:
 		return fmt.Errorf("unknown intent kind %q", i.Kind)
 	}
@@ -83,22 +89,47 @@ func (i Intent) Validate() error {
 	return nil
 }
 
+func (i Intent) validDelete() bool {
+	switch {
+	case i.Placement.Named():
+		return i.GrabID != "" && i.ItemID == "" && i.Occurrence == "" && i.LibraryPlacement == (PlacementKey{})
+	case i.ItemID != "":
+		return i.GrabID == "" && i.Occurrence != "" && i.LibraryPlacement.Named()
+	}
+	return i.GrabID != "" && i.Occurrence == "" && i.LibraryPlacement.Named()
+}
+
 func (i Intent) DedupeKey() string {
+	key := i.LibraryPlacement
 	switch i.Kind {
 	case IntentArrFail:
-		return fmt.Sprintf("%s:%s:%d", i.Kind, i.GrabID, i.FailureSeq)
+		return dedupeKey(i.Kind, i.GrabID, i.FailureSeq)
 	case IntentProviderDelete:
-		if i.Placement.Named() {
-			return fmt.Sprintf("%s:%s:%d", i.Kind, i.GrabID, i.Placement.AttemptID())
+		switch {
+		case i.Placement.Named():
+			return dedupeKey(i.Kind, i.GrabID, i.Placement.AttemptID())
+		case i.ItemID == "":
+			return dedupeKey(i.Kind+":"+orphanKey, i.GrabID, key.Provider, key.AccountID, key.ProviderTorrentID)
 		}
-		key := i.LibraryPlacement
-		return fmt.Sprintf("%s:%s:%q:%q:%q", i.Kind, i.ItemID, key.Provider, key.AccountID, key.ProviderTorrentID)
+		return dedupeKey(i.Kind, i.ItemID, i.Occurrence, key.Provider, key.AccountID, key.ProviderTorrentID)
 	case IntentDirCleanup:
-		return fmt.Sprintf("%s:%s", i.Kind, i.GrabID)
+		return dedupeKey(i.Kind, i.GrabID)
 	case IntentArrReacquire:
-		return fmt.Sprintf("%s:%s:%s", i.Kind, i.ItemID, i.FileID)
+		return dedupeKey(i.Kind, i.ItemID, i.FileID, i.Occurrence)
 	}
 	return ""
+}
+
+func dedupeKey(kind IntentKind, parts ...any) string {
+	key := []string{string(kind)}
+	for _, part := range parts {
+		text := fmt.Sprint(part)
+		if text == orphanKey || strings.ContainsAny(text, `:"`) {
+			text = fmt.Sprintf("%q", text)
+		}
+		key = append(key, text)
+	}
+	return strings.Join(key, ":")
 }
 
 func (i Intent) TargetBucket() string {
