@@ -234,11 +234,10 @@ func TestPipelineBodiesDrainsDecodeErrors(t *testing.T) {
 		[]string{"<corrupt@b>", "<present@b>"},
 		make([]BodyDestination, 2),
 	)
-	if !IsArticleNotFoundError(err) {
-		t.Fatalf("error = %v, want article-not-found", err)
-	}
-	if !IsArticleNotFoundError(results[0].Error) {
-		t.Fatalf("first result error = %v, want article-not-found", results[0].Error)
+	for name, got := range map[string]error{"pipeline": err, "first result": results[0].Error} {
+		if !IsYencDecodeError(got) || !errors.Is(got, ErrNoDecodedData) || IsArticleNotFoundError(got) {
+			t.Fatalf("%s error = %v, want a decode error for the missing data", name, got)
+		}
 	}
 	if results[1].Error != nil || !bytes.Equal(results[1].Body, payload) {
 		t.Fatalf("second result = (%d bytes, %v), want successful payload", len(results[1].Body), results[1].Error)
@@ -331,9 +330,8 @@ func TestRequestBodyNonYencBody(t *testing.T) {
 	serveResponses(t, server, "222 0 <a@b> body\r\nplain text, no yEnc here\r\n.\r\n")
 
 	_, err := c.requestBody("<a@b>")
-	var nntpErr *Error
-	if !errors.As(err, &nntpErr) || nntpErr.Type != ErrorTypeArticleNotFound {
-		t.Fatalf("err = %v, want ErrorTypeArticleNotFound for yEnc-less body", err)
+	if !IsYencDecodeError(err) || !errors.Is(err, ErrNoDecodedData) || IsArticleNotFoundError(err) {
+		t.Fatalf("err = %v, want a decode error for the missing data", err)
 	}
 }
 

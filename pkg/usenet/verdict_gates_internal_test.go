@@ -142,6 +142,7 @@ func TestGateFactProducers(t *testing.T) {
 	const (
 		unavailable = `file "Movie.mkv" unavailable`
 		headMissing = `head article of "Movie.mkv" missing`
+		headEmpty   = `head article of "Movie.mkv" holds no data`
 		noSignature = `head of "Movie.mkv" matches no media container signature`
 	)
 	for _, tc := range []gateProducerCase{
@@ -160,8 +161,12 @@ func TestGateFactProducers(t *testing.T) {
 			wrapper: noSignature,
 		},
 		{
-			name: "head 222 with no yEnc data counts as missing (HEAD behaviour)", reply: bodyNoData, serve: true,
-			want: true, wrapper: headMissing, served: &emptyBodies,
+			name: "head served with no yEnc data", reply: bodyNoData, serve: true,
+			wrapper: headEmpty, served: &emptyBodies,
+		},
+		{
+			name: "head served with no yEnc data via the serving cursor", reply: bodyNoData, serve: true,
+			viaCursor: true, wrapper: headEmpty, served: &emptyBodies,
 		},
 		{name: "context ended", serve: true, ended: true, wrapper: "processing interrupted"},
 	} {

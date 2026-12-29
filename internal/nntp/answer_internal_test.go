@@ -174,7 +174,7 @@ func answerRows() []answerRow {
 				empty := map[string][]byte{answerID: []byte("no yenc data here\r\n")}
 				return twoServers(t, nil, nil, empty, empty), bodyArticle
 			},
-			want: AnswerNotFound,
+			want: AnswerCorrupt,
 		},
 		{
 			name: "provider 1 corrupt, provider 2 430",

@@ -83,6 +83,10 @@ func NewProtocolError(code int, message string) *Error {
 	}
 }
 
+// ErrNoDecodedData marks an article the server has but whose body decodes to
+// nothing. It is a decode failure and never means the article is missing.
+var ErrNoDecodedData = errors.New("article produced no data after decoding")
+
 // NewYencDecodeError reports a body that failed yEnc decoding or CRC checks.
 func NewYencDecodeError(err error) *Error {
 	return &Error{
