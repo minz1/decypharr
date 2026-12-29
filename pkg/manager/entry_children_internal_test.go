@@ -4,11 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/customerror"
+	"github.com/sirrobot01/decypharr/internal/nntp"
+	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 	debridTypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/manager/grab"
 	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
 func TestSubmitResultMapsTheProviderAnswer(t *testing.T) {
@@ -77,7 +84,7 @@ func TestActionResultRetriesAStopAndFailsAnError(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			m := actionResult(c.ctx, &storage.Entry{Name: "n"}, c.err)
+			m := actionResult(c.ctx, &storage.Entry{Name: "n"}, false, c.err)
 			if c.none {
 				if m.ev != nil {
 					t.Fatalf("event = %+v, want none so the action runs again", m.ev)
@@ -91,6 +98,60 @@ func TestActionResultRetriesAStopAndFailsAnError(t *testing.T) {
 				t.Errorf("fail = %v, want FailEntry", m.ev.Fail)
 			}
 		})
+	}
+}
+
+func TestActionResultNamesABadReleaseOnlyForAProvenMissingArticle(t *testing.T) {
+	t.Parallel()
+	notFound := &nntp.Error{Type: nntp.ErrorTypeArticleNotFound, Code: 430}
+	proven := reader.ArticleError(0, 1, answertest.Missing(t), notFound)
+	unproven := reader.ArticleError(0, 1, answertest.NotFound(t), notFound)
+	dropped := nntp.NewConnectionError(errors.New("reset"))
+	for _, c := range []struct {
+		name     string
+		protocol config.Protocol
+		errs     []error
+		bad      bool
+	}{
+		{"proven missing", config.ProtocolNZB, []error{proven}, true},
+		{"proven missing after another file failed", config.ProtocolNZB, []error{nil, dropped, unproven, proven}, true},
+		{"missing on one provider", config.ProtocolNZB, []error{unproven}, false},
+		{"raw not found", config.ProtocolNZB, []error{notFound}, false},
+		{"connection dropped", config.ProtocolNZB, []error{dropped}, false},
+		{"disk full", config.ProtocolNZB, []error{syscall.ENOSPC}, false},
+		{"debrid link gone", config.ProtocolTorrent, []error{customerror.NewArticleNotFoundError(nil)}, false},
+		{"debrid with a missing article", config.ProtocolTorrent, []error{proven}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			err := fmt.Errorf("NZB download failed: %w", nzbDownloadError(c.errs))
+			owner, _ := parsingNZB(t)
+			recordPosted(t, owner, causeNow().Add(-48*time.Hour))
+			g := grab.Grab{Entry: &storage.Entry{InfoHash: "nzb-1", Name: "n", Protocol: c.protocol}}
+			m := actionResult(t.Context(), g.Entry, owner.releaseIsDead(g, err), err)
+			if m.ev == nil || m.ev.Kind != grab.EvActionFailed || m.ev.Reason == "" {
+				t.Fatalf("event = %+v, want a failed action with a reason", m.ev)
+			}
+			want := grab.Event{Fail: grab.FailEntry}
+			if c.bad {
+				want = grab.Event{Fail: grab.FailBadRelease, Cause: grab.CauseArticlesMissing}
+			}
+			if m.ev.Fail != want.Fail || m.ev.Cause != want.Cause {
+				t.Errorf("fail %v cause %q, want %v %q", m.ev.Fail, m.ev.Cause, want.Fail, want.Cause)
+			}
+			acting := grab.State{Key: "k", Phase: grab.PhaseActing, NZB: c.protocol == config.ProtocolNZB}
+			got, _, stepErr := grab.Transition(acting, *m.ev)
+			if stepErr != nil || got.Phase != grab.PhaseFailed || got.Failure.Cause != want.Cause {
+				t.Errorf("grab = %+v, %v, want failed with cause %q", got, stepErr, want.Cause)
+			}
+		})
+	}
+}
+
+func TestNZBDownloadErrorIsNilWhenEveryFileLanded(t *testing.T) {
+	t.Parallel()
+	if err := nzbDownloadError(make([]error, 3)); err != nil {
+		t.Errorf("error = %v, want none", err)
 	}
 }
 

@@ -519,7 +519,7 @@ func wireRows() []answerRow {
 		{"wire body served", nntp.AnswerFound, nil, func(t *testing.T) answered {
 			return headerAnswer(t.Context(), NewArticleBroker(wireWithArticle(t), 2, 1<<20), servedArticle, 0)
 		}},
-		{"wire stat 423", nntp.AnswerNotFound, nntp.IsArticleNotFoundError, func(t *testing.T) answered {
+		{"wire stat 423", nntp.AnswerNotFound, nntp.IsTransientError, func(t *testing.T) answered {
 			client := wireServing(t, nntpd.Config{Reply: replying("STAT", "423 no number")}, nil)
 			answer, err := NewArticleBroker(client, 2, 1<<20).Stat(t.Context(), servedArticle)
 			return answered{answer, err}

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/textproto"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -48,7 +49,8 @@ type ProviderPool struct {
 	// single-provider setups keep their fail-fast behavior.
 	dialFailStreak    atomic.Int32
 	dialCooldownUntil atomic.Int64 // clock.now deadline; 0 = no cooldown
-	clock             monoClock    // the owning Client's
+	lastDialErr       atomic.Pointer[error]
+	clock             monoClock // the owning Client's
 }
 
 // maxDialCooldown caps the exponential dial backoff. Kept short relative to
@@ -64,7 +66,8 @@ func (pp *ProviderPool) inDialCooldown() bool {
 	return until != 0 && pp.clock.now() < until
 }
 
-func (pp *ProviderPool) noteDialFailure() {
+func (pp *ProviderPool) noteDialFailure(err error) {
+	pp.lastDialErr.Store(&err)
 	streak := pp.dialFailStreak.Add(1)
 	backoff := min(time.Second<<min(streak-1, maxDialBackoffShift), maxDialCooldown)
 	pp.dialCooldownUntil.Store(pp.clock.now() + int64(backoff))
@@ -690,13 +693,13 @@ func (c *Client) acquireAny(
 	ctx context.Context,
 	workload Workload,
 	exclusions providerExclusions,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, error) {
 	if !workload.valid() {
 		return nil, config.UsenetProvider{}, fmt.Errorf("invalid NNTP workload: %s", workload)
 	}
 	useBackups := !c.hasEligibleProviderInTier(exclusions, false)
-	return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, useBackups, acquireFailed)
+	return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, useBackups, faults)
 }
 
 func (c *Client) hasEligibleProviderInTier(exclusions providerExclusions, backup bool) bool {
@@ -713,11 +716,11 @@ func (c *Client) getAnyAvailableConnectionInTier(
 	workload Workload,
 	exclusions providerExclusions,
 	useBackups bool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, error) {
 	// Phase 1: Non-blocking scan - try to get a free slot from any provider
 	// within the current tier.
-	conn, provider, eligibleCount := c.scanTier(ctx, workload, exclusions, useBackups, acquireFailed)
+	conn, provider, eligibleCount := c.scanTier(ctx, workload, exclusions, useBackups, faults)
 	if conn != nil {
 		return conn, provider, nil
 	}
@@ -738,16 +741,16 @@ func (c *Client) getAnyAvailableConnectionInTier(
 	if !useBackups && workload == WorkloadStreamDemand && c.streamBackupWait > 0 &&
 		c.hasEligibleProviderInTier(exclusions, true) {
 		waitCtx, cancel := context.WithTimeoutCause(ctx, c.streamBackupWait, errStreamBackupWaitElapsed)
-		waited, waitedProvider, err := c.waitForConnection(waitCtx, workload, eligible, acquireFailed)
+		waited, waitedProvider, err := c.waitForConnection(waitCtx, workload, eligible, faults)
 		spillToBackup := errors.Is(context.Cause(waitCtx), errStreamBackupWaitElapsed) && ctx.Err() == nil
 		cancel()
 		if spillToBackup {
 			c.streamBackupSpillovers.Add(1)
-			return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, true, acquireFailed)
+			return c.getAnyAvailableConnectionInTier(ctx, workload, exclusions, true, faults)
 		}
 		return waited, waitedProvider, err
 	}
-	return c.waitForConnection(ctx, workload, eligible, acquireFailed)
+	return c.waitForConnection(ctx, workload, eligible, faults)
 }
 
 // scanTier tries every eligible provider of one tier without blocking. It
@@ -763,7 +766,7 @@ func (c *Client) scanTier(
 	workload Workload,
 	exclusions providerExclusions,
 	useBackups bool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, int) {
 	ignoreCooldowns := true
 	for i, p := range c.providers {
@@ -781,6 +784,7 @@ func (c *Client) scanTier(
 		eligibleCount++
 		pp := c.orderedPools[i]
 		if !ignoreCooldowns && !pp.isWarm() {
+			faults.noteCooling(pp)
 			continue // provider cooling down after dial failures; route around it
 		}
 		if !c.tryAcquireSlot(pp, workload) {
@@ -789,7 +793,7 @@ func (c *Client) scanTier(
 		conn, err := c.getOrCreateFromPool(ctx, pp, p, ignoreCooldowns)
 		if err != nil {
 			c.releaseSlot(pp) // Release slot on error, try next provider
-			markAcquireFailed(acquireFailed)
+			faults.note(pp, err)
 			continue
 		}
 		return conn, p, eligibleCount
@@ -807,7 +811,7 @@ func (c *Client) waitForConnection(
 	ctx context.Context,
 	workload Workload,
 	eligible []*ProviderPool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) (*Connection, config.UsenetProvider, error) {
 	w := c.newQueuedWaiter(workload, eligible)
 
@@ -826,7 +830,7 @@ func (c *Client) waitForConnection(
 		}
 		c.register(w)
 
-		scan := c.scanEligible(ctx, workload, eligible, acquireFailed)
+		scan := c.scanEligible(ctx, workload, eligible, faults)
 		if scan.conn != nil {
 			c.deregister(w)
 			c.finishWait(w, admissionSucceeded)
@@ -854,7 +858,7 @@ func (c *Client) waitForConnection(
 				return conn, pp.config, nil
 			}
 			c.releaseSlot(pp)
-			markAcquireFailed(acquireFailed)
+			faults.note(pp, err)
 			if !errors.Is(err, errDialCooldown) {
 				lastErr = err
 			}
@@ -883,12 +887,13 @@ func (c *Client) scanEligible(
 	ctx context.Context,
 	workload Workload,
 	eligible []*ProviderPool,
-	acquireFailed *bool,
+	faults *acquireFaults,
 ) eligibleScan {
 	var scan eligibleScan
 	ignoreCooldowns := !slices.ContainsFunc(eligible, (*ProviderPool).isWarm)
 	for _, pp := range eligible {
 		if !ignoreCooldowns && !pp.isWarm() {
+			faults.noteCooling(pp)
 			continue
 		}
 		if !c.tryAcquireSlot(pp, workload) {
@@ -901,22 +906,50 @@ func (c *Client) scanEligible(
 			return scan
 		}
 		c.releaseSlot(pp)
-		markAcquireFailed(acquireFailed)
+		faults.note(pp, err)
 		if errors.Is(err, errDialCooldown) {
 			// Raced into a cooldown (pool drained after the isWarm check):
 			// wait it out, don't surface it.
 			scan.busy++
 		} else {
-			scan.err = err
+			if !IsTransientError(scan.err) {
+				scan.err = err
+			}
 			scan.failed++
 		}
 	}
 	return scan
 }
 
-func markAcquireFailed(flag *bool) {
-	if flag != nil {
-		*flag = true
+type acquireFaults struct {
+	failed    bool
+	transient error
+}
+
+func (f *acquireFaults) note(pp *ProviderPool, err error) {
+	if f == nil {
+		return
+	}
+	f.failed = true
+	if errors.Is(err, errDialCooldown) {
+		f.noteCooling(pp)
+		return
+	}
+	f.keep(err)
+}
+
+func (f *acquireFaults) noteCooling(pp *ProviderPool) {
+	if f == nil {
+		return
+	}
+	if err := pp.lastDialErr.Load(); err != nil {
+		f.keep(*err)
+	}
+}
+
+func (f *acquireFaults) keep(err error) {
+	if f.transient == nil && IsTransientError(err) {
+		f.transient = err
 	}
 }
 
@@ -1036,7 +1069,7 @@ func (c *Client) dial(ctx context.Context, pp *ProviderPool, provider config.Use
 	conn, err := c.createConnection(dialCtx, provider)
 	if err != nil {
 		if dialCtx.Err() == nil {
-			pp.noteDialFailure()
+			pp.noteDialFailure(err)
 		} else if c.stopped() {
 			return nil, task.ErrStopped
 		}
@@ -1229,8 +1262,8 @@ func greetAndAuthenticate(conn *Connection, provider config.UsenetProvider) erro
 	if err != nil {
 		return NewConnectionError(fmt.Errorf("read greeting: %w", err))
 	}
-	if !strings.HasPrefix(line, "200") && !strings.HasPrefix(line, "201") {
-		return NewConnectionError(fmt.Errorf("unexpected greeting: %s", line))
+	if greetingErr := greetingError(line); greetingErr != nil {
+		return greetingErr
 	}
 	if provider.Username != "" {
 		if authenticateErr := conn.authenticate(); authenticateErr != nil {
@@ -1238,6 +1271,23 @@ func greetAndAuthenticate(conn *Connection, provider config.UsenetProvider) erro
 		}
 	}
 	return nil
+}
+
+func greetingError(line string) error {
+	line = strings.TrimSpace(line)
+	status, message, _ := strings.Cut(line, " ")
+	code, err := strconv.Atoi(status)
+	if err != nil {
+		return NewConnectionError(fmt.Errorf("unexpected greeting: %s", line))
+	}
+	switch code {
+	case codeReady, codeReadyNoPosting:
+		return nil
+	case codeServiceUnavailable, codeAuthRejected, codeAuthOutOfSequence, codePermissionDenied, codeServiceDown:
+		return classifyNNTPError(code, "greeting: "+message)
+	default:
+		return NewConnectionError(fmt.Errorf("unexpected greeting: %s", line))
+	}
 }
 
 // reaper is the task that periodically closes idle connections. A sweep runs
@@ -1645,8 +1695,8 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 		return &BatchStatResult{}, nil
 	}
 
-	workCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	workCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	// Per-chunk batch size is adaptive: we want enough chunks to keep
 	// every pool worker busy on this BatchStat call, but not so few IDs
@@ -1686,12 +1736,12 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 	// Tasks write disjoint index ranges of allResults; the only shared
 	// mutable state is the early-bailout cancel.
 	markChunkErr := func(startIdx, n int, e error) {
+		e = errorUnlessBailedOut(workCtx, e)
 		for i := startIdx; i < startIdx+n; i++ {
 			allResults[i].Available = false
 			allResults[i].Error = e
 		}
 	}
-	var bailOnce sync.Once
 	var wg sync.WaitGroup
 	for _, ch := range chunks {
 		wg.Add(1)
@@ -1703,9 +1753,7 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 				markChunkErr(ch.startIdx, len(ch.messageIDs), taskErr)
 				return
 			}
-			for i := range results {
-				allResults[ch.startIdx+i] = results[i]
-			}
+			copyStatResults(workCtx, allResults[ch.startIdx:], results)
 			// Bail out the rest of the sample as soon as one segment is
 			// definitively missing — not-found on every provider, so the
 			// terminal classification carries an ArticleNotFound error.
@@ -1713,7 +1761,7 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 			// this chunk before we get here, so this never short-circuits
 			// failover.
 			if slices.ContainsFunc(results, isDefinitiveMiss) {
-				bailOnce.Do(cancel)
+				cancel(errStatBailout)
 			}
 		})
 		if err != nil {
@@ -1729,6 +1777,24 @@ func (c *Client) BatchStat(ctx context.Context, messageIDs []string) (*BatchStat
 	return summarizeStatResults(allResults), nil
 }
 
+var errStatBailout = errors.New("not checked: another article is already missing")
+
+func errorUnlessBailedOut(workCtx context.Context, err error) error {
+	if errors.Is(err, context.Canceled) && errors.Is(context.Cause(workCtx), errStatBailout) {
+		return errStatBailout
+	}
+	return err
+}
+
+func copyStatResults(workCtx context.Context, dst, results []StatResult) {
+	for i, r := range results {
+		if !r.Available {
+			r.Error = errorUnlessBailedOut(workCtx, r.Error)
+		}
+		dst[i] = r
+	}
+}
+
 func isDefinitiveMiss(r StatResult) bool {
 	return !r.Available && IsArticleNotFoundError(r.Error)
 }
@@ -1742,6 +1808,8 @@ func summarizeStatResults(results []StatResult) *BatchStatResult {
 		switch {
 		case r.Available:
 			summary.FoundCount++
+		case errors.Is(r.Error, errStatBailout):
+			summary.CancelledCount++
 		case r.Error != nil && !IsArticleNotFoundError(r.Error):
 			summary.ErrorCount++
 		}
@@ -1879,6 +1947,7 @@ func (c *Client) batchStatOnProvider(
 			// The callback has started. Wait until it has closed the connection
 			// before returnOrReleaseConn can inspect and potentially pool it.
 			<-cancelFinished
+			statErr = blameCancel(ctx, window, statErr)
 		}
 		results = append(results, window...)
 		if statErr != nil {
@@ -1888,6 +1957,18 @@ func (c *Client) batchStatOnProvider(
 		c.returnOrReleaseConn(conn, providerCfg)
 	}
 	return results, nil
+}
+
+func blameCancel(ctx context.Context, window []StatResult, statErr error) error {
+	if !errors.Is(statErr, net.ErrClosed) {
+		return statErr
+	}
+	for i := range window {
+		if errors.Is(window[i].Error, net.ErrClosed) {
+			window[i].Error = ctx.Err()
+		}
+	}
+	return ctx.Err()
 }
 
 // findProvider resolves a provider by its canonical ID. A bare host is

@@ -1,8 +1,11 @@
 package parser
 
 import (
+	"fmt"
+
 	"github.com/rs/zerolog"
 
+	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
@@ -59,6 +62,14 @@ type Parsed struct {
 
 	withheld  string
 	passwords []string
+	unread    error
+}
+
+func (p *Parsed) explain(verdict proof, err error) error {
+	if err == nil || p.unread == nil || verdict.verdict != VerdictNone || nntp.IsTransientError(err) {
+		return err
+	}
+	return fmt.Errorf("%w (some files could not be read: %w)", err, p.unread)
 }
 
 func (p *Parsed) WithoutVerdict() *Parsed {

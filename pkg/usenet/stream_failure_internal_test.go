@@ -9,15 +9,21 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/nntp"
+	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
+	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
 type failureRig struct {
-	u   *Usenet
-	key string
+	u    *Usenet
+	key  string
+	gone error
 }
 
-func newFailureRig() failureRig {
+func newFailureRig(t *testing.T) failureRig {
+	t.Helper()
+	notFound := &nntp.Error{Type: nntp.ErrorTypeArticleNotFound}
 	return failureRig{
+		gone: reader.ArticleError(0, 1, answertest.Missing(t), notFound),
 		u: &Usenet{
 			failedFiles: xsync.NewMap[string, failedFile](),
 			fs:          xsync.NewMap[string, *fsEntry](),
@@ -27,7 +33,7 @@ func newFailureRig() failureRig {
 }
 
 func (r failureRig) fail() {
-	r.u.markFailed(r.key, &nntp.Error{Type: nntp.ErrorTypeArticleNotFound})
+	r.u.markFailed(r.key, r.gone)
 }
 
 func (r failureRig) assertRefusedFor(t *testing.T, wait time.Duration) {
@@ -44,7 +50,7 @@ func (r failureRig) assertRefusedFor(t *testing.T, wait time.Duration) {
 
 func TestFailedFilePreservesArticleNotFoundClassification(t *testing.T) {
 	t.Parallel()
-	r := newFailureRig()
+	r := newFailureRig(t)
 	r.fail()
 	if err := r.u.checkNotFailed(r.key); !customerror.IsArticleNotFoundError(err) {
 		t.Fatalf("error = %v, want typed article-not-found", err)
@@ -54,7 +60,7 @@ func TestFailedFilePreservesArticleNotFoundClassification(t *testing.T) {
 func TestFailedFileRetryDoublesUpToADay(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := newFailureRig()
+		r := newFailureRig(t)
 		for _, wait := range []time.Duration{
 			30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour,
 			16 * time.Hour, 24 * time.Hour, 24 * time.Hour,
@@ -68,7 +74,7 @@ func TestFailedFileRetryDoublesUpToADay(t *testing.T) {
 func TestSecondFailureInTheSameWaitChangesNothing(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := newFailureRig()
+		r := newFailureRig(t)
 		r.fail()
 		time.Sleep(20 * time.Minute)
 		r.fail()
@@ -79,7 +85,7 @@ func TestSecondFailureInTheSameWaitChangesNothing(t *testing.T) {
 func TestOldFailureIsForgotten(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		r := newFailureRig()
+		r := newFailureRig(t)
 		r.fail()
 		r.assertRefusedFor(t, 30*time.Minute)
 		r.fail()

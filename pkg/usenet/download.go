@@ -114,12 +114,12 @@ func downloadSegments(
 // trims it to the bytes this file uses.
 func (u *Usenet) fetchDownloadSegment(ctx context.Context, idx int, seg storage.NZBSegment) segmentResult {
 	var data []byte
-	err := u.nntp.ExecuteWithFailover(ctx, nntp.WorkloadDownload, func(conn *nntp.Connection) error {
+	answer, err := u.nntp.ExecuteArticle(ctx, nntp.WorkloadDownload, func(conn *nntp.Connection) error {
 		d, e := conn.GetDecodedBody(seg.MessageID)
 		data = d
 		return e
 	})
-	if err != nil {
+	if err = reader.ArticleError(seg.StartOffset, seg.Bytes, answer, err); err != nil {
 		return segmentResult{index: idx, err: fmt.Errorf("segment %d: %w", idx, err)}
 	}
 	// Handle SegmentDataStart for sliced segments

@@ -29,7 +29,12 @@ type retryRig struct {
 
 func newRetryRig(t *testing.T, opts ...nntp.ClientOption) retryRig {
 	t.Helper()
-	srv, err := nntpd.New(nntpd.Config{})
+	return newReplyRig(t, nil, opts...)
+}
+
+func newReplyRig(t *testing.T, reply func(command, messageID string) string, opts ...nntp.ClientOption) retryRig {
+	t.Helper()
+	srv, err := nntpd.New(nntpd.Config{Reply: reply})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -123,11 +123,9 @@ func TestFinishLeavesCancelledNZBParsing(t *testing.T) {
 	assertStillParsing(t, u, nzb, source)
 }
 
-// A run that outlives its own time budget is a real failure of that NZB, not a
-// shutdown, and is still recorded as one.
-func TestFinishFailsNZBThatTimedOut(t *testing.T) {
+func TestFinishLeavesATimedOutNZBParsingForItsOwner(t *testing.T) {
 	t.Parallel()
-	u, nzb, _ := parsingNZB(t, "timed-out")
+	u, nzb, source := parsingNZB(t, "timed-out")
 	u.config = config.NewStore(config.New(t.TempDir()))
 	nzb.Files = []storage.NZBFile{{
 		Name:     "Movie.mkv",
@@ -139,11 +137,5 @@ func TestFinishFailsNZBThatTimedOut(t *testing.T) {
 	if _, finishErr := u.finish(ctx, nzb, u.gateSteps(ctx, nzb)); !errors.Is(finishErr, context.DeadlineExceeded) {
 		t.Fatalf("finish = %v, want context.DeadlineExceeded", finishErr)
 	}
-	header, err := u.nzbStorage.GetNZBHeader(nzb.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if header.Status != NZBStatusFailed {
-		t.Fatalf("timed-out NZB stored as %q, want %q", header.Status, NZBStatusFailed)
-	}
+	assertStillParsing(t, u, nzb, source)
 }

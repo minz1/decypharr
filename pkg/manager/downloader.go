@@ -27,6 +27,7 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/manager/link"
 	"github.com/sirrobot01/decypharr/pkg/notifications"
 	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/usenet"
 )
 
 type Downloader struct {
@@ -671,9 +672,10 @@ func (d *Downloader) processUsenetDownload(ctx context.Context, entry *storage.E
 	// Track per-file progress so we can compute the global total across all files
 	fileProgress := make(map[string]int64)
 
-	p := pool.New().WithErrors().WithFirstError()
-	for _, file := range files {
-		p.Go(func() error {
+	p := pool.New()
+	errs := make([]error, len(files))
+	for i, file := range files {
+		download := func() error {
 			destPath, err := fsutil.JoinName(downloadedFolder, file.Name)
 			if err != nil {
 				return fmt.Errorf("download %s: %w", entry.InfoHash, err)
@@ -703,7 +705,7 @@ func (d *Downloader) processUsenetDownload(ctx context.Context, entry *storage.E
 			}
 
 			if downloadErr := writeAndClose(destFile, func(w io.Writer) error {
-				return d.manager.usenet.Download(ctx, entry.InfoHash, file.Name, w, progressCallback)
+				return d.manager.usenet.Download(ctx, nzbID(entry), file.Name, w, progressCallback)
 			}); downloadErr != nil {
 				_ = os.Remove(destPath)
 				return fmt.Errorf("failed to download %s: %w", file.Name, downloadErr)
@@ -711,17 +713,24 @@ func (d *Downloader) processUsenetDownload(ctx context.Context, entry *storage.E
 
 			d.logger.Info().Msgf("Downloaded NZB file: %s", file.Name)
 			return nil
-		})
+		}
+		p.Go(func() { errs[i] = download() })
 	}
+	p.Wait()
 
-	err := p.Wait()
-
-	if err != nil {
+	if err := nzbDownloadError(errs); err != nil {
 		return fmt.Errorf("NZB download failed: %w", err)
 	}
 
 	d.logger.Info().Msgf("Downloaded all NZB files for %s", entry.Name)
 	return ctx.Err()
+}
+
+func nzbDownloadError(errs []error) error {
+	if missing := slices.IndexFunc(errs, usenet.ArticleMissing); missing >= 0 {
+		return errs[missing]
+	}
+	return cmp.Or(errs...)
 }
 
 // writeAndClose fills f with write and closes it. A failed close fails the

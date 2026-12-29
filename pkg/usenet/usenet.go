@@ -847,6 +847,13 @@ type ProcessResult struct {
 	GateMissing bool
 }
 
+func (r ProcessResult) Transient(err error) bool {
+	if r.GateMissing || r.Outcome.Verdict != parser.VerdictNone || errors.Is(err, customerror.ErrUsenetCorruptContent) {
+		return false
+	}
+	return nntp.IsTransientError(err)
+}
+
 // Process processes archive files in an NZB (full parse).
 func (u *Usenet) Process(
 	ctx context.Context,
@@ -858,9 +865,9 @@ func (u *Usenet) Process(
 	// Process the groups (archives)
 	updatedNZB, outcome, err := u.analyzer.Process(ctx, parsed)
 	if err != nil {
-		// Mark as failed
-		u.failUnlessCancelled(ctx, nzb, err)
-		return nzb, ProcessResult{Outcome: outcome}, fmt.Errorf("failed to process NZB archives: %w", err)
+		result := ProcessResult{Outcome: outcome}
+		u.failUnlessRetryable(ctx, nzb, result, err)
+		return nzb, result, fmt.Errorf("failed to process NZB archives: %w", err)
 	}
 	if finished, finishErr := u.finish(ctx, updatedNZB, u.gateSteps(ctx, updatedNZB)); finishErr != nil {
 		return updatedNZB, finished, finishErr
@@ -891,13 +898,13 @@ func (u *Usenet) finish(ctx context.Context, nzb *storage.NZB, steps []gateStep)
 	for _, step := range steps {
 		result, cause, failure := gateOutcome(step.name, step.run())
 		if failure != nil {
-			u.failUnlessCancelled(ctx, nzb, cause)
+			u.failUnlessRetryable(ctx, nzb, result, cause)
 			return result, failure
 		}
 	}
 
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		u.failUnlessCancelled(ctx, nzb, ctxErr)
+		u.failUnlessRetryable(ctx, nzb, ProcessResult{}, ctxErr)
 		return ProcessResult{}, fmt.Errorf("processing interrupted: %w", ctxErr)
 	}
 
@@ -1029,7 +1036,7 @@ func (u *Usenet) statAvailability(ctx context.Context, fileName string, messageI
 	}
 
 	if !result.AllAvailable() {
-		notFoundCount := result.TotalCount - result.FoundCount - result.ErrorCount
+		notFoundCount := result.TotalCount - result.FoundCount - result.ErrorCount - result.CancelledCount
 		if result.ErrorCount > 0 && notFoundCount == 0 {
 			return gate.Unchecked(fmt.Errorf(
 				"%d of %d sampled articles could not be checked", result.ErrorCount, result.TotalCount))
@@ -1040,6 +1047,7 @@ func (u *Usenet) statAvailability(ctx context.Context, fileName string, messageI
 			Int("available_segments", result.FoundCount).
 			Int("missing_segments", notFoundCount).
 			Int("error_count", result.ErrorCount).
+			Int("cancelled_count", result.CancelledCount).
 			Msg("File is unavailable - one or more segments are missing")
 		return gate.Missing(customerror.ErrUsenetSegmentMissing)
 	}
@@ -1096,7 +1104,7 @@ func (c trackedCursor) ReadAtContext(ctx context.Context, p []byte, off int64) (
 	if n > 0 {
 		c.u.markRecovered(c.failureKey, off, int64(n))
 	}
-	if err != nil && ctx.Err() == nil && nntp.IsArticleNotFoundError(err) {
+	if ctx.Err() == nil {
 		c.u.markFailed(c.failureKey, err)
 	}
 	return n, err
@@ -1163,7 +1171,7 @@ func (h *FileHandle) ReadAtContext(ctx context.Context, p []byte, off int64) (in
 	if err != nil && ctx.Err() != nil {
 		return n, ctx.Err()
 	}
-	if err != nil && nntp.IsArticleNotFoundError(err) {
+	if ArticleMissing(err) {
 		return n, customerror.NewArticleNotFoundError(err)
 	}
 	return n, err
@@ -1271,7 +1279,7 @@ func (u *Usenet) Stream(ctx context.Context, nzoID, filename string, start, end 
 	}
 
 	// Wrap error to mark as permanent
-	if err != nil && nntp.IsArticleNotFoundError(err) {
+	if ArticleMissing(err) {
 		return customerror.NewArticleNotFoundError(err)
 	}
 
@@ -1533,13 +1541,8 @@ func (u *Usenet) markAsCompleted(nzb *storage.NZB) error {
 	return nil
 }
 
-// failUnlessCancelled records err as nzb's failure, unless ctx was cancelled.
-// A cancelled run is a shutdown, which proves nothing about the NZB: it stays
-// parsing so the restore re-drives it. A deadline is the NZB's own failure and
-// is recorded like any other. A failed write is not reported: the NZB then
-// stays parsing and the caller's error still reaches the manager.
-func (u *Usenet) failUnlessCancelled(ctx context.Context, nzb *storage.NZB, err error) {
-	if errors.Is(ctx.Err(), context.Canceled) {
+func (u *Usenet) failUnlessRetryable(ctx context.Context, nzb *storage.NZB, result ProcessResult, err error) {
+	if errors.Is(ctx.Err(), context.Canceled) || result.Transient(err) {
 		return
 	}
 	_ = u.markAsFailed(nzb, err)
@@ -1553,33 +1556,63 @@ func (u *Usenet) markAsFailed(nzb *storage.NZB, err error) error {
 		return fmt.Errorf("failed to mark NZB as failed in storage: %w", addNZBErr)
 	}
 
-	// Remove the processing marker and the nzb file itself, as it's
-	// considered failed. Without a path there is nothing to remove.
-	if nzb.Path != "" {
-		u.removeProcessingMarker(nzb.Path)
-		if removeErr := os.Remove(nzb.Path); removeErr != nil && !os.IsNotExist(removeErr) {
-			u.logger.Warn().
-				Err(removeErr).
-				Str("path", nzb.Path).
-				Msg("Failed to delete NZB file from disk after failure")
-		}
+	if sourceErr := u.dropSource(nzb.Path); sourceErr != nil {
+		u.logger.Warn().Err(sourceErr).Str("nzb_id", nzb.ID).Msg("Failed to delete a failed NZB's source file")
 	}
 	return nil
 }
 
 // Fail marks an NZB still parsing as failed and drops its source file and marker; any other NZB has nothing to release.
 func (u *Usenet) Fail(id string, cause error) error {
-	nzb, err := u.nzbStorage.GetNZBHeader(id)
-	if errors.Is(err, customerror.ErrUsenetManifestMissing) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read NZB %s: %w", id, err)
-	}
-	if nzb.Status != NZBStatusParsing {
-		return nil
+	nzb, found, err := u.inStatus(id, NZBStatusParsing)
+	if !found {
+		return err
 	}
 	return u.markAsFailed(nzb, cause)
+}
+
+func (u *Usenet) Discard(id string) error {
+	return u.release(id, NZBStatusParsing)
+}
+
+func (u *Usenet) DiscardUnfinished(id string) error {
+	return u.release(id, NZBStatusParsing, NZBStatusFailed)
+}
+
+func (u *Usenet) release(id string, statuses ...string) error {
+	nzb, found, err := u.inStatus(id, statuses...)
+	if !found {
+		return err
+	}
+	if sourceErr := u.dropSource(nzb.Path); sourceErr != nil {
+		return fmt.Errorf("discard NZB %s: %w", id, sourceErr)
+	}
+	if deleteErr := u.nzbStorage.DeleteNZB(id); deleteErr != nil {
+		return fmt.Errorf("discard NZB %s: %w", id, deleteErr)
+	}
+	return nil
+}
+
+func (u *Usenet) inStatus(id string, statuses ...string) (*storage.NZB, bool, error) {
+	nzb, err := u.nzbStorage.GetNZBHeader(id)
+	if errors.Is(err, customerror.ErrUsenetManifestMissing) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("read NZB %s: %w", id, err)
+	}
+	return nzb, slices.Contains(statuses, nzb.Status), nil
+}
+
+func (u *Usenet) dropSource(path string) error {
+	if path == "" {
+		return nil
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove NZB source: %w", err)
+	}
+	u.removeProcessingMarker(path)
+	return nil
 }
 
 func (u *Usenet) Delete(nzoID string) error {

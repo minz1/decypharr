@@ -382,6 +382,13 @@ func TestPinCheckHeadSignature(t *testing.T) {
 	}
 }
 
+func unprovenMissReply(command, _ string) string {
+	if command == "BODY" {
+		return "423 no such article number"
+	}
+	return ""
+}
+
 func TestPinVerifyFileHeadRoutes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -425,6 +432,16 @@ func TestPinVerifyFileHeadRoutes(t *testing.T) {
 		{
 			name: "analyzer, connection error", file: gateFile(len(mkvPayload())), payload: mkvPayload(),
 			reply: bodyDownReply, bodies: true, want: kindPin{kind: gate.KindUnchecked, err: "400", isNot: neitherSentinel()},
+		},
+		{
+			name: "cursor, unproven miss", file: gateFile(len(mkvPayload())), payload: mkvPayload(), bare: true,
+			reply: unprovenMissReply, bodies: true,
+			want: kindPin{kind: gate.KindUnchecked, err: "423", isNot: neitherSentinel()},
+		},
+		{
+			name: "analyzer, unproven miss", file: gateFile(len(mkvPayload())), payload: mkvPayload(),
+			reply: unprovenMissReply, bodies: true,
+			want: kindPin{kind: gate.KindUnchecked, err: "423", isNot: neitherSentinel()},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -582,8 +599,8 @@ func TestPinFinishBoundary(t *testing.T) {
 			err: "processing interrupted: context canceled",
 		},
 		{
-			name: "deadline passed", payload: mkvPayload(), expired: true, status: NZBStatusFailed,
-			err: "processing interrupted: context deadline exceeded", stored: "context deadline exceeded",
+			name: "deadline passed", payload: mkvPayload(), expired: true, status: NZBStatusParsing,
+			err: "processing interrupted: context deadline exceeded",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -913,5 +930,39 @@ func TestDeviationReaderErrorWrappingASentinelIsUnchecked(t *testing.T) {
 	if !errors.Is(verifyErr, customerror.ErrUsenetCorruptContent) ||
 		!strings.Contains(verifyErr.Error(), "read failed") {
 		t.Fatalf("VerifyFileHead = %v, want the reader error with its chain", verifyErr)
+	}
+}
+
+func TestTheMissingWarningCountsUncheckedArticlesApartFromErrors(t *testing.T) {
+	t.Parallel()
+	ids := make([]string, 60)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("<bail-%d@gate>", i)
+	}
+	held := make(chan struct{})
+	rig := newPinRig(t, func(command, messageID string) string {
+		if command != "STAT" {
+			return ""
+		}
+		switch at := slices.Index(ids, "<"+strings.Trim(messageID, "<>")+">"); {
+		case at == 0:
+			return "430 no such article"
+		case at >= 10:
+			<-held
+		}
+		return "223 0 " + messageID
+	})
+	t.Cleanup(func() { close(held) })
+
+	if r := rig.u.statAvailability(t.Context(), "Movie.mkv", ids); r.Kind() != gate.KindMissing {
+		t.Fatalf("gate = %v (%v), want missing", r.Kind(), r.Err())
+	}
+	rig.assertWarns(t, map[string]int{warnFileUnavailable: 1})
+	for _, field := range []string{
+		"sampled_segments=60", "missing_segments=1", "available_segments=9", "error_count=0", "cancelled_count=50",
+	} {
+		if !rig.warns.has(field) {
+			t.Errorf("warning lacks field %s: %v", field, rig.warns.warnings())
+		}
 	}
 }

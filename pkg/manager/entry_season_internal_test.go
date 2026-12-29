@@ -366,7 +366,7 @@ func TestMountStopMidSeasonKeepsThePackWaitingAndRerunsTheSeason(t *testing.T) {
 		p.startPack()
 		cut, done := p.keys[0], p.keys[1]
 
-		p.take(grab.ChildAction, cut).reply <- actionResult(t.Context(), seasonEntry(cut), ErrMountStopping)
+		p.take(grab.ChildAction, cut).reply <- actionResult(t.Context(), seasonEntry(cut), false, ErrMountStopping)
 		p.finish(done)
 		p.want(cut, grab.PhaseActing)
 		p.want("pack", grab.PhaseActing)

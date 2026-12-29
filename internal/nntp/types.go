@@ -21,10 +21,11 @@ type StatResult struct {
 
 // BatchStatResult contains results for all message IDs in a batch.
 type BatchStatResult struct {
-	Results    []StatResult // Per-message results
-	TotalCount int          // Total number of messages checked
-	FoundCount int          // Number of messages found
-	ErrorCount int          // Number of errors (excluding not found)
+	Results        []StatResult // Per-message results
+	TotalCount     int          // Total number of messages checked
+	FoundCount     int          // Number of messages found
+	ErrorCount     int          // Number of errors (excluding not found)
+	CancelledCount int
 }
 
 // AllAvailable returns true if all messages are available.

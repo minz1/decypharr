@@ -27,12 +27,12 @@ func (c *Client) acquirePaced(
 		return c.acquireForFailover(ctx, workload, st)
 	}
 	if pace.Err() == nil {
-		acquireFailed := st.acquireFailed
+		acquire := st.acquire
 		conn, provider, err := c.acquireForFailover(pace, workload, st)
 		if err == nil || pace.Err() == nil || ctx.Err() != nil {
 			return conn, provider, err
 		}
-		st.acquireFailed = acquireFailed
+		st.acquire = acquire
 	}
 	return c.acquireForFailover(ctx, WorkloadStreamDemand, st)
 }

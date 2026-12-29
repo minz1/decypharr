@@ -28,8 +28,8 @@ func Transition(st State, ev Event) (State, []Effect, error) {
 }
 
 func step(st State, ev Event) (State, []Effect, error) {
-	if ev.Cause != "" && (ev.Kind != EvParseResult || ev.Outcome != OutcomePermanent) {
-		return refuse(st, ev, "only a failed parse carries a failure cause")
+	if ev.Cause != "" && !carriesCause(ev) {
+		return refuse(st, ev, "only a failed parse or a bad release found by the action carries a failure cause")
 	}
 	if st.Phase == PhaseAbsent {
 		return absent(st, ev)
@@ -50,6 +50,16 @@ func step(st State, ev Event) (State, []Effect, error) {
 		return observe(st, ev)
 	}
 	return byPhase(st, ev)
+}
+
+func carriesCause(ev Event) bool {
+	switch {
+	case ev.Kind.is(EvParseResult):
+		return ev.Outcome == OutcomePermanent
+	case ev.Kind.is(EvActionFailed):
+		return ev.Fail == FailBadRelease
+	}
+	return false
 }
 
 // byPhase applies the rows of the phase the grab is in.
