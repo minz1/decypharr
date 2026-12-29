@@ -35,6 +35,7 @@ type tree struct {
 	manifests map[string]string
 	tracked   map[string]string
 	sleeps    map[string]int
+	standard  *standardLibrary
 }
 
 func emptyTree() tree {
@@ -44,6 +45,7 @@ func emptyTree() tree {
 		manifests: map[string]string{},
 		tracked:   map[string]string{},
 		sleeps:    productionSleeps(),
+		standard:  newStandardLibrary(),
 	}
 }
 
@@ -184,6 +186,7 @@ func (t tree) clone() tree {
 		manifests: maps.Clone(t.manifests),
 		tracked:   maps.Clone(t.tracked),
 		sleeps:    maps.Clone(t.sleeps),
+		standard:  t.standard,
 	}
 }
 
