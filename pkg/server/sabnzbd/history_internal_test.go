@@ -177,6 +177,34 @@ func TestSabFailMessage(t *testing.T) {
 	}
 }
 
+func TestAnArticleFoundMissingByTheDownloadReadsAsABadRelease(t *testing.T) {
+	t.Parallel()
+	_, router, mgr := newContractRouter(t)
+	for key, ev := range map[string]grab.Event{
+		"gone": {Kind: grab.EvActionFailed, Fail: grab.FailBadRelease, Cause: grab.CauseArticlesMissing},
+		"disk": {Kind: grab.EvActionFailed, Fail: grab.FailEntry},
+	} {
+		ev.Reason, ev.At = "r", time.Now()
+		st, _, err := grab.Transition(grab.State{Key: key, NZB: true, Phase: grab.PhaseActing}, ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		addNZBGrab(t, mgr, key, st)
+	}
+	var got HistoryResponse
+	if err := json.Unmarshal(sabGet(t, router, url.Values{"mode": {"history"}, "category": {"tv"}}), &got); err != nil {
+		t.Fatal(err)
+	}
+	messages := map[string]string{}
+	for _, slot := range got.History.Slots {
+		messages[slot.NzoID] = slot.FailMessage
+	}
+	want := map[string]string{"gone": "Download failed - Not on your server(s) - r", "disk": "r"}
+	if !maps.Equal(messages, want) {
+		t.Fatalf("fail_message by slot = %v, want %v", messages, want)
+	}
+}
+
 func TestSabFailMessagePrefixesMatchBindery(t *testing.T) {
 	t.Parallel()
 	prefixes := []string{

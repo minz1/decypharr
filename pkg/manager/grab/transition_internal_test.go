@@ -25,6 +25,12 @@ func withOutcome(k EventKind, o Outcome) Event {
 	return e
 }
 
+func withFail(k EventKind, fail FailEffect) Event {
+	e := ev(k)
+	e.Fail = fail
+	return e
+}
+
 func childName(c ChildKind) string {
 	switch c {
 	case ChildSubmit:
@@ -569,7 +575,7 @@ func TestUnclassifiedFailClearsCause(t *testing.T) {
 	}
 }
 
-func TestCauseOnlyOnFailedParse(t *testing.T) {
+func TestCauseOnlyOnAFailedParseOrABadReleaseFoundByTheAction(t *testing.T) {
 	t.Parallel()
 	withCause := func(e Event) Event {
 		e.Cause = CauseArticlesMissing
@@ -584,6 +590,9 @@ func TestCauseOnlyOnFailedParse(t *testing.T) {
 		{"parse placement", in(PhaseSubmitting), withCause(withOutcome(EvParseResult, OutcomePlacement))},
 		{"lookup found", in(PhaseSubmitting), withCause(withOutcome(EvLookup, OutcomeFound))},
 		{"action failed", in(PhaseActing), withCause(ev(EvActionFailed))},
+		{"action failed for our own reasons", in(PhaseActing), withCause(withFail(EvActionFailed, FailEntry))},
+		{"action done", in(PhaseActing), withCause(withFail(EvActionDone, FailBadRelease))},
+		{"placement gone", in(PhaseProvider), withCause(withFail(EvPlacementGone, FailBadRelease))},
 	} {
 		got, fx, err := Transition(c.from, c.ev)
 		if !IsRefused(err) || fx != nil || got != c.from {
@@ -593,5 +602,14 @@ func TestCauseOnlyOnFailedParse(t *testing.T) {
 	got, _, err := Transition(in(PhaseSubmitting), failedParse(CauseArticlesMissing))
 	if err != nil || got.Failure.Cause != CauseArticlesMissing {
 		t.Errorf("permanent parse with a cause: %+v, %v; want accepted", got.Failure, err)
+	}
+	acting := in(PhaseActing)
+	acting.NZB = true
+	got, fx, err := Transition(acting, withCause(withFail(EvActionFailed, FailBadRelease)))
+	if err != nil || got.Phase != PhaseFailed || got.Failure.Cause != CauseArticlesMissing {
+		t.Errorf("bad release found by the action: %+v, %v; want failed with its cause", got, err)
+	}
+	if want := []Effect{{Kind: FxPersist}, {Kind: FxFail, Fail: FailBadRelease}}; !slices.Equal(fx, want) {
+		t.Errorf("effects = %+v, want %+v", fx, want)
 	}
 }

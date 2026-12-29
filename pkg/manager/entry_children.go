@@ -15,6 +15,7 @@ import (
 	"github.com/sirrobot01/decypharr/pkg/hearsay"
 	"github.com/sirrobot01/decypharr/pkg/manager/grab"
 	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/usenet"
 )
 
 // entryChild builds the work of one child of a grab. A child reports one message and writes neither the queue
@@ -400,8 +401,12 @@ func actionResult(ctx context.Context, entry *storage.Entry, err error) entryMsg
 	case errors.Is(err, ErrMountStopping), stopped(ctx):
 		return entryMsg{}
 	}
-	return eventMsg(grab.Event{Kind: grab.EvActionFailed, Fail: grab.FailEntry,
-		Reason: fmt.Sprintf("post-download action of %s failed: %v", entry.Name, err)})
+	failed := grab.Event{Kind: grab.EvActionFailed, Fail: grab.FailEntry,
+		Reason: fmt.Sprintf("post-download action of %s failed: %v", entry.Name, err)}
+	if entry.IsNZB() && usenet.ArticleMissing(err) {
+		failed.Fail, failed.Cause = grab.FailBadRelease, grab.CauseArticlesMissing
+	}
+	return eventMsg(failed)
 }
 
 // cleanupChild releases what a deleted or expired grab holds: placements that landed after the delete, its
