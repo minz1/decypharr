@@ -52,8 +52,14 @@ func overHTTPS(r *http.Request) bool {
 	if len(values) == 0 || !address.IsLoopback() && !address.IsPrivate() {
 		return false
 	}
-	hops := strings.Split(values[len(values)-1], ",")
-	return strings.EqualFold(strings.TrimSpace(hops[len(hops)-1]), "https")
+	for _, value := range values {
+		for hop := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(hop), "https") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (q *QBit) handleVersion(w http.ResponseWriter, _ *http.Request) {

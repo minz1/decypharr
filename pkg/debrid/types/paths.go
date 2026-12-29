@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sirrobot01/decypharr/internal/utils"
 )
@@ -70,11 +71,35 @@ func AssignNames(files []File) {
 func unused(name string, taken map[string]bool) string {
 	extension := path.Ext(name)
 	stem := strings.TrimSuffix(name, extension)
-	candidate := name
+	if len(extension) >= nameLimit {
+		extension = ""
+		stem = name
+	}
+	candidate := trimUTF8Bytes(stem, nameLimit-len(extension)) + extension
 	for n := 2; taken[candidate]; n++ {
-		candidate = fmt.Sprintf("%s (%d)%s", stem, n, extension)
+		suffix := fmt.Sprintf(" (%d)", n)
+		budget := nameLimit - len(suffix) - len(extension)
+		if budget < 0 {
+			extension = ""
+			budget = max(nameLimit-len(suffix), 0)
+		}
+		candidate = trimUTF8Bytes(stem, budget) + suffix + extension
 	}
 	return candidate
+}
+
+func trimUTF8Bytes(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	if limit <= 0 {
+		return ""
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
+	}
+	return value[:cut]
 }
 
 func withoutBackslashes(value string) string {

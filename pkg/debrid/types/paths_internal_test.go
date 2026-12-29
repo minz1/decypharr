@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestSafeFilePath(t *testing.T) {
@@ -108,6 +109,35 @@ func TestAssignNames(t *testing.T) {
 			if file.Name != tc.want[i] || file.Path != tc.paths[i] {
 				t.Errorf("%s: %q is named %q, want %q", name, tc.paths[i], file.Name, tc.want[i])
 			}
+		}
+	}
+}
+
+func TestAssignNamesBoundsMaxLengthCollisions(t *testing.T) {
+	t.Parallel()
+	base := strings.Repeat("a", nameLimit-len(".mkv")) + ".mkv"
+	utf8Base := strings.Repeat("あ", (nameLimit-len(".mkv"))/3) + ".mkv"
+	for name, paths := range map[string][]string{
+		"ascii 255-byte duplicate": {"A/" + base, "B/" + base, "C/" + base},
+		"utf8 255-byte duplicate":  {"A/" + utf8Base, "B/" + utf8Base},
+	} {
+		files := make([]File, len(paths))
+		for i, p := range paths {
+			files[i].Path = p
+		}
+		AssignNames(files)
+		seen := make(map[string]bool, len(files))
+		for _, file := range files {
+			if len(file.Name) > nameLimit {
+				t.Errorf("%s: len(%q) = %d, exceeds %d", name, file.Name, len(file.Name), nameLimit)
+			}
+			if !utf8.ValidString(file.Name) {
+				t.Errorf("%s: %q is not valid UTF-8", name, file.Name)
+			}
+			if seen[file.Name] {
+				t.Errorf("%s: duplicate assigned name %q", name, file.Name)
+			}
+			seen[file.Name] = true
 		}
 	}
 }
