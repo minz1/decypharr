@@ -172,6 +172,13 @@ func (i *Indexer) ReindexEntry(arrName, entryID string) bool {
 	if arrName == "" || entryID == "" {
 		return false
 	}
+	if i != nil && i.arrs != nil {
+		if _, ok := i.arrs.Get(arrName); !ok {
+			i.logger.Debug().Str("arr", arrName).Str("entry_id", entryID).
+				Msg("Targeted Arr index skipped: the category is not an Arr")
+			return false
+		}
+	}
 	return i.enqueue(indexRequest{
 		arrName: arrName,
 		entryID: entryID,
@@ -260,7 +267,7 @@ func (i *Indexer) handle(ctx context.Context, request indexRequest) {
 
 	instance, ok := i.arrs.Get(request.arrName)
 	if !ok {
-		i.logger.Warn().Str("arr", request.arrName).Msg("Targeted Arr index skipped: instance not found")
+		i.logger.Debug().Str("arr", request.arrName).Msg("Targeted Arr index skipped: instance not found")
 		return
 	}
 	managed, err := i.catalog.ListManagedFiles(ctx, request.entryID)

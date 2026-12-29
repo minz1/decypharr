@@ -44,6 +44,7 @@ func (c heldCatalog) ListManagedFiles(context.Context, string) ([]ManagedFile, e
 func newStartableIndexer(t *testing.T, g *task.Group, catalog ManagedCatalog) *Indexer {
 	t.Helper()
 	arrs := arr.New(config.NewStore(&config.Config{}), nil, zerolog.Nop())
+	arrs.AddOrUpdate(arr.Arr{Name: "radarr", Host: "http://arr.invalid", Token: "secret", Type: arr.Radarr})
 	return NewIndexer(g, arrs, catalog, new(recordingBindingWriter), t.TempDir(), zerolog.Nop())
 }
 
