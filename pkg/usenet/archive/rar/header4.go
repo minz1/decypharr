@@ -104,9 +104,9 @@ func (p *parser4) step() (bool, error) {
 	p.pos = end + n
 	if b.typ == head4File {
 		f.off, f.n = p.c.base+end, n
-		p.v.parts = append(p.v.parts, f)
+		err = p.v.add(f)
 	}
-	return !whole || f.after, nil
+	return !whole || f.after, err
 }
 
 func (p *parser4) header() (block4, int64, error) {

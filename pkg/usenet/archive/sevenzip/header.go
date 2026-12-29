@@ -37,6 +37,10 @@ const (
 	coderReserved    = 0x80
 
 	utf16Size = 2
+
+	minSize       = 1
+	minCoderSize  = 1
+	minFolderSize = 3
 )
 
 type coder struct {
@@ -98,7 +102,7 @@ func (b *buffer) readStreams() streams {
 
 func (b *buffer) readPackInfo(s *streams) {
 	s.packPos = b.number()
-	s.packSizes = make([]uint64, b.count())
+	s.packSizes = make([]uint64, b.count(minSize))
 	for id := b.u8(); id != idEnd; id = b.u8() {
 		switch id {
 		case idSize:
@@ -117,7 +121,7 @@ func (b *buffer) readUnpackInfo(s *streams) {
 	if b.u8() != idFolder {
 		b.fail()
 	}
-	s.folders = make([]folder, b.count())
+	s.folders = make([]folder, b.count(minFolderSize))
 	if b.u8() != 0 {
 		b.fail()
 	}
@@ -156,7 +160,7 @@ func (b *buffer) readSubStreams(s *streams) {
 	if id == idNumUnpackStream {
 		var sizes int
 		for i := range s.numSub {
-			s.numSub[i] = b.count()
+			s.numSub[i] = b.count(minSize)
 			sizes += max(s.numSub[i]-1, 0)
 		}
 		if sizes > len(b.b) {
@@ -216,7 +220,7 @@ func unnamedDigests(s *streams) int {
 func (b *buffer) readFolder() folder {
 	var f folder
 	var numIn, numOut int
-	n := b.count()
+	n := b.count(minCoderSize)
 	if n == 0 || n > maxFolderStreams {
 		b.fail()
 		return f
@@ -254,7 +258,7 @@ func (b *buffer) readCoder() coder {
 		c.method = c.method<<bitsPerByte | uint64(x)
 	}
 	if flags&coderManyStreams != 0 {
-		c.numIn, c.numOut = b.count(), b.count()
+		c.numIn, c.numOut = b.count(minSize), b.count(minSize)
 	}
 	if flags&coderHasProps != 0 {
 		c.props = b.take(b.number())
@@ -306,7 +310,7 @@ func firstFree(n int, taken func(int) bool) int {
 }
 
 func (b *buffer) readFiles() []fileInfo {
-	files := make([]fileInfo, b.count())
+	files := make([]fileInfo, b.count(minSize))
 	for typ := b.number(); typ != idEnd && !b.bad; typ = b.number() {
 		p := buffer{b: b.take(b.number())}
 		switch typ {

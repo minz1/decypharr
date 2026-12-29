@@ -10,11 +10,13 @@ const (
 	bitsPerByte = 8
 	topBit      = 0x80
 	crcSize     = 4
+	maxItems    = 1 << 20
 )
 
 type buffer struct {
-	b   []byte
-	bad bool
+	b     []byte
+	items int
+	bad   bool
 }
 
 func (b *buffer) fail() {
@@ -52,7 +54,18 @@ func (b *buffer) number() uint64 {
 	return v
 }
 
-func (b *buffer) count() int { return b.index(len(b.b) + 1) }
+func (b *buffer) count(size int) int {
+	return b.spend(b.index(len(b.b)/size + 1))
+}
+
+func (b *buffer) spend(n int) int {
+	if n > maxItems-b.items {
+		b.fail()
+		return 0
+	}
+	b.items += n
+	return n
+}
 
 func (b *buffer) index(limit int) int {
 	n := b.number()
@@ -81,15 +94,20 @@ type digest struct {
 }
 
 func (b *buffer) digests(n int) []digest {
+	every := b.u8() != 0
+	if every && n > len(b.b)/crcSize {
+		b.fail()
+		return nil
+	}
+	var known []bool
+	if !every {
+		if known = b.flags(n); known == nil {
+			return nil
+		}
+	}
 	out := make([]digest, n)
-	if b.u8() == 0 {
-		for i, known := range b.flags(n) {
-			out[i].known = known
-		}
-	} else {
-		for i := range out {
-			out[i].known = true
-		}
+	for i := range out {
+		out[i].known = every || known[i]
 	}
 	for i := range out {
 		if !out[i].known {

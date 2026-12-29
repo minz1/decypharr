@@ -96,7 +96,7 @@ func (p *parser5) step() (bool, error) {
 		var f part
 		if f, err = p.file(b); err == nil {
 			f.off, f.n = p.c.base+end, n
-			p.v.parts = append(p.v.parts, f)
+			err = p.v.add(f)
 			whole = whole && !f.after
 		}
 	}

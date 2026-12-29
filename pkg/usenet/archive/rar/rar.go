@@ -19,6 +19,7 @@ const (
 
 	maxStub  = 2 << 20
 	parallel = 16
+	maxParts = 1 << 18
 
 	smallSet        = 5
 	thirds          = 3
@@ -42,6 +43,14 @@ type part struct {
 	stored    bool
 	encrypted bool
 	aes       *archive.AES
+}
+
+func (v *volume) add(p part) error {
+	if len(v.parts) >= maxParts {
+		return malformed("file count")
+	}
+	v.parts = append(v.parts, p)
+	return nil
 }
 
 type lister struct {

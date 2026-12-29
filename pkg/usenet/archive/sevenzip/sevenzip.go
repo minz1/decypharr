@@ -206,7 +206,7 @@ type packedFolder struct {
 }
 
 func (l *lister) entries(s streams, files []fileInfo) ([]archive.Entry, error) {
-	entries := make([]archive.Entry, 0, len(files))
+	entries := make([]archive.Entry, 0, min(len(files), len(s.subSizes)))
 	position, fits := archive.Int64(s.packPos)
 	if !fits || position > l.total-startHeaderSize {
 		return nil, archive.Fail(archive.FaultFormat, "packed data is past the end")

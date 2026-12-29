@@ -362,3 +362,14 @@ func FuzzList(f *testing.F) {
 		_, _ = List(bytes.NewReader(data), vols, "")
 	})
 }
+
+func TestVolumeFileCountIsBounded(t *testing.T) {
+	t.Parallel()
+	v := &volume{parts: make([]part, maxParts-1)}
+	if err := v.add(part{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.add(part{}); archive.FaultOf(err) != archive.FaultFormat {
+		t.Fatalf("err = %v, want the volume refused", err)
+	}
+}
