@@ -70,14 +70,28 @@ func (b *syncBuffer) String() string {
 
 // journal remembers every phase each grab entered, as the runtime reports its moves.
 type journal struct {
-	mu     sync.Mutex
-	phases map[string][]grab.Phase
+	mu      sync.Mutex
+	phases  map[string][]grab.Phase
+	changed chan struct{}
 }
 
 func (j *journal) moved(_, to grab.State) {
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	j.phases[to.ID] = append(j.phases[to.ID], to.Phase)
+	if j.changed != nil {
+		close(j.changed)
+		j.changed = make(chan struct{})
+	}
+	j.mu.Unlock()
+}
+
+func (j *journal) next() <-chan struct{} {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.changed == nil {
+		j.changed = make(chan struct{})
+	}
+	return j.changed
 }
 
 func (j *journal) visited(grabID string, phase grab.Phase) bool {
@@ -127,7 +141,10 @@ func defaultProfiles(tb testing.TB, uncached bool) profile.Registry {
 	tb.Helper()
 	registry, err := profile.NewRegistry([]profile.Profile{
 		{
-			Name: sonarrProfile, Category: tvCategory, DownloadAction: profile.ActionSymlink, DownloadUncached: uncached,
+			Name:             sonarrProfile,
+			Category:         tvCategory,
+			DownloadAction:   profile.ActionSymlink,
+			DownloadUncached: uncached,
 			Arr: &profile.ArrConfig{
 				Type: profile.ArrSonarr, Host: arrURL, APIKeyEnv: sonarrKeyEnv, AutoFailBadReleases: true,
 			},
@@ -337,7 +354,9 @@ func magnet(hash, name string) string {
 	return "magnet:?xt=urn:btih:" + hash + "&dn=" + url.QueryEscape(name)
 }
 
-func (s *stack) call(handler http.Handler, method, target string, body io.Reader, kind string) *httptest.ResponseRecorder {
+func (s *stack) call(
+	handler http.Handler, method, target string, body io.Reader, kind string,
+) *httptest.ResponseRecorder {
 	s.tb.Helper()
 	request := httptest.NewRequestWithContext(s.tb.Context(), method, target, body)
 	request.Header.Set("Authorization", "Bearer "+apiToken)
@@ -443,7 +462,9 @@ func (s *stack) grabOf(hash string) store.GrabSnapshot {
 	if err != nil || len(held) == 0 {
 		s.tb.Fatalf("no grab holds %s: %v\n%s", hash, err, s.logs)
 	}
-	return slices.MaxFunc(held, func(a, b store.GrabSnapshot) int { return a.State.CreatedAt.Compare(b.State.CreatedAt) })
+	return slices.MaxFunc(held, func(a, b store.GrabSnapshot) int {
+		return a.State.CreatedAt.Compare(b.State.CreatedAt)
+	})
 }
 
 func (s *stack) grab(id string) (store.GrabSnapshot, bool) {
