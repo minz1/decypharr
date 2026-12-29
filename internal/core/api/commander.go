@@ -116,14 +116,10 @@ func (c *StoreCommander) Delete(ctx context.Context, grabID string, options Dele
 		if st.Phase == grab.PhaseDeleting || spared {
 			return nil
 		}
-		return grab.DeleteRequested{At: c.config.Now()}
+		return grab.DeleteRequested{At: c.config.Now(), KeepFiles: !options.DeleteFiles}
 	})
 	if err != nil || !applied && held.State.Phase != grab.PhaseDeleting {
 		return err
-	}
-	if applied && !options.DeleteFiles {
-		c.config.Logger.WarnContext(ctx, "the grab directory is cleaned up although the client asked to keep files",
-			"grab", grabID)
 	}
 	c.discard(ctx, DecodePayload(held).SourceFile)
 	if applied {
@@ -198,8 +194,9 @@ func (c *StoreCommander) apply(
 		if err != nil {
 			return held, false, fmt.Errorf("grab %s: %w", grabID, err)
 		}
+		deletion, _ := event.(grab.DeleteRequested)
 		_, failure = c.config.Store.CommitTransition(ctx, store.CommitTransitionParams{
-			From: held.State, Next: next, Intents: intents, At: c.config.Now(),
+			From: held.State, Next: next, Intents: intents, At: c.config.Now(), KeepFiles: deletion.KeepFiles,
 		})
 		if failure == nil {
 			return held, true, nil

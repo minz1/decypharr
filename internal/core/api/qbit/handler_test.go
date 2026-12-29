@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -412,6 +413,29 @@ func TestDeleteNamesSeveralHashes(t *testing.T) {
 	c.post(t, "torrents/delete", url.Values{"hashes": {apitest.Hash + " | " + otherHash}})
 	if left := c.info(t, ""); len(left) != 0 {
 		t.Errorf("left %+v", left)
+	}
+}
+
+func TestDeleteOwesACleanupOnlyWhenAskedToDeleteFiles(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		form url.Values
+		want []string
+	}{
+		"unsaid": {url.Values{}, []string{}},
+		"kept":   {url.Values{"deleteFiles": {"false"}}, []string{}},
+		"wiped":  {url.Values{"deleteFiles": {"true"}}, []string{"grab-1"}},
+	} {
+		c := newClient(t, nil)
+		c.add(t, "tv", apitest.Magnet)
+		test.form.Set("hashes", apitest.Hash)
+		got := c.post(t, "torrents/delete", test.form)
+		if got.Code != http.StatusOK || len(c.info(t, "")) != 0 {
+			t.Errorf("%s: %d, then %+v", name, got.Code, c.info(t, ""))
+		}
+		if owed := c.rig.CleanupsOwed(t); !slices.Equal(owed, test.want) {
+			t.Errorf("%s: cleanups %q, want %q", name, owed, test.want)
+		}
 	}
 }
 

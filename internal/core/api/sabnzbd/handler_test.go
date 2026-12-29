@@ -451,6 +451,33 @@ func TestDeleteFailedKeepsOtherGrabs(t *testing.T) {
 	}
 }
 
+func TestDeleteOwesACleanupOnlyWhenAskedToDeleteFiles(t *testing.T) {
+	t.Parallel()
+	for name, test := range map[string]struct {
+		flag string
+		want []string
+	}{
+		"unsaid": {"", []string{}},
+		"kept":   {"&del_files=0", []string{}},
+		"wiped":  {"&del_files=1", []string{"grab-1"}},
+	} {
+		for _, mode := range []string{"queue", "history"} {
+			c := newClient(t, nil)
+			id := c.add(t, "tv")
+			if mode == "history" {
+				c.rig.FailNZB(t, id, outcome.ReleaseVerdict{}, "x")
+			}
+			c.get(t, "mode="+mode+"&name=delete&value="+id+test.flag)
+			if phase := c.rig.Snapshot(t, id).State.Phase; phase != grab.PhaseDeleting {
+				t.Errorf("%s from %s: phase %s", name, mode, phase)
+			}
+			if owed := c.rig.CleanupsOwed(t); !slices.Equal(owed, test.want) {
+				t.Errorf("%s from %s: cleanups %q, want %q", name, mode, owed, test.want)
+			}
+		}
+	}
+}
+
 func TestRetryAndQueueCommands(t *testing.T) {
 	t.Parallel()
 	c := newClient(t, nil)

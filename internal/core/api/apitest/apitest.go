@@ -131,6 +131,21 @@ func (r Rig) Apply(tb testing.TB, grabID string, event grab.Event) {
 	}
 }
 
+func (r Rig) CleanupsOwed(tb testing.TB) []string {
+	tb.Helper()
+	intents, err := r.Store.ListIntents(context.Background(), store.OutboxFilter{
+		Kinds: []grab.IntentKind{grab.IntentDirCleanup},
+	})
+	if err != nil {
+		tb.Fatalf("intents: %v", err)
+	}
+	owed := make([]string, 0, len(intents))
+	for _, owes := range intents {
+		owed = append(owed, owes.Intent.GrabID)
+	}
+	return owed
+}
+
 func (r Rig) At(tb testing.TB, grabID string) time.Time {
 	tb.Helper()
 	return r.Snapshot(tb, grabID).State.UpdatedAt.Add(time.Second)
