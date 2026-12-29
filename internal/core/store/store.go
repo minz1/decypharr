@@ -19,6 +19,7 @@ import (
 
 const (
 	schemaVersion  = 1
+	applicationID  = 0x44435033 // "DCP3"
 	lockPatience   = 10 * time.Second
 	lockPause      = 10 * time.Millisecond
 	lockWaitMillis = 5000
@@ -174,17 +175,31 @@ func initialized(ctx context.Context, tx *sql.Tx) (bool, error) {
 	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return false, fmt.Errorf("read the schema version: %w", err)
 	}
-	present, err := tableNames(ctx, tx)
-	if err != nil {
-		return false, fmt.Errorf("list the schema: %w", err)
+	var appID int
+	if err := tx.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
+		return false, fmt.Errorf("read the application id: %w", err)
 	}
 	switch version {
 	case 0:
+		if appID != 0 {
+			return false, fmt.Errorf("not a decypharr database: application id 0x%x without a schema version", appID)
+		}
+		present, err := objectNames(ctx, tx)
+		if err != nil {
+			return false, fmt.Errorf("list the schema: %w", err)
+		}
 		if len(present) > 0 {
 			return false, fmt.Errorf("not a decypharr database: no schema version, but it holds %q", present)
 		}
 		return false, nil
 	case schemaVersion:
+		if appID != applicationID {
+			return false, fmt.Errorf("not a decypharr database: application id 0x%x is not 0x%x", appID, applicationID)
+		}
+		present, err := tableNames(ctx, tx)
+		if err != nil {
+			return false, fmt.Errorf("list the schema: %w", err)
+		}
 		missing := slices.DeleteFunc(tables(), func(table string) bool { return slices.Contains(present, table) })
 		if len(missing) > 0 {
 			return false, fmt.Errorf("not a decypharr database: tables %q are missing", missing)
@@ -194,9 +209,17 @@ func initialized(ctx context.Context, tx *sql.Tx) (bool, error) {
 	return false, fmt.Errorf("schema version %d is not %d", version, schemaVersion)
 }
 
+func objectNames(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	return scanNames(ctx, tx, "SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' ORDER BY name")
+}
+
 func tableNames(ctx context.Context, tx *sql.Tx) ([]string, error) {
-	rows, err := tx.QueryContext(ctx,
+	return scanNames(ctx, tx,
 		"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name")
+}
+
+func scanNames(ctx context.Context, tx *sql.Tx, query string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +246,9 @@ func (s *Store) initSchema(ctx context.Context) error {
 	}
 	if _, err = tx.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("create the schema: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", applicationID)); err != nil {
+		return fmt.Errorf("record the application id: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("record the schema version: %w", err)

@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,10 +86,9 @@ func TestMemoryStoreIsPrivateAndEnforcesForeignKeys(t *testing.T) {
 
 func TestFileURI(t *testing.T) {
 	t.Parallel()
-	for path, want := range map[string]string{
+	cases := map[string]string{
 		"/config/decypharr.db":      "file:///config/decypharr.db",
 		"/odd ?#%.db":               "file:///odd%20%3F%23%25.db",
-		`/unix\name.db`:             "file:///unix%5Cname.db",
 		"/C:/unix.db":               "file:///C:/unix.db",
 		`C:\config\decypharr.db`:    "file:///C:/config/decypharr.db",
 		"C:/config/decypharr.db":    "file:///C:/config/decypharr.db",
@@ -95,7 +96,11 @@ func TestFileURI(t *testing.T) {
 		`C:\odd ?#%.db`:             "file:///C:/odd%20%3F%23%25.db",
 		`//server/share/decypharr`:  "file:////server/share/decypharr",
 		`C:\config\?mode=memory.db`: "file:///C:/config/%3Fmode=memory.db",
-	} {
+	}
+	if runtime.GOOS != "windows" {
+		cases[`/unix\name.db`] = "file:///unix%5Cname.db"
+	}
+	for path, want := range cases {
 		uri := fileURI(path)
 		if got := uri.String(); got != want || uri.Host != "" {
 			t.Errorf("fileURI(%q) = %q with host %q, want %q", path, got, uri.Host, want)
@@ -122,7 +127,10 @@ func TestSQLiteAcceptsADrivePathURI(t *testing.T) {
 func TestOpenKeepsRowsAndUsesTheExactPath(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	const name = `odd ?mode=memory#50%25\.db`
+	name := `odd ?mode=memory#50%25\.db`
+	if runtime.GOOS == "windows" {
+		name = "odd #50%25.db"
+	}
 	first, err := Open(t.Context(), filepath.Join(dir, name))
 	if err != nil {
 		t.Fatal(err)
@@ -251,15 +259,20 @@ func TestOpenOfALockedDatabaseEndsWithItsContext(t *testing.T) {
 
 func TestOpenRefusesAnUnrelatedDatabaseUntouched(t *testing.T) {
 	t.Parallel()
+	setAppID := fmt.Sprintf("PRAGMA application_id = %d", applicationID)
 	for name, tc := range map[string]struct {
 		statements []string
 		want       string
 	}{
 		"no version":    {[]string{"CREATE TABLE movies (id)"}, `it holds ["movies"]`},
-		"our version":   {[]string{"CREATE TABLE movies (id)", "PRAGMA user_version = 1"}, `"grabs"`},
+		"view only":     {[]string{"CREATE VIEW reports AS SELECT 1"}, `it holds ["reports"]`},
+		"app id only":   {[]string{"PRAGMA application_id = 42"}, "application id 0x2a"},
+		"our version":   {[]string{"CREATE TABLE movies (id)", "PRAGMA user_version = 1"}, "application id 0x0"},
+		"old schema":    {[]string{Schema(), "PRAGMA user_version = 1"}, "application id 0x0"},
 		"later version": {[]string{"CREATE TABLE grabs (id)", "PRAGMA user_version = 2"}, "schema version 2 is not 1"},
 		"one table missing": {
-			[]string{Schema(), "DROP TABLE prune_ledger", "PRAGMA user_version = 1"}, `["prune_ledger"] are missing`,
+			[]string{Schema(), "DROP TABLE prune_ledger", setAppID, "PRAGMA user_version = 1"},
+			`["prune_ledger"] are missing`,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
