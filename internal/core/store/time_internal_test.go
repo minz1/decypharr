@@ -68,12 +68,18 @@ func TestATimePast2262IsRefusedEverywhere(t *testing.T) {
 			_, err := s.CreateGrab(ctx, fresh, "")
 			return err
 		},
-		"update":       func() error { return next(func(n *grab.State) { n.UpdatedAt = tooLate() }) },
-		"phase":        func() error { return next(func(n *grab.State) { n.PhaseSince = tooLate() }) },
-		"stall":        func() error { return next(func(n *grab.State) { n.StalledSince = tooLate() }) },
-		"failure":      func() error { return next(func(n *grab.State) { n.FailureAt = tooLate() }) },
-		"download":     func() error { return next(func(n *grab.State) { n.DownloadedAt = tooLate() }) },
-		"links":        func() error { return next(func(n *grab.State) { n.LinksReadyAt = tooLate() }) },
+		"update":   func() error { return next(func(n *grab.State) { n.UpdatedAt = tooLate() }) },
+		"phase":    func() error { return next(func(n *grab.State) { n.PhaseSince = tooLate() }) },
+		"stall":    func() error { return next(func(n *grab.State) { n.StalledSince = tooLate() }) },
+		"failure":  func() error { return next(func(n *grab.State) { n.FailureAt = tooLate() }) },
+		"download": func() error { return next(func(n *grab.State) { n.DownloadedAt = tooLate() }) },
+		"links":    func() error { return next(func(n *grab.State) { n.LinksReadyAt = tooLate() }) },
+		"files": func() error {
+			_, err := s.CommitTransition(ctx, CommitTransitionParams{
+				From: st, Next: st, PlacementFiles: &PlacementFilesUpdate{st.Active, "[]"}, At: tooLate(),
+			})
+			return err
+		},
 		"added":        func() error { return attachAt(tooLate(), clockAt(9)) },
 		"attached":     func() error { return attachAt(clockAt(9), tooLate()) },
 		"published":    func() error { return publishAt(tooLate(), clockAt(1)) },

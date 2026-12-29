@@ -554,3 +554,39 @@ func TestCommitTakesOnlyIntentsOfItsOwnGrab(t *testing.T) {
 		t.Errorf("the grab's own intents were refused: %v", err)
 	}
 }
+
+func TestCommitRefusesAFailureOnceTheGrabIsRetried(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	st := placed(t, s, "g")
+	st = commit(t, s, st, grab.ProviderObserved{
+		Placement: st.Active, Observation: outcome.Ready(seen()), At: clockAt(3),
+	}, grab.ActionFailed{Permanent: true, Reason: why, At: clockAt(4)})
+	owed := listed(t, s, OutboxFilter{})
+	if len(owed) != 1 {
+		t.Fatalf("the failure owes %q", summary(owed))
+	}
+	next, _, err := grab.Transition(st, grab.RetryRequested{At: clockAt(5)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CommitTransition(t.Context(), CommitTransitionParams{
+		From: st, Next: next, Intents: []grab.Intent{owed[0].Intent},
+	}); err == nil {
+		t.Error("a retried grab told the arr that it failed")
+	}
+}
+
+func TestFilesNeedAPlacementEvenWhenNoneIsHeld(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	st := created(t, s, "g", grab.ProtocolTorrent, 0)
+	if _, err := s.CommitTransition(t.Context(), CommitTransitionParams{
+		From: st, Next: st, PlacementFiles: &PlacementFilesUpdate{FilesJSON: "[]"}, At: clockAt(9),
+	}); err == nil {
+		t.Error("files without a placement were stored")
+	}
+	if held := stored(t, s, "g"); held.State != st {
+		t.Errorf("refused files left %+v", held.State)
+	}
+}

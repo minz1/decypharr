@@ -2,8 +2,10 @@ package store
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -400,5 +402,36 @@ func TestAWriteAtTheSameTimeStillMovesTheVersion(t *testing.T) {
 		_, err = write(first.UpdatedAt)
 		wantConflict(t, err, "a second "+name+" from the same version")
 		first = next
+	}
+}
+
+func TestARepublishKeepsTheTorrentOfAnotherAccount(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	publish(t, s, published("i"))
+	params := published("i")
+	params.Active.AccountID = "second"
+	params.Placements = []LibraryPlacement{{Key: params.Active}}
+	params.PublishedAt = clockAt(9)
+	item := publish(t, s, params)
+	if len(item.Placements) != 3 {
+		t.Errorf("a second account left the placements %+v", placementKeys(item))
+	}
+	if owed := listed(t, s, OutboxFilter{}); len(owed) != 0 {
+		t.Errorf("a second account displaced %q", summary(owed))
+	}
+}
+
+func TestAWriteAfterTheLastTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	params := published("i")
+	params.PublishedAt = time.Unix(0, math.MaxInt64).UTC()
+	last := publish(t, s, params)
+	if _, err := s.PublishLibraryItem(t.Context(), params); err == nil || !strings.Contains(err.Error(), "too late") {
+		t.Errorf("a write after the last time = %v", err)
+	}
+	if item, _, err := s.GetLibraryItem(t.Context(), "i"); err != nil || !reflect.DeepEqual(item, last) {
+		t.Errorf("a refused write left %+v, %v", item, err)
 	}
 }
