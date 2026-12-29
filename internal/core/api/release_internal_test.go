@@ -1,6 +1,8 @@
 package api
 
 import (
+	"math"
+	"strings"
 	"testing"
 )
 
@@ -24,6 +26,11 @@ func TestNZBSizeRefusesWhatIsPlainlyNoNZB(t *testing.T) {
 	t.Parallel()
 	for name, content := range map[string]string{
 		"empty": "", "html": "<html></html>", "text": "not xml <", "no segments": "<nzb></nzb>",
+		"cut inside a tag":      `<nzb><file><segments><segment bytes="5">a</segment><broken`,
+		"cut between elements":  `<nzb><file><segments><segment bytes="5">a</segment>`,
+		"cut before the end":    `<nzb><file><segments><segment bytes="5">a</segment></segments></file>`,
+		"a sum past the limit":  sized("9223372036854775807", "1"),
+		"a size past the limit": sized("9223372036854775808"),
 	} {
 		if _, err := nzbSize([]byte(content)); err == nil {
 			t.Errorf("%s was accepted", name)
@@ -34,10 +41,24 @@ func TestNZBSizeRefusesWhatIsPlainlyNoNZB(t *testing.T) {
 	if size, err := nzbSize([]byte(latin)); err != nil || size != 3 {
 		t.Errorf("latin-1: %d, %v", size, err)
 	}
-	cut := `<nzb><file><segments><segment bytes="5">a</segment><broken`
-	if size, err := nzbSize([]byte(cut)); err != nil || size != 5 {
-		t.Errorf("a damaged tail is for the usenet parser to judge: %d, %v", size, err)
+	if size, err := nzbSize([]byte(sized("9223372036854775806", "1"))); err != nil || size != math.MaxInt64 {
+		t.Errorf("the largest size: %d, %v", size, err)
 	}
+	loose := `<nzb><file subject="a &nbsp; b"><segments><segment bytes="x">a</segment><segment bytes="5">b</segment>` +
+		`</segments></file></nzb>`
+	if size, err := nzbSize([]byte(loose)); err != nil || size != 5 {
+		t.Errorf("what the usenet parser reads: %d, %v", size, err)
+	}
+}
+
+func sized(sizes ...string) string {
+	var out strings.Builder
+	out.WriteString("<nzb><file><segments>")
+	for _, size := range sizes {
+		out.WriteString(`<segment bytes="` + size + `">a</segment>`)
+	}
+	out.WriteString("</segments></file></nzb>")
+	return out.String()
 }
 
 func TestAnExplicitNZBPasswordWins(t *testing.T) {

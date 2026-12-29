@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"path"
 	"slices"
 	"strconv"
@@ -28,6 +30,8 @@ const (
 var (
 	ErrBadMagnet  = errors.New("the magnet link is invalid")
 	ErrBadTorrent = errors.New("the torrent file is invalid")
+
+	errOversizedNZB = errors.New("the nzb claims an impossible size")
 )
 
 func (r AddRequest) WithMagnet(uri string, stripTrackers bool) (AddRequest, error) {
@@ -128,6 +132,7 @@ func nzbName(filename string) (string, string) {
 func nzbSize(content []byte) (int64, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(content))
 	decoder.CharsetReader = charset.NewReaderLabel
+	decoder.Strict = false
 	var size int64
 	rooted, segments := false, 0
 	for {
@@ -147,7 +152,11 @@ func nzbSize(content []byte) (int64, error) {
 		}
 		if element.Name.Local == "segment" {
 			segments++
-			size += segmentBytes(element)
+			held, err := segmentBytes(element)
+			if err != nil || held > math.MaxInt64-size {
+				return 0, errOversizedNZB
+			}
+			size += held
 		}
 	}
 }
@@ -156,20 +165,26 @@ func concluded(stop error, rooted bool, segments int, size int64) (int64, error)
 	switch {
 	case !rooted:
 		return 0, errors.New("not an nzb document")
-	case errors.Is(stop, io.EOF) && segments == 0:
+	case !errors.Is(stop, io.EOF):
+		return 0, fmt.Errorf("the nzb is damaged: %w", stop)
+	case segments == 0:
 		return 0, errors.New("the nzb has no segments")
 	}
 	return size, nil
 }
 
-func segmentBytes(element xml.StartElement) int64 {
+func segmentBytes(element xml.StartElement) (int64, error) {
 	for _, attribute := range element.Attr {
 		if attribute.Name.Local != "bytes" {
 			continue
 		}
-		if value, err := strconv.ParseInt(attribute.Value, decimal, int64Bits); err == nil && value > 0 {
-			return value
+		value, err := strconv.ParseInt(attribute.Value, decimal, int64Bits)
+		if errors.Is(err, strconv.ErrRange) && value > 0 {
+			return 0, err
+		}
+		if err == nil && value > 0 {
+			return value, nil
 		}
 	}
-	return 0
+	return 0, nil
 }
