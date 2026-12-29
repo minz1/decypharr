@@ -29,6 +29,9 @@ func (tb *Torbox) SubmitMagnet(ctx context.Context, torrent *types.Torrent) (*ty
 	if wait := tb.addPause.Remaining(); wait > 0 {
 		return nil, &request.ThrottledError{RetryAfter: wait}
 	}
+	if err := tb.settleQueued(ctx, torrent); err != nil {
+		return nil, err
+	}
 	if err := tb.requireCached(ctx, torrent); err != nil {
 		return nil, err
 	}
@@ -166,42 +169,85 @@ func (tb *Torbox) missingIDError(
 	queuedID int,
 	data AddMagnetResponse,
 ) error {
-	queued, err := tb.withdrawQueued(ctx, torrent.InfoHash, queuedID)
-	if err != nil {
-		return err
+	if queuedID == 0 {
+		found, err := tb.findQueued(ctx, torrent.InfoHash, 0)
+		if err != nil {
+			tb.pendingQueued.Store(strings.ToLower(torrent.InfoHash), 0)
+			return fmt.Errorf("torbox returned no torrent id for %s: %w", torrent.Name, err)
+		}
+		if found == 0 {
+			tb.logger.Warn().Str("hash", torrent.InfoHash).
+				Msg("TorBox returned no torrent id and has no queued add for it")
+			return fmt.Errorf(
+				"torbox returned no torrent id for %s%s",
+				torrent.Name,
+				apiReason(data.Error, data.Detail),
+			)
+		}
+		queuedID = found
 	}
-	if !queued {
-		return fmt.Errorf("torbox returned no torrent id for %s%s", torrent.Name, apiReason(data.Error, data.Detail))
+	if err := tb.withdrawQueued(ctx, torrent.InfoHash, queuedID); err != nil {
+		return unwithdrawn(torrent.Name, err)
 	}
 	return fmt.Errorf(
 		"torbox queued %s instead of starting it: %w", torrent.Name, customerror.ErrTooManyActiveDownloads,
 	)
 }
 
-// withdrawQueued removes a queued add and reports whether there was one.
-// It returns an error wrapping ctx.Err() when ctx ends mid-way, so the caller
-// does not read a stopped lookup as "not queued".
-func (tb *Torbox) withdrawQueued(ctx context.Context, hash string, queuedID int) (bool, error) {
-	if queuedID == 0 {
-		found, err := tb.findQueued(ctx, hash)
-		if err != nil || found == 0 {
-			return false, err
-		}
-		queuedID = found
-	}
-	payload := map[string]any{"queued_id": queuedID, "operation": "delete", "type": queueTypeTorrent}
-	status, err := tb.doPostJSON(ctx, "/api/queued/controlqueued", payload, nil)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, fmt.Errorf("withdraw queued TorBox add: %w", ctxErr)
-	}
-	if err != nil || !common.IsSuccess(status) {
-		tb.logger.Warn().Err(err).Int("status", status).Str("hash", hash).
-			Msg("Failed to withdraw a queued TorBox add")
-	}
-	return true, nil
+func unwithdrawn(name string, err error) error {
+	return fmt.Errorf("torbox still holds a queued add of %s: %w: %w",
+		name, customerror.ErrTooManyActiveDownloads, err)
 }
 
-func (tb *Torbox) findQueued(ctx context.Context, hash string) (int, error) {
+func (tb *Torbox) settleQueued(ctx context.Context, torrent *types.Torrent) error {
+	key := strings.ToLower(torrent.InfoHash)
+	pending, ok := tb.pendingQueued.Load(key)
+	if !ok {
+		return nil
+	}
+	known, _ := pending.(int)
+	queuedID, err := tb.findQueued(ctx, torrent.InfoHash, known)
+	if err == nil && queuedID != 0 {
+		err = tb.withdrawQueued(ctx, torrent.InfoHash, queuedID)
+	}
+	if err != nil {
+		return unwithdrawn(torrent.Name, err)
+	}
+	tb.pendingQueued.Delete(key)
+	return nil
+}
+
+func (tb *Torbox) withdrawQueued(ctx context.Context, hash string, queuedID int) error {
+	key := strings.ToLower(hash)
+	tb.pendingQueued.Store(key, queuedID)
+	payload := map[string]any{"queued_id": queuedID, "operation": "delete", "type": queueTypeTorrent}
+	var res APIResponse[any]
+	status, err := tb.doPostJSON(ctx, "/api/queued/controlqueued", payload, &res)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("withdraw queued TorBox add: %w", ctxErr)
+	}
+	if err == nil {
+		err = envelopeError(status, res.Success, res.Error, res.Detail)
+	}
+	if err != nil {
+		tb.logger.Warn().Err(err).Str("hash", hash).Msg("Failed to withdraw a queued TorBox add")
+		return fmt.Errorf("withdraw queued TorBox add: %w", err)
+	}
+	tb.pendingQueued.Delete(key)
+	return nil
+}
+
+func envelopeError(status int, success bool, code any, detail string) error {
+	if !common.IsSuccess(status) {
+		return customerror.NewProviderStatusError(fmt.Errorf("torbox API error: Status: %d", status), status)
+	}
+	if !success {
+		return fmt.Errorf("torbox API error: %v %s", code, detail)
+	}
+	return nil
+}
+
+func (tb *Torbox) findQueued(ctx context.Context, hash string, known int) (int, error) {
 	var queued APIResponse[[]struct {
 		ID   int    `json:"id"`
 		Hash string `json:"hash"`
@@ -210,15 +256,19 @@ func (tb *Torbox) findQueued(ctx context.Context, hash string) (int, error) {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return 0, fmt.Errorf("list TorBox's queue: %w", ctxErr)
 	}
-	if err != nil || !common.IsSuccess(status) || queued.Data == nil {
-		tb.logger.Warn().Err(err).Int("status", status).Str("hash", hash).Msg("Failed to list TorBox's queue")
+	if err == nil {
+		err = envelopeError(status, queued.Success, queued.Error, queued.Detail)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("list TorBox's queue: %w", err)
+	}
+	if queued.Data == nil {
 		return 0, nil
 	}
 	for _, item := range *queued.Data {
-		if strings.EqualFold(item.Hash, hash) {
+		if (known != 0 && item.ID == known) || strings.EqualFold(item.Hash, hash) {
 			return item.ID, nil
 		}
 	}
-	tb.logger.Warn().Str("hash", hash).Msg("TorBox returned no torrent id and has no queued add for it")
 	return 0, nil
 }

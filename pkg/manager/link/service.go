@@ -13,6 +13,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/flight"
+	"github.com/sirrobot01/decypharr/internal/request"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	"github.com/sirrobot01/decypharr/pkg/debrid/types"
@@ -504,7 +505,7 @@ func (s *Service) validateLink(ctx context.Context, link *types.DownloadLink) er
 	if errorCode := resp.Header.Get("X-Error"); errorCode != "" {
 		linkErr := ErrorCodeToLinkError(errorCode)
 		if linkErr.ShouldBackoff() {
-			linkErr.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
+			linkErr.RetryAfter = request.RetryAfter(resp)
 		}
 		return linkErr
 	}

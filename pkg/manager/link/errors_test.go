@@ -48,3 +48,14 @@ func TestThrottledErrorsKeepTheirWait(t *testing.T) {
 		t.Fatalf("429 category = %v, want throttled", code.Category)
 	}
 }
+
+func TestAHugeRetryAfterNeverWrapsNegative(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"9223372037", "99999999999999999999"} {
+		header := http.Header{}
+		header.Set("Retry-After", value)
+		if got := link.ClassifyStreamStatus(http.StatusTooManyRequests, header); got.RetryAfter < time.Hour {
+			t.Errorf("Retry-After %s: wait = %s, want a saturated wait", value, got.RetryAfter)
+		}
+	}
+}

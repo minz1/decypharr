@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/sirrobot01/decypharr/internal/bandwidth"
 )
 
 // ProviderOptions carries what every debrid provider takes from the
@@ -22,6 +24,7 @@ type ProviderOptions struct {
 	// TLSConfig is the verified TLS configuration for API and download
 	// requests. Nil means the system roots.
 	TLSConfig *tls.Config
+	Bandwidth *bandwidth.Limiter
 }
 
 // FileAllowed applies ValidateFile, allowing every file when it is nil.

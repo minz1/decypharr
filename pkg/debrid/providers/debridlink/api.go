@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -19,11 +20,11 @@ import (
 
 const floodPause = time.Hour
 
-func (dl *DebridLink) apiError(status int, failure errorResponse) error {
+func (dl *DebridLink) apiError(client *request.Client, status int, failure errorResponse) error {
 	var sentinel error
 	switch failure.Error {
 	case "floodDetected":
-		dl.throttle.Trip(floodPause)
+		client.Pause(floodPause)
 		dl.logger.Warn().Dur("pause", floodPause).Msg("Debrid-Link flood limit reached, pausing API requests")
 		return &request.ThrottledError{RetryAfter: floodPause}
 	case "badId":
@@ -47,7 +48,16 @@ func (dl *DebridLink) apiError(status int, failure errorResponse) error {
 	return err
 }
 
-func (dl *DebridLink) read(resp *http.Response, out any) (int, error) {
+func (dl *DebridLink) failureError(client *request.Client, resp *http.Response, failure errorResponse) error {
+	err := dl.apiError(client, resp.StatusCode, failure)
+	if _, throttled := errors.AsType[*request.ThrottledError](err); throttled ||
+		resp.StatusCode != http.StatusTooManyRequests {
+		return err
+	}
+	return fmt.Errorf("%w: %w", &request.ThrottledError{RetryAfter: request.RetryAfter(resp)}, err)
+}
+
+func (dl *DebridLink) read(client *request.Client, resp *http.Response, out any) (int, error) {
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
@@ -56,7 +66,7 @@ func (dl *DebridLink) read(resp *http.Response, out any) (int, error) {
 	}
 	var failure errorResponse
 	if json.Unmarshal(body, &failure) == nil && failure.Error != "" {
-		return resp.StatusCode, dl.apiError(resp.StatusCode, failure)
+		return resp.StatusCode, dl.failureError(client, resp, failure)
 	}
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return resp.StatusCode, &request.ThrottledError{RetryAfter: request.RetryAfter(resp)}
@@ -76,7 +86,7 @@ func (dl *DebridLink) remove(ctx context.Context, client *request.Client, endpoi
 	if err != nil {
 		return err
 	}
-	status, err := dl.read(resp, nil)
+	status, err := dl.read(client, resp, nil)
 	if err != nil {
 		return err
 	}

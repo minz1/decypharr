@@ -85,6 +85,7 @@ type Torbox struct {
 	downloadPresentAt      time.Time
 	downloadPresentTriedAt time.Time
 	addPause               request.Throttle
+	pendingQueued          sync.Map
 }
 
 func New(dc config.Debrid, ratelimits map[string]ratelimit.Limiter, options types.ProviderOptions) (*Torbox, error) {
@@ -365,10 +366,13 @@ func (tb *Torbox) loadDownloadPresent(ctx context.Context) (map[string]bool, err
 		if err != nil {
 			return nil, err
 		}
-		if !common.IsSuccess(status) {
-			return nil, fmt.Errorf("torbox API error: Status: %d", status)
+		if err = envelopeError(status, res.Success, res.Error, res.Detail); err != nil {
+			return nil, err
 		}
-		if res.Data == nil || len(*res.Data) == 0 {
+		if res.Data == nil {
+			return nil, fmt.Errorf("torbox API error: no torrent list at offset %d", offset)
+		}
+		if len(*res.Data) == 0 {
 			break
 		}
 		for _, t := range *res.Data {
@@ -403,11 +407,17 @@ func (tb *Torbox) updateTorrentWithClient(
 		return nil, err
 	}
 
+	if status == http.StatusNotFound {
+		return nil, fmt.Errorf("torbox: torrent %s: %w", t.ID, customerror.ErrTorrentNotFound)
+	}
 	if !common.IsSuccess(status) {
 		return nil, customerror.NewProviderStatusError(fmt.Errorf("torbox API error: Status: %d", status), status)
 	}
 	data := res.Data
 	if data == nil {
+		if res.Success || res.Error == "ITEM_NOT_FOUND" {
+			return nil, fmt.Errorf("torbox: torrent %s: %w", t.ID, customerror.ErrTorrentNotFound)
+		}
 		return nil, fmt.Errorf("torbox API error: no data for torrent %s: %v %s", t.ID, res.Error, res.Detail)
 	}
 	name := data.Name

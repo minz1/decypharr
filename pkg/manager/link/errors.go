@@ -198,7 +198,7 @@ func ClassifyStreamStatus(status int, header http.Header) *Error {
 		return NewPermanentError(errors.New("HTTP 416: requested range not satisfiable"), "416")
 	case status == http.StatusTooManyRequests:
 		e := NewLinkError(ErrHTTP429, CategoryThrottled, "429")
-		e.RetryAfter = parseRetryAfter(header.Get("Retry-After"))
+		e.RetryAfter = request.ParseRetryAfter(header.Get("Retry-After"))
 		return e
 	case status >= http.StatusInternalServerError || status == http.StatusRequestTimeout ||
 		status == http.StatusMisdirectedRequest || status == http.StatusTooEarly:
@@ -240,22 +240,6 @@ func ClassifyTransportError(err error) *Error {
 		return NewRetryableError(err, "network")
 	}
 	return NewRetryableError(err, "transport")
-}
-
-// parseRetryAfter parses a Retry-After header value: delta-seconds or HTTP-date.
-func parseRetryAfter(value string) time.Duration {
-	if value == "" {
-		return 0
-	}
-	if seconds, err := strconv.Atoi(value); err == nil && seconds >= 0 {
-		return time.Duration(seconds) * time.Second
-	}
-	if at, err := http.ParseTime(value); err == nil {
-		if d := time.Until(at); d > 0 {
-			return d
-		}
-	}
-	return 0
 }
 
 // GetLinkError extracts a LinkError from an error chain.

@@ -357,6 +357,9 @@ func (pm *Premiumize) refreshTorrent(ctx context.Context, t *types.Torrent) (typ
 	for _, tr := range transfers {
 		if tr.ID == t.ID {
 			updated, obs, transferErr := pm.transferState(ctx, tr, t.InfoHash)
+			if hasCode(transferErr, "not_found") {
+				transferErr = fmt.Errorf("%w: %w", transferErr, customerror.ErrTorrentNotFound)
+			}
 			if transferErr != nil {
 				return types.Observation{}, transferErr
 			}
@@ -462,7 +465,21 @@ func (pm *Premiumize) listTransfers(ctx context.Context) ([]premiumizeTransfer, 
 	if doErr := pm.do(req, &data); doErr != nil {
 		return nil, doErr
 	}
+	pm.evictUnlisted(data.Transfers)
 	return data.Transfers, nil
+}
+
+func (pm *Premiumize) evictUnlisted(transfers []premiumizeTransfer) {
+	listed := make(map[string]bool, len(transfers))
+	for _, tr := range transfers {
+		listed[tr.ID] = true
+	}
+	pm.transferFiles.Range(func(key, _ any) bool {
+		if id, ok := key.(string); ok && !listed[id] {
+			pm.transferFiles.Delete(key)
+		}
+		return true
+	})
 }
 
 func (pm *Premiumize) transferToTorrent(
@@ -561,7 +578,7 @@ func (pm *Premiumize) filesForTransfer(
 func (pm *Premiumize) readTransferFiles(ctx context.Context, tr premiumizeTransfer) (transferTree, error) {
 	tree := transferTree{files: make(map[string]types.File), links: make([]string, 0)}
 	if fileID := tr.FileID.String(); fileID != "" {
-		item, err := pm.itemDetails(ctx, fileID)
+		item, err := pm.itemDetails(ctx, pm.client, fileID)
 		if err != nil {
 			return transferTree{}, err
 		}
@@ -581,7 +598,11 @@ func (pm *Premiumize) readTransferFiles(ctx context.Context, tr premiumizeTransf
 	return tree, nil
 }
 
-func (pm *Premiumize) itemDetails(ctx context.Context, id string) (*itemDetailsResponse, error) {
+func (pm *Premiumize) itemDetails(
+	ctx context.Context,
+	client *request.Client,
+	id string,
+) (*itemDetailsResponse, error) {
 	var data itemDetailsResponse
 	req, err := http.NewRequestWithContext(
 		ctx,
@@ -592,7 +613,7 @@ func (pm *Premiumize) itemDetails(ctx context.Context, id string) (*itemDetailsR
 	if err != nil {
 		return nil, err
 	}
-	if doErr := pm.do(req, &data); doErr != nil {
+	if doErr := send(client, req, &data); doErr != nil {
 		return nil, doErr
 	}
 	return &data, nil
@@ -695,8 +716,13 @@ func (pm *Premiumize) fetchDownloadLink(
 	link := file.Link
 	size := file.Size
 	filename := file.Name
+	owner := acc.Token
 	if file.ID != "" {
-		item, err := pm.itemDetails(ctx, file.ID)
+		item, err := pm.itemDetails(ctx, acc.Client(), file.ID)
+		if hasCode(err, "not_found") && pm.APIKey != "" && owner != pm.APIKey {
+			owner = pm.APIKey
+			item, err = pm.itemDetails(ctx, pm.client, file.ID)
+		}
 		if hasCode(err, "not_found") {
 			return types.DownloadLink{}, customerror.ErrHosterUnavailable
 		}
@@ -713,7 +739,7 @@ func (pm *Premiumize) fetchDownloadLink(
 	now := time.Now()
 	return types.DownloadLink{
 		Debrid:       pm.config.Name,
-		Token:        acc.Token,
+		Token:        owner,
 		Filename:     filename,
 		Size:         size,
 		Link:         cmp.Or(file.Link, link),
@@ -757,7 +783,7 @@ func (pm *Premiumize) CheckFile(ctx context.Context, _, fileID string) error {
 	if itemID == "" {
 		return customerror.ErrHosterUnavailable
 	}
-	_, err := pm.itemDetails(ctx, itemID)
+	_, err := pm.itemDetails(ctx, pm.client, itemID)
 	if hasCode(err, "not_found") {
 		return customerror.ErrHosterUnavailable
 	}
@@ -826,16 +852,18 @@ func (pm *Premiumize) syncAccount(ctx context.Context, acc *account.Account) err
 }
 
 func (pm *Premiumize) DeleteLink(ctx context.Context, downloadLink types.DownloadLink) error {
-	return pm.accountsManager.DeleteDownloadLink(
-		ctx,
-		downloadLink,
-		func(deleteCtx context.Context, _ *account.Account, _ types.DownloadLink) error {
-			// Premiumize exposes item and transfer deletion, but not a safe
-			// generated-link deletion endpoint. Deleting dl.Id here would delete
-			// the user's cloud file, not just invalidate this cached CDN link.
-			return deleteCtx.Err()
-		},
-	)
+	if downloadLink.Link == "" || downloadLink.Token == "" {
+		return fmt.Errorf("invalid download link")
+	}
+	for _, acc := range pm.accountsManager.All() {
+		// Premiumize exposes item and transfer deletion, but not a safe
+		// generated-link deletion endpoint. Deleting dl.Id here would delete
+		// the user's cloud file, not just invalidate this cached CDN link.
+		if err := acc.DeleteLink(ctx, downloadLink, nil); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }
 
 func (pm *Premiumize) SpeedTest(ctx context.Context) types.SpeedTestResult {

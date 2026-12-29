@@ -176,19 +176,40 @@ func (c *Client) prepare(req *http.Request) error {
 	}
 	c.headersMu.RUnlock()
 
+	return c.admit(req.Context())
+}
+
+func (c *Client) admit(ctx context.Context) error {
+	if err := c.cooling(); err != nil {
+		return err
+	}
+	if c.rateLimiter == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	c.rateLimiter.Take()
+	return c.cooling()
+}
+
+func (c *Client) cooling() error {
 	if wait := c.throttle.Remaining(); wait > 0 {
 		return &ThrottledError{RetryAfter: wait}
 	}
-
-	if c.rateLimiter != nil {
-		select {
-		case <-req.Context().Done():
-			return req.Context().Err()
-		default:
-			c.rateLimiter.Take()
-		}
-	}
 	return nil
+}
+
+func (c *Client) Pause(d time.Duration) {
+	c.throttle.Trip(d)
+}
+
+func (c *Client) backoff(minWait, maxWait time.Duration, attemptNum int, resp *http.Response) time.Duration {
+	wait := retryAfterBackoff(minWait, maxWait, attemptNum, resp)
+	if resp != nil && resp.StatusCode == http.StatusTooManyRequests {
+		return max(wait, min(c.throttle.Remaining(), maxWait))
+	}
+	return wait
 }
 
 // retryAfterBackoff extends DefaultBackoff with Retry-After header support.
@@ -275,12 +296,10 @@ func New(logger zerolog.Logger, tlsConfig *tls.Config, options ...ClientOption) 
 	retryClient.RetryWaitMin = minRetryWait
 	retryClient.RetryWaitMax = maxRetryWait
 	retryClient.Logger = nil
-	retryClient.Backoff = retryAfterBackoff
+	retryClient.Backoff = client.backoff
 	retryClient.ErrorHandler = giveUp
-	retryClient.RequestLogHook = func(_ retryablehttp.Logger, _ *http.Request, attempt int) {
-		if attempt > 0 && client.rateLimiter != nil {
-			client.rateLimiter.Take()
-		}
+	retryClient.PrepareRetry = func(req *http.Request) error {
+		return client.admit(req.Context())
 	}
 
 	// Custom retry policy based on retryable status codes

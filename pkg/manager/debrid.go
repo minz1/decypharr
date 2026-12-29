@@ -87,6 +87,7 @@ func (m *Manager) createClient(dc config.Debrid) (debrid.Client, error) {
 		},
 		Logger:    m.logs.New(dc.Name),
 		TLSConfig: m.tlsConfig,
+		Bandwidth: m.bandwidth,
 	}
 
 	switch dc.Provider {

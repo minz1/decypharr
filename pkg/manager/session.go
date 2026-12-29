@@ -490,6 +490,9 @@ func (b *windowedBody) Read(p []byte) (int, error) {
 	if !errors.Is(err, io.EOF) || b.pos != b.end || b.end >= b.t.size {
 		return n, err
 	}
+	if n > 0 {
+		return n, nil
+	}
 
 	b.window = min(b.window*sessionWindowGrowth, sessionWindowMax)
 	end, requestEnd := b.pos+b.window, b.pos+b.window
@@ -498,14 +501,11 @@ func (b *windowedBody) Read(p []byte) (int, error) {
 	}
 	body, openErr := b.t.openRange(b.ctx, b.pos, requestEnd)
 	if openErr != nil {
-		return n, openErr
+		return 0, openErr
 	}
 	_ = b.body.Close()
 	b.body, b.end = body, end
-	if n == 0 {
-		return b.Read(p)
-	}
-	return n, nil
+	return b.Read(p)
 }
 
 func (b *windowedBody) Close() error {
@@ -697,8 +697,6 @@ func (t *usenetTransport) open(ctx context.Context, pos int64) (io.ReadCloser, e
 			io.ErrUnexpectedEOF,
 		)
 	}
-	// Warm the read-ahead window from the starting offset (bounded inside).
-	h.Prefetch(ctx, pos, t.size-pos)
 	return &usenetBody{
 		h:    h,
 		ctx:  ctx,
