@@ -894,10 +894,7 @@ func markStatSuffixError(results []StatResult, start int, err error) {
 // FormatMessageID ensures message ID has proper format. Message IDs come
 // from NZB files, so embedded CR/LF is stripped: it would otherwise end the
 // command line and inject further NNTP commands on a pipelined connection.
-// Manifests saved before IDs were decoded hold them as XML text, so entities
-// are decoded here too, before the CR/LF strip.
 func FormatMessageID(messageID string) string {
-	messageID = decodeEntities(messageID)
 	if strings.ContainsAny(messageID, "\r\n") {
 		messageID = strings.NewReplacer("\r", "", "\n", "").Replace(messageID)
 	}

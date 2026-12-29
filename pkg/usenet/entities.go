@@ -1,4 +1,4 @@
-package nntp
+package usenet
 
 import (
 	"strconv"

@@ -685,7 +685,7 @@ func protoToNZBFile(pb *NZBFileProto) storage.NZBFile {
 	for i, s := range pb.GetSegments() {
 		f.Segments[i] = storage.NZBSegment{
 			Number:           int(s.GetNumber()),
-			MessageID:        s.GetMessageId(),
+			MessageID:        decodeEntities(s.GetMessageId()),
 			Bytes:            s.GetBytes(),
 			StartOffset:      s.GetStartOffset(),
 			EndOffset:        s.GetEndOffset(),

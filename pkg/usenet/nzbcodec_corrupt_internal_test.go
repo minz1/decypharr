@@ -36,8 +36,9 @@ func TestDecodeRejectsImpossibleSegmentCount(t *testing.T) {
 	t.Parallel()
 	nzb := &storage.NZB{ID: "id", Files: []storage.NZBFile{{Name: "movie.mkv"}}}
 	header := encodeHeader(nzb)
-	// The trailing uvarint is the only file's segment count (0); claim 2^40.
-	header = binary.AppendUvarint(header[:len(header)-1], 1<<40)
+	// Before the message id marker comes the only file's segment count (0);
+	// claim 2^40.
+	header = binary.AppendUvarint(header[:len(header)-2], 1<<40)
 	segMeta, msgIDs := encodeSegments(nzb)
 
 	codec := testCodec(t)
