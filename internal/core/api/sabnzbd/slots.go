@@ -109,7 +109,7 @@ func (h *handler) history(w http.ResponseWriter, r *http.Request, c call) {
 }
 
 func (h *handler) listed(ctx context.Context, c call) ([]store.GrabSnapshot, error) {
-	snapshots, err := api.Visible(ctx, h.config.Reader, grab.ProtocolNZB)
+	snapshots, err := h.visible(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -120,6 +120,24 @@ func (h *handler) listed(ctx context.Context, c call) ([]store.GrabSnapshot, err
 		}
 		return name != "" && name != anyCategory && !strings.EqualFold(s.State.Admission.Category, name)
 	}), nil
+}
+
+func (h *handler) visible(ctx context.Context, c call) ([]store.GrabSnapshot, error) {
+	return api.Visible(ctx, h.config.Reader, grab.ProtocolNZB, c.grant.Scope)
+}
+
+func (h *handler) owned(ctx context.Context, c call, grabIDs []string) ([]string, error) {
+	snapshots, err := h.visible(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, snapshot := range snapshots {
+		if slices.Contains(grabIDs, snapshot.State.ID) {
+			out = append(out, snapshot.State.ID)
+		}
+	}
+	return out, nil
 }
 
 func list(value string) []string {
@@ -208,8 +226,13 @@ func (h *handler) listHistory(w http.ResponseWriter, r *http.Request, c call) {
 func (h *handler) command(
 	w http.ResponseWriter, r *http.Request, c call, run func(context.Context, string) error,
 ) {
-	for _, grabID := range list(c.value(actValue)) {
-		if err := run(r.Context(), grabID); err != nil {
+	targets, err := h.owned(r.Context(), c, list(c.value(actValue)))
+	if err != nil {
+		h.fail(r.Context(), w, err)
+		return
+	}
+	for _, grabID := range targets {
+		if err = run(r.Context(), grabID); err != nil {
 			h.fail(r.Context(), w, err)
 			return
 		}
@@ -248,7 +271,7 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, c call) {
 }
 
 func (h *handler) deleteTargets(ctx context.Context, c call, value string) ([]string, error) {
-	snapshots, err := api.Visible(ctx, h.config.Reader, grab.ProtocolNZB)
+	snapshots, err := h.visible(ctx, c)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +281,7 @@ func (h *handler) deleteTargets(ctx context.Context, c call, value string) ([]st
 		st := snapshot.State
 		chosen := slices.Contains(wanted, st.ID)
 		if value == deleteFailed {
-			chosen = st.Phase == grab.PhaseFailed && api.InScope(c.grant.Scope, st.Admission.Category) &&
+			chosen = st.Phase == grab.PhaseFailed &&
 				(name == "" || name == anyCategory || strings.EqualFold(st.Admission.Category, name))
 		}
 		if chosen {
@@ -275,13 +298,13 @@ type retryReply struct {
 
 func (h *handler) retry(w http.ResponseWriter, r *http.Request, c call) {
 	grabID := c.value(actValue)
-	snapshot, found, err := h.config.Reader.GetGrab(r.Context(), grabID)
+	targets, err := h.owned(r.Context(), c, []string{grabID})
 	if err != nil {
 		h.fail(r.Context(), w, err)
 		return
 	}
 	retried := false
-	if found && snapshot.State.Protocol == grab.ProtocolNZB {
+	if len(targets) == 1 {
 		if retried, err = h.config.Commander.Retry(r.Context(), grabID); err != nil {
 			h.fail(r.Context(), w, err)
 			return

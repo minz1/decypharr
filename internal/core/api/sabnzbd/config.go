@@ -86,16 +86,18 @@ func (h *handler) status(w http.ResponseWriter, _ *http.Request, _ call) {
 	api.WriteJSON(w, http.StatusOK, fullStatusReply{Status: statusDirs{CompletedDir: root, CompleteDir: root}})
 }
 
-func (h *handler) categoryNames() []string { return api.Categories(h.config.Profiles.Categories()) }
+func (h *handler) categoryNames(c call) []string {
+	return api.ScopedCategories(h.config.Profiles.Categories(), c.grant.Scope)
+}
 
-func (h *handler) getCategories(w http.ResponseWriter, _ *http.Request, _ call) {
+func (h *handler) getCategories(w http.ResponseWriter, _ *http.Request, c call) {
 	api.WriteJSON(w, http.StatusOK, categoriesReply{
-		Categories: append([]string{anyCategory}, h.categoryNames()...),
+		Categories: append([]string{anyCategory}, h.categoryNames(c)...),
 	})
 }
 
-func (h *handler) getConfig(w http.ResponseWriter, _ *http.Request, _ call) {
-	names := h.categoryNames()
+func (h *handler) getConfig(w http.ResponseWriter, _ *http.Request, c call) {
+	names := h.categoryNames(c)
 	categories := make([]category, 0, len(names))
 	for index, name := range names {
 		categories = append(categories, category{

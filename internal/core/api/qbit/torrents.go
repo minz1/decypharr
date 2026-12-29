@@ -49,7 +49,7 @@ type properties struct {
 }
 
 func (h *handler) info(w http.ResponseWriter, r *http.Request, c call) {
-	snapshots, err := h.visible(r.Context())
+	snapshots, err := h.visible(r.Context(), c)
 	if err != nil {
 		h.fail(w, r, err)
 		return
@@ -93,8 +93,8 @@ func filtered(filter string) func(grab.Phase) bool {
 	return func(grab.Phase) bool { return true }
 }
 
-func (h *handler) visible(ctx context.Context) ([]store.GrabSnapshot, error) {
-	return api.Visible(ctx, h.config.Reader, grab.ProtocolTorrent)
+func (h *handler) visible(ctx context.Context, c call) ([]store.GrabSnapshot, error) {
+	return api.Visible(ctx, h.config.Reader, grab.ProtocolTorrent, c.grant.Scope)
 }
 
 func (h *handler) selected(ctx context.Context, c call) ([]store.GrabSnapshot, error) {
@@ -102,17 +102,14 @@ func (h *handler) selected(ctx context.Context, c call) ([]store.GrabSnapshot, e
 	if len(wanted) == 0 {
 		return nil, nil
 	}
-	snapshots, err := h.visible(ctx)
+	snapshots, err := h.visible(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	bulk := len(wanted) == 1 && strings.EqualFold(wanted[0], allHashes)
-	return slices.DeleteFunc(snapshots, func(s store.GrabSnapshot) bool {
-		if bulk {
-			return !api.InScope(c.grant.Scope, s.State.Admission.Category)
-		}
-		return !named(s.State, wanted)
-	}), nil
+	if len(wanted) == 1 && strings.EqualFold(wanted[0], allHashes) {
+		return snapshots, nil
+	}
+	return slices.DeleteFunc(snapshots, func(s store.GrabSnapshot) bool { return !named(s.State, wanted) }), nil
 }
 
 func hashes(c call) []string {
@@ -134,7 +131,7 @@ func named(st grab.State, wanted []string) bool {
 }
 
 func (h *handler) lookup(w http.ResponseWriter, r *http.Request, c call) (store.GrabSnapshot, bool) {
-	snapshots, err := h.visible(r.Context())
+	snapshots, err := h.visible(r.Context(), c)
 	if err != nil {
 		h.fail(w, r, err)
 		return store.GrabSnapshot{}, false
@@ -174,9 +171,9 @@ func (h *handler) files(w http.ResponseWriter, r *http.Request, c call) {
 	api.WriteJSON(w, http.StatusOK, entry.Files)
 }
 
-func (h *handler) categories(w http.ResponseWriter, _ *http.Request, _ call) {
+func (h *handler) categories(w http.ResponseWriter, _ *http.Request, c call) {
 	out := make(map[string]category)
-	for _, name := range api.Categories(h.config.Profiles.Categories()) {
+	for _, name := range api.ScopedCategories(h.config.Profiles.Categories(), c.grant.Scope) {
 		out[name] = category{Name: name, SavePath: filepath.Join(h.config.DownloadRoot, name)}
 	}
 	api.WriteJSON(w, http.StatusOK, out)

@@ -104,9 +104,17 @@ func Size(snapshot store.GrabSnapshot) int64 {
 	return DecodePayload(snapshot).Size
 }
 
-func Visible(ctx context.Context, reader Reader, protocol grab.Protocol) ([]store.GrabSnapshot, error) {
+func Visible(
+	ctx context.Context, reader Reader, protocol grab.Protocol, scope []string,
+) ([]store.GrabSnapshot, error) {
 	phases := slices.DeleteFunc(grab.Phases(), func(p grab.Phase) bool { return p == grab.PhaseDeleting })
-	return reader.ListGrabs(ctx, store.GrabFilter{Protocol: protocol, Phases: phases})
+	snapshots, err := reader.ListGrabs(ctx, store.GrabFilter{Protocol: protocol, Phases: phases})
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(snapshots, func(s store.GrabSnapshot) bool {
+		return !InScope(scope, s.State.Admission.Category)
+	}), nil
 }
 
 func Progress(phase grab.Phase, reported float64) float64 {
@@ -143,6 +151,10 @@ func Categories(names []string) []string {
 
 func InScope(scope []string, category string) bool {
 	return len(scope) == 0 || slices.ContainsFunc(scope, func(s string) bool { return strings.EqualFold(s, category) })
+}
+
+func ScopedCategories(names, scope []string) []string {
+	return slices.DeleteFunc(Categories(names), func(name string) bool { return !InScope(scope, name) })
 }
 
 func WriteJSON(w http.ResponseWriter, status int, body any) {
