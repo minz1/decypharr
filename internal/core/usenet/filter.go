@@ -2,6 +2,7 @@ package usenet
 
 import (
 	"cmp"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -73,10 +74,30 @@ func soleOutputName(release, ext string) string {
 const nzbExtension = ".nzb"
 
 func releaseName(filename string, metadata map[string]string) string {
-	name := filename
-	if strings.EqualFold(filepath.Ext(name), nzbExtension) {
-		name = name[:len(name)-len(nzbExtension)]
+	name := normalizeReleaseFilename(filename)
+	name = cmp.Or(
+		name,
+		strings.TrimSpace(metadata["Name"]),
+		strings.TrimSpace(metadata["name"]),
+		strings.TrimSpace(metadata["title"]),
+	)
+	return utils.PathElement(strings.TrimSpace(utils.RemoveInvalidChars(name)), "release")
+}
+
+func normalizeReleaseFilename(filename string) string {
+	name := strings.TrimSpace(strings.ReplaceAll(filename, `\`, "/"))
+	if name == "" || strings.HasSuffix(name, "/") {
+		return ""
 	}
-	name = cmp.Or(name, metadata["Name"], metadata["name"], metadata["title"])
-	return utils.PathElement(utils.RemoveInvalidChars(name), "release")
+	name = strings.TrimSpace(path.Base(name))
+	if name == "." || name == ".." || name == "/" {
+		return ""
+	}
+	if strings.EqualFold(path.Ext(name), nzbExtension) {
+		name = strings.TrimSpace(name[:len(name)-len(nzbExtension)])
+	}
+	if name == "." || name == ".." {
+		return ""
+	}
+	return name
 }

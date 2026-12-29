@@ -377,3 +377,41 @@ func TestAPanickingBodyReadIsEvidence(t *testing.T) {
 		t.Fatalf("evidence = %v %q %v", result, result.Reason(), failed)
 	}
 }
+
+func TestReleaseNameNormalization(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		filename string
+		meta     map[string]string
+		want     string
+	}{
+		"unix subdir uppercase nzb": {filename: "dir/Show.NZB", want: "Show"},
+		"windows subdir nzb":        {filename: `dir\sub\Show.NZB`, want: "Show"},
+		"padded nzb filename":       {filename: "  dir/Show.S01E02.nzb  ", want: "Show.S01E02"},
+		"whitespace only default":   {filename: "   \t\n ", want: "release"},
+		"whitespace falls back meta": {
+			filename: "   ",
+			meta:     map[string]string{"title": "  Meta.Show  "},
+			want:     "Meta.Show",
+		},
+		"bare nzb default": {filename: ".nzb", want: "release"},
+		"bare nzb in dir meta": {
+			filename: "dir/.NZB",
+			meta:     map[string]string{"name": "Fallback"},
+			want:     "Fallback",
+		},
+		"dotted release no nzb":   {filename: "Show.S01E02", want: "Show.S01E02"},
+		"double extension kept":   {filename: "Show.nzb.gz", want: "Show.nzb.gz"},
+		"subdir double extension": {filename: "dir/Show.nzb.gz", want: "Show.nzb.gz"},
+		"trailing slash fallback": {filename: "dir/", want: "release"},
+		"dot nzb fallback":        {filename: "..nzb", want: "release"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := releaseName(tc.filename, tc.meta); got != tc.want {
+				t.Errorf("releaseName(%q, %v) = %q, want %q", tc.filename, tc.meta, got, tc.want)
+			}
+		})
+	}
+}
