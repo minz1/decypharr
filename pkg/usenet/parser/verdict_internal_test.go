@@ -385,7 +385,7 @@ func TestDoubtCarriesIntoProcess(t *testing.T) {
 		rule string
 	}{
 		{"timeout beside the set", nzbOf(named, fileXML(2, 2, deadOne, "1:one@x")), VerdictNone, `unidentified file "a8f3k2q9z7": the header fetch failed`},
-		{"no doubt", nzbOf(named), VerdictArticlesMissing, "every file group failed"},
+		{"no doubt", nzbOf(named), VerdictArticlesMissing, "every failed file group is proven"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

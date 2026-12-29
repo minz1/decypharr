@@ -210,7 +210,7 @@ func archiveJoinGroup(name, file string, kind storage.NZBFileType, id string) *F
 	return group
 }
 
-func TestProcessFileGroupsHealthySiblingWithholds(t *testing.T) {
+func TestProcessFileGroupsVerdictPerGroup(t *testing.T) {
 	t.Parallel()
 	source := scriptSource{tb: t, header: func(id string) (*nntp.YencMetadata, error) {
 		if strings.HasPrefix(id, "ok") {
@@ -225,7 +225,7 @@ func TestProcessFileGroupsHealthySiblingWithholds(t *testing.T) {
 		groups map[string]*FileGroup
 		want   Verdict
 	}{
-		{"healthy sibling", map[string]*FileGroup{"a": joinGroup("a", "ok@x"), "b": joinGroup("b", "dead@x")}, VerdictNone},
+		{"dead beside a healthy group", map[string]*FileGroup{"a": joinGroup("a", "ok@x"), "b": joinGroup("b", "dead@x")}, VerdictArticlesMissing},
 		{
 			"sample-named archive alone",
 			map[string]*FileGroup{"s": archiveJoinGroup("sample-extra", "sample-extra.zip", storage.NZBFileTypeZip, "dead@x")},

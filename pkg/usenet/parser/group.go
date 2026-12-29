@@ -69,12 +69,20 @@ type FileGroup struct {
 	fileMeta        map[string]filePartMeta
 	Groups          map[string]struct{}
 	articleObserved bool
+	refused         refusal
+	doubt           string
 }
 
 type detection struct {
 	allMissing bool
 	withheld   string
 	proofs     []proof
+}
+
+func (d *detection) add(result contentResult, doubt string) {
+	d.allMissing = result.notFound && (d.allMissing || len(d.proofs) == 0)
+	d.proofs = append(d.proofs, result.proof)
+	d.withheld = cmp.Or(d.withheld, doubt)
 }
 
 func (f *FileGroup) getMetadata() *fileAnalysisResult {
@@ -134,15 +142,9 @@ func (p *NZBParser) groupFiles(
 	}
 
 	unknownResults := p.batchDetectContentTypes(ctx, unknownFiles)
-	found := detection{allMissing: len(unknownResults) > 0}
 
 	// Only detected, supported content proceeds to logical grouping.
 	for _, result := range unknownResults {
-		found.allMissing = found.allMissing && result.notFound
-		found.proofs = append(found.proofs, result.proof)
-		if result.fileType == storage.NZBFileTypeUnknown {
-			found.withheld = cmp.Or(found.withheld, p.unknownFileDoubt(result, nzbName))
-		}
 		if result.fileType != storage.NZBFileTypeUnknown && result.fileType != storage.NZBFileTypeIgnore {
 			allFiles = append(allFiles, result)
 		}
@@ -155,7 +157,34 @@ func (p *NZBParser) groupFiles(
 	// each RAR volume gets its own group. This merges them back together.
 	groups = p.mergeObfuscatedRarGroups(groups)
 
-	return groups, found
+	allowed, refused := p.splitDetections(unknownResults, nzbName)
+	if len(groups) == 0 && len(allowed.proofs) == 0 {
+		return groups, refused
+	}
+	return groups, allowed
+}
+
+func (p *NZBParser) splitDetections(results []contentResult, nzbName string) (detection, detection) {
+	var allowed, refused detection
+	for _, result := range results {
+		switch {
+		case result.fileType != storage.NZBFileTypeUnknown:
+			allowed.add(result, "")
+		case p.refusedUnknown(result, nzbName):
+			refused.add(result, p.unknownFileDoubt(result, nzbName))
+		default:
+			allowed.add(result, p.unknownFileDoubt(result, nzbName))
+		}
+	}
+	return allowed, refused
+}
+
+func (p *NZBParser) refusedUnknown(result contentResult, nzbName string) bool {
+	if p.sampleAmong(result.file.Filename, result.actualFilename) {
+		return true
+	}
+	return result.proof.verdict == VerdictArticlesMissing &&
+		p.nameRefusal(unknownFileName{result.file.Filename, nzbName}) != refusalNone
 }
 
 func (p *NZBParser) unknownFileDoubt(result contentResult, nzbName string) string {

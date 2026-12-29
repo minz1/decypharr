@@ -113,6 +113,34 @@ func (in otherGroupNames) refusalBy(p *NZBParser) refusal {
 
 func (in joinedGroupNames) refusalBy(p *NZBParser) refusal { return otherGroupNames(in).refusalBy(p) }
 
+func (p *NZBParser) screenGroups(groups map[string]*FileGroup, nzbName string) {
+	allowed := 0
+	for _, group := range groups {
+		group.doubt = p.nameDoubt(groupNames(group, nzbName), group.BaseName)
+		if group.refused = p.outputRefusal(group); group.refused == refusalNone {
+			allowed++
+		}
+	}
+	if allowed > 0 {
+		return
+	}
+	for _, group := range groups {
+		group.refused = refusalNone
+	}
+}
+
+func (p *NZBParser) outputRefusal(group *FileGroup) refusal {
+	if group.Type != storage.NZBFileTypeMedia {
+		return p.nameRefusal(otherGroupNames{group})
+	}
+	ext := cmp.Or(determineExtension(group), filepath.Ext(group.ActualFilename))
+	if ext == "" {
+		return refusalNone
+	}
+	refused, _ := p.refusalOf(group.BaseName+ext, 0)
+	return refused
+}
+
 func (p *NZBParser) sampleAmong(names ...string) bool {
 	for _, name := range names {
 		if name == "" {

@@ -43,7 +43,7 @@ func (p *NZBParser) probeContentAvailability(
 	var proofs []proof
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[name]
-		if group == nil || len(group.Files) == 0 || len(group.Files[0].Segments) == 0 {
+		if group == nil || group.refused != refusalNone || len(group.Files) == 0 || len(group.Files[0].Segments) == 0 {
 			continue
 		}
 		if group.articleObserved {
@@ -87,6 +87,7 @@ func statGroup(ctx context.Context, group *FileGroup, stat statArticleFunc) (gro
 		}
 		result.missing = append(result.missing, detail)
 	}
+	result.proof = result.proof.unless(group.doubt)
 	return result, nil
 }
 
