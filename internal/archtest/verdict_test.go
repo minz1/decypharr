@@ -27,7 +27,7 @@ func verdictSymbolsGuard(t tree) []string {
 		if !strings.HasPrefix(s.name, "pkg/usenet/parser/") || isTest(s.name) {
 			return ""
 		}
-		read := selected(s, node, modulePath+"/internal/nntp", "IsArticleNotFoundError", "IsYencDecodeError")
+		read := selected(s, node, modulePath+"/internal/nntp", "IsArticleNotFoundError", "IsYencDecodeError", "Error")
 		if read == "" {
 			return ""
 		}

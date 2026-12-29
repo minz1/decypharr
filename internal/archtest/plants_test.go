@@ -440,6 +440,12 @@ func verdictPlants() map[string]plant {
 import wire "github.com/sirrobot01/decypharr/internal/nntp"
 
 var a, b = wire.IsArticleNotFoundError, wire.IsYencDecodeError
+
+func f(err error) bool {
+	typed, ok := errors.AsType[*wire.Error](err)
+	var target *wire.Error
+	return ok && errors.As(err, &target) && typed.Type == wire.ErrorTypeArticleNotFound
+}
 `
 	gone := goneVerdictSymbols()
 	var deleted strings.Builder
@@ -482,6 +488,8 @@ func f(m manager, o other) { m.usenet.Touch("id"); o.Touch("id") }
 			want: []string{
 				"pkg/usenet/parser/x.go:5: nntp.IsArticleNotFoundError",
 				"pkg/usenet/parser/x.go:5: nntp.IsYencDecodeError",
+				"pkg/usenet/parser/x.go:8: nntp.Error",
+				"pkg/usenet/parser/x.go:9: nntp.Error",
 			},
 		},
 	}
