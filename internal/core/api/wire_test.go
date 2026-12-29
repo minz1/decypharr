@@ -9,7 +9,9 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/api"
 	"github.com/sirrobot01/decypharr/internal/core/api/apitest"
@@ -101,7 +103,7 @@ func TestGateScopesArrCredentialsToTheirCategories(t *testing.T) {
 
 func TestSessionsRefuseForeignAndAlteredTokens(t *testing.T) {
 	t.Parallel()
-	sessions, err := api.NewSessions([]byte("secret"))
+	sessions, err := api.NewSessions([]byte("secret"), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +117,7 @@ func TestSessionsRefuseForeignAndAlteredTokens(t *testing.T) {
 	if user, pass, ok := sessions.Open(token); !ok || user != "user" || pass != "pa|ss" {
 		t.Errorf("open: %q %q %v", user, pass, ok)
 	}
-	other, err := api.NewSessions(nil)
+	other, err := api.NewSessions(nil, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,5 +236,34 @@ func TestFetcher(t *testing.T) {
 		} else if strings.Contains(err.Error(), "s3cret") {
 			t.Errorf("%s leaks the query: %v", name, err)
 		}
+	}
+}
+
+func TestSessionsExpire(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_700_000_000, 0)
+	elapsed := new(atomic.Int64)
+	sessions, err := api.NewSessions(nil, time.Hour, func() time.Time {
+		return start.Add(time.Duration(elapsed.Load()))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := sessions.Seal("user", "pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		at    time.Duration
+		valid bool
+	}{{0, true}, {time.Hour - time.Second, true}, {time.Hour, false}} {
+		elapsed.Store(int64(step.at))
+		if _, _, ok := sessions.Open(token); ok != step.valid {
+			t.Errorf("after %v: valid %v", step.at, ok)
+		}
+	}
+	defaults, err := api.NewSessions(nil, 0, nil)
+	if err != nil || defaults.TTL() != 24*time.Hour {
+		t.Errorf("default lifetime %v, %v", defaults.TTL(), err)
 	}
 }

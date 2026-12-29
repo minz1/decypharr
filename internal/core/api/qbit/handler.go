@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/api"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
@@ -208,6 +209,7 @@ func (h *handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	cookie := &http.Cookie{
 		Name: sessionCookie, Value: token, Path: "/", HttpOnly: true,
+		MaxAge: int(h.config.Sessions.TTL() / time.Second),
 		Secure: true, SameSite: http.SameSiteLaxMode,
 	}
 	cookie.Secure = overHTTPS(r)

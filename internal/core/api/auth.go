@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
@@ -95,13 +96,29 @@ func (g Gate) arrCategories(host, key string) []string {
 	return owned
 }
 
+const defaultSessionTTL = 24 * time.Hour
+
 type Sessions struct {
 	aead cipher.AEAD
+	ttl  time.Duration
+	now  func() time.Time
 }
 
-func NewSessions(secret []byte) (Sessions, error) {
+type session struct {
+	User      string `json:"u"`
+	Proof     string `json:"k"`
+	ExpiresAt int64  `json:"e"`
+}
+
+func NewSessions(secret []byte, ttl time.Duration, now func() time.Time) (Sessions, error) {
 	if len(secret) == 0 {
 		secret = []byte(rand.Text())
+	}
+	if ttl < time.Second {
+		ttl = defaultSessionTTL
+	}
+	if now == nil {
+		now = time.Now
 	}
 	key := sha256.Sum256(secret)
 	block, err := aes.NewCipher(key[:])
@@ -112,13 +129,15 @@ func NewSessions(secret []byte) (Sessions, error) {
 	if err != nil {
 		return Sessions{}, fmt.Errorf("sessions: %w", err)
 	}
-	return Sessions{aead: aead}, nil
+	return Sessions{aead: aead, ttl: ttl, now: now}, nil
 }
 
 func (s Sessions) Ready() bool { return s.aead != nil }
 
+func (s Sessions) TTL() time.Duration { return s.ttl }
+
 func (s Sessions) Seal(username, password string) (string, error) {
-	plain, err := json.Marshal([]string{username, password})
+	plain, err := json.Marshal(session{User: username, Proof: password, ExpiresAt: s.now().Add(s.ttl).Unix()})
 	if err != nil {
 		return "", fmt.Errorf("seal the session: %w", err)
 	}
@@ -137,9 +156,9 @@ func (s Sessions) Open(token string) (string, string, bool) {
 	if err != nil {
 		return "", "", false
 	}
-	var parts []string
-	if json.Unmarshal(plain, &parts) != nil || len(parts) != 2 {
+	var held session
+	if json.Unmarshal(plain, &held) != nil || s.now().Unix() >= held.ExpiresAt {
 		return "", "", false
 	}
-	return parts[0], parts[1], true
+	return held.User, held.Proof, true
 }

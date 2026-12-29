@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anacrolix/torrent/bencode"
 	"github.com/anacrolix/torrent/metainfo"
@@ -47,7 +48,7 @@ func basic(username, password string) http.Header {
 func newClient(t *testing.T, config func(*qbit.Config)) client {
 	t.Helper()
 	rig := apitest.NewRig(t)
-	sessions, err := api.NewSessions([]byte("secret"))
+	sessions, err := api.NewSessions([]byte("secret"), 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,7 +461,7 @@ func TestCompletedPathsDifferSoImportsCanRun(t *testing.T) {
 func TestNewNeedsItsParts(t *testing.T) {
 	t.Parallel()
 	rig := apitest.NewRig(t)
-	sessions, err := api.NewSessions(nil)
+	sessions, err := api.NewSessions(nil, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -509,5 +510,37 @@ func TestAddByURLRefusesLocalAddresses(t *testing.T) {
 	got := c.post(t, "torrents/add", url.Values{"urls": {server.URL + "/a.torrent"}, "category": {"tv"}})
 	if got.Code != http.StatusBadGateway || !strings.Contains(got.Body.String(), "not public") || hits.Load() != 0 {
 		t.Errorf("%d %s after %d hits", got.Code, got.Body, hits.Load())
+	}
+}
+
+func TestAnExpiredSessionCookieIsRefused(t *testing.T) {
+	t.Parallel()
+	start := time.Unix(1_700_000_000, 0)
+	elapsed := new(atomic.Int64)
+	sessions, err := api.NewSessions(nil, time.Hour, func() time.Time {
+		return start.Add(time.Duration(elapsed.Load()))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newClient(t, func(config *qbit.Config) { config.Sessions = sessions })
+	login := c.do(t, apitest.Request{
+		Method: http.MethodPost, Target: "auth/login", Header: http.Header{},
+		Form: url.Values{"username": {apitest.Username}, "password": {apitest.Password}},
+	})
+	cookies := login.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].MaxAge != 3600 || cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("cookies %+v", cookies)
+	}
+	header := http.Header{"Cookie": {"SID=" + cookies[0].Value}}
+	for _, step := range []struct {
+		at   time.Duration
+		want int
+	}{{time.Hour - time.Second, http.StatusOK}, {time.Hour + time.Second, http.StatusForbidden}} {
+		elapsed.Store(int64(step.at))
+		got := c.do(t, apitest.Request{Target: "torrents/info", Header: header})
+		if got.Code != step.want {
+			t.Errorf("after %v: %d", step.at, got.Code)
+		}
 	}
 }
