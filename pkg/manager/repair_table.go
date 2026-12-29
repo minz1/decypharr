@@ -186,6 +186,9 @@ func (t *repairTable) refuse(key, provider string, now time.Time) {
 }
 
 func (t *repairTable) shorten(key string, providers []string, until, now time.Time) {
+	if !until.After(now) {
+		return
+	}
 	key = strings.ToLower(key)
 	t.disk.Lock()
 	defer t.disk.Unlock()

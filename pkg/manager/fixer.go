@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
@@ -158,17 +159,18 @@ func (f *Fixer) runRepair(
 	req *FixerRequest,
 ) (*FixResult, error) {
 	var lastErr error
-	var skippedUntil time.Time
 	var refused []string
 	totalAttempts := 0
 
-	for _, debridName := range f.buildAttemptOrder(entry, skipCurrent) {
-		if until, cooling := f.repairs.cooling(entry.InfoHash, debridName, time.Now()); cooling {
-			if skippedUntil.IsZero() || until.Before(skippedUntil) {
-				skippedUntil = until
-			}
-			continue
+	waiting := f.buildAttemptOrder(entry, skipCurrent)
+	var skippedUntil time.Time
+	for {
+		debridName, rest, until, ready := f.nextDebrid(entry.InfoHash, waiting)
+		if !ready {
+			skippedUntil = until
+			break
 		}
+		waiting = rest
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return &FixResult{Success: false, Error: ctxErr, AttemptsCount: totalAttempts}, ctxErr
 		}
@@ -221,6 +223,20 @@ func (f *Fixer) runRepair(
 		return f.deferRepair(entry, refused, skippedUntil, lastErr, totalAttempts)
 	}
 	return f.giveUp(entry, lastErr, totalAttempts)
+}
+
+func (f *Fixer) nextDebrid(key string, waiting []string) (string, []string, time.Time, bool) {
+	var earliest time.Time
+	for i, debridName := range waiting {
+		until, cooling := f.repairs.cooling(key, debridName, time.Now())
+		if !cooling {
+			return debridName, slices.Delete(waiting, i, i+1), time.Time{}, true
+		}
+		if earliest.IsZero() || until.Before(earliest) {
+			earliest = until
+		}
+	}
+	return "", waiting, earliest, false
 }
 
 func (f *Fixer) tryDebrid(entry *storage.Entry, debridName string) error {
