@@ -321,6 +321,7 @@ func decodeLegacy(t *testing.T, source string) *manifest.Manifest {
 	derived := deriveLegacy(t, source)
 	result.NewestDate = derived.newest
 	maps.Copy(result.Metadata, legacy.Meta)
+	result.Passwords = manifest.Passwords(legacy.Meta["password"])
 	for fileIndex, legacyFile := range legacy.Files {
 		segments := make([]manifest.Segment, len(legacyFile.Segments))
 		for segmentIndex, legacySegment := range legacyFile.Segments {

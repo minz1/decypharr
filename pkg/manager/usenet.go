@@ -9,6 +9,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/usenet/manifest"
 	"github.com/sirrobot01/decypharr/pkg/usenet/parser"
 )
 
@@ -24,6 +25,7 @@ func (m *Manager) AddNewNZB(ctx context.Context, req *ImportRequest) (string, er
 		return "", fmt.Errorf("arr is required")
 	}
 
+	m.keepPasswords(req)
 	m.logger.Info().
 		Str("name", req.Name).
 		Str("category", req.Arr.Name).
@@ -45,6 +47,20 @@ func (m *Manager) AddNewNZB(ctx context.Context, req *ImportRequest) (string, er
 		return "", fmt.Errorf("failed to queue NZB: %w", err)
 	}
 	return req.ID, nil
+}
+
+func (m *Manager) keepPasswords(req *ImportRequest) {
+	name, inName := manifest.SplitPassword(req.Name)
+	passwords := manifest.Passwords(req.NZBPassword, inName)
+	if len(passwords) == 0 {
+		return
+	}
+	content, ok := manifest.WithPasswords(req.NZBContent, passwords...)
+	if !ok {
+		m.logger.Warn().Str("name", name).Msg("The NZB cannot hold its password; the archive may not open")
+		return
+	}
+	req.Name, req.NZBContent, req.NZBPassword = name, content, ""
 }
 
 // HasUsenet returns true if usenet is configured.

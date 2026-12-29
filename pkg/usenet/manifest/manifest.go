@@ -17,10 +17,11 @@ import (
 // Manifest is the local, network-independent representation of an NZB.
 // Analyzer stages treat a Manifest as immutable after Decode returns.
 type Manifest struct {
-	Comment  string
-	Metadata map[string]string
-	Files    []File
-	Stats    Statistics
+	Comment   string
+	Metadata  map[string]string
+	Passwords []string
+	Files     []File
+	Stats     Statistics
 
 	NewestDate int
 }
@@ -197,7 +198,11 @@ func (d *manifestDecoder) decodeHead(start *xml.StartElement) error {
 		return fmt.Errorf("decode NZB manifest: unable to parse NZB metadata: %w", err)
 	}
 	for _, metadata := range head.Metadata {
-		d.manifest.Metadata[metadata.Type] = elementText(metadata.Text, metadata.Markup)
+		value := elementText(metadata.Text, metadata.Markup)
+		d.manifest.Metadata[metadata.Type] = value
+		if strings.EqualFold(metadata.Type, passwordType) {
+			d.manifest.Passwords = Passwords(append(d.manifest.Passwords, value)...)
+		}
 	}
 	return nil
 }

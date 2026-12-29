@@ -40,6 +40,7 @@ const (
 type ImportRequest struct {
 	Name             string                `json:"name"`
 	NZBContent       []byte                `json:"-"`
+	NZBPassword      string                `json:"-"`
 	ID               string                `json:"id"`
 	DownloadFolder   string                `json:"downloadFolder"`
 	SelectedDebrid   string                `json:"debrid"`
