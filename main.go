@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -47,9 +48,16 @@ func run() error {
 	var pprofAddr string
 
 	// Create a default config directory if it doesn't exist
-	flag.StringVar(&configPath, "config", "", "path to the data folder")
-	flag.StringVar(&pprofAddr, "pprof", ":6060", "pprof server address (set to empty to disable)")
-	flag.Parse()
+	flags := flag.NewFlagSet("decypharr", flag.ExitOnError)
+	flags.StringVar(&configPath, "config", "", "path to the data folder")
+	flags.StringVar(&pprofAddr, "pprof", ":6060", "pprof server address (set to empty to disable)")
+	flags.Usage = func() {
+		fmt.Fprintf(flags.Output(), "Usage: decypharr [flags] [%s [flags]]\n", decypharr.MigrateCommand)
+		flags.PrintDefaults()
+	}
+	if err := flags.Parse(os.Args[1:]); err != nil {
+		return err
+	}
 
 	// get enable pprof flag from environment variable if not set via flag
 	enablePprof := os.Getenv("ENABLE_PPROF") != ""
@@ -69,6 +77,10 @@ func run() error {
 	// Create a context canceled on SIGINT/SIGTERM
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if flags.NArg() > 0 {
+		return subcommand(ctx, configPath, flags.Args())
+	}
 
 	logger := zerolog.New(os.Stderr).With().Timestamp().Logger()
 	proc := task.NewRoot(context.WithoutCancel(ctx), "process", logger)
@@ -92,6 +104,13 @@ func run() error {
 	}
 
 	return decypharr.Start(ctx, configPath)
+}
+
+func subcommand(ctx context.Context, dataDir string, args []string) error {
+	if args[0] != decypharr.MigrateCommand {
+		return fmt.Errorf("unknown command %q (known: %s)", args[0], decypharr.MigrateCommand)
+	}
+	return decypharr.Migrate(ctx, dataDir, args[1:], os.LookupEnv, os.Stdout)
 }
 
 // servePprof exposes the profiling endpoints on their own mux, so they are
