@@ -291,51 +291,6 @@ func activateLibrary(
 	return err
 }
 
-func (s *Store) RemoveLibraryPlacement(
-	ctx context.Context, itemID string, key grab.PlacementKey, reason string, expectedUpdatedAt, updatedAt time.Time,
-) (LibraryItemSnapshot, error) {
-	return writing(ctx, s, "remove a placement of library item "+itemID, func(tx *sql.Tx) (LibraryItemSnapshot, error) {
-		if err := dated(updatedAt, "update time"); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		item, err := mustFindItem(ctx, tx, itemID)
-		if err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if err = item.expect(expectedUpdatedAt); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if updatedAt, err = item.nextUpdate(updatedAt); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		held := slices.ContainsFunc(item.Placements, func(p LibraryPlacementSnapshot) bool { return p.Key == key })
-		if !held || item.Active == key {
-			return LibraryItemSnapshot{}, &ConflictError{
-				entityItem,
-				itemID,
-				fmt.Sprintf("%q at %q is not a spare placement", key.ProviderTorrentID, key.Bucket()),
-			}
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM library_placements WHERE item_id = :id AND provider = :provider
-				AND account_id = :account AND provider_torrent_id = :torrent`,
-			sql.Named("id", itemID), sql.Named("provider", key.Provider), sql.Named("account", key.AccountID),
-			sql.Named("torrent", key.ProviderTorrentID)); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE library_items SET updated_at_ns = :now WHERE id = :id",
-			sql.Named("now", nanos(updatedAt)), sql.Named("id", itemID)); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		if _, err = insertIntent(ctx, tx, OutboxIntent{
-			Intent:    grab.DeleteLibraryPlacement(itemID, fmt.Sprintf("remove:%d", nanos(updatedAt)), key, reason),
-			CreatedAt: updatedAt,
-		}); err != nil {
-			return LibraryItemSnapshot{}, err
-		}
-		return mustFindItem(ctx, tx, itemID)
-	})
-}
-
 func (s *Store) DeleteLibraryItem(ctx context.Context, itemID string, owed ...OutboxIntent) (bool, error) {
 	return writing(ctx, s, "delete library item "+itemID, func(tx *sql.Tx) (bool, error) {
 		_, found, err := findItem(ctx, tx, itemID)

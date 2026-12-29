@@ -216,52 +216,6 @@ func TestSwitchLibraryPlacement(t *testing.T) {
 	}
 }
 
-func TestRemoveLibraryPlacement(t *testing.T) {
-	t.Parallel()
-	s := memoryStore(t)
-	first := publish(t, s, published("i"))
-	spare, active := libraryKey("torbox", "T1"), libraryKey("realdebrid", torrent)
-	remove := func(itemID string, key grab.PlacementKey, expected, at time.Time) (LibraryItemSnapshot, error) {
-		return s.RemoveLibraryPlacement(t.Context(), itemID, key, why, expected, at)
-	}
-	for name, attempt := range map[string]struct {
-		key          grab.PlacementKey
-		expected, at time.Time
-	}{
-		"removing the active placement":   {active, first.UpdatedAt, clockAt(9)},
-		"removing another torrent":        {libraryKey("torbox", "T2"), first.UpdatedAt, clockAt(9)},
-		"removing from an older version":  {spare, clockAt(1), clockAt(9)},
-		"removing without a version":      {spare, time.Time{}, clockAt(9)},
-		"removing before the last update": {spare, first.UpdatedAt, clockAt(1)},
-	} {
-		_, err := remove("i", attempt.key, attempt.expected, attempt.at)
-		wantConflict(t, err, name)
-	}
-	_, err := remove("missing", spare, first.UpdatedAt, clockAt(9))
-	wantMissing(t, err, "removing from an unknown item")
-	if _, err = remove("i", spare, first.UpdatedAt, time.Time{}); err == nil {
-		t.Error("removed without a time")
-	}
-	if item, _, getErr := s.GetLibraryItem(t.Context(), "i"); getErr != nil || !reflect.DeepEqual(item, first) {
-		t.Errorf("refused removals left %+v, %v; want %+v", item, getErr, first)
-	}
-	if owed := listed(t, s, OutboxFilter{}); len(owed) != 0 {
-		t.Errorf("refused removals owe %q", summary(owed))
-	}
-	item, err := remove("i", spare, first.UpdatedAt, clockAt(9))
-	if err != nil || !slices.Equal(placementKeys(item), []grab.PlacementKey{active}) ||
-		item.Active != active || item.UpdatedAt != clockAt(9) || len(item.Files) != len(first.Files) {
-		t.Errorf("removed to %+v, %v", item, err)
-	}
-	owed := listed(t, s, OutboxFilter{ItemID: "i"})
-	if len(owed) != 1 || owed[0].Intent.Target() != spare || owed[0].Intent.Reason != why {
-		t.Errorf("the removal owes %+v", owed)
-	}
-	if left := references(t, s, spare); left != 0 {
-		t.Errorf("%d references to the removed placement are left", left)
-	}
-}
-
 func TestMarkLibraryItemBad(t *testing.T) {
 	t.Parallel()
 	s := memoryStore(t)
