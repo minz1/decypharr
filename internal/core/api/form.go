@@ -48,14 +48,45 @@ func (f Form) Files(field string) []Upload {
 }
 
 func ReadForm(w http.ResponseWriter, r *http.Request, limits Limits) (Form, *FormError) {
-	r.Body = http.MaxBytesReader(w, r.Body, limits.Body)
-	if IsMultipart(r) {
-		return readMultipart(r, limits)
+	return ReadFormGuarded(w, r, limits, limits, nil)
+}
+
+func ReadFormGuarded(
+	w http.ResponseWriter, r *http.Request, limits, preAuth Limits, authorized func(Form) bool,
+) (Form, *FormError) {
+	if authorized == nil {
+		r.Body = http.MaxBytesReader(w, r.Body, limits.Body)
+		if IsMultipart(r) {
+			return readMultipart(r, limits, limits, nil)
+		}
+		if err := r.ParseForm(); err != nil {
+			return Form{}, formError(err, limits)
+		}
+		return Form{Values: r.Form}, nil
 	}
+	capped := Limits{
+		Body: minPositive(limits.Body, preAuth.Body),
+		File: minPositive(limits.File, preAuth.File),
+	}
+	if IsMultipart(r) {
+		r.Body = http.MaxBytesReader(w, r.Body, limits.Body)
+		return readMultipart(r, limits, capped, authorized)
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, capped.Body)
 	if err := r.ParseForm(); err != nil {
-		return Form{}, formError(err, limits)
+		return Form{}, formError(err, capped)
 	}
 	return Form{Values: r.Form}, nil
+}
+
+func minPositive(a, b int64) int64 {
+	if a <= 0 {
+		return b
+	}
+	if b <= 0 || a < b {
+		return a
+	}
+	return b
 }
 
 func IsMultipart(r *http.Request) bool {
@@ -63,12 +94,14 @@ func IsMultipart(r *http.Request) bool {
 	return err == nil && contentType == "multipart/form-data"
 }
 
-func readMultipart(r *http.Request, limits Limits) (Form, *FormError) {
+func readMultipart(r *http.Request, limits, preAuth Limits, authorized func(Form) bool) (Form, *FormError) {
 	form := Form{Values: r.URL.Query()}
 	reader, err := r.MultipartReader()
 	if err != nil {
 		return Form{}, formError(err, limits)
 	}
+	allowed := authorized == nil || authorized(form)
+	var preAuthBytes int64
 	for range maxFormParts {
 		part, nextErr := reader.NextPart()
 		if errors.Is(nextErr, io.EOF) {
@@ -77,11 +110,39 @@ func readMultipart(r *http.Request, limits Limits) (Form, *FormError) {
 		if nextErr != nil {
 			return Form{}, formError(nextErr, limits)
 		}
+		if !allowed {
+			failure, readBytes := collectPreAuth(&form, part, preAuth, preAuthBytes)
+			if failure != nil {
+				return Form{}, failure
+			}
+			preAuthBytes += readBytes
+			allowed = authorized(form)
+			continue
+		}
 		if failure := collect(&form, part, limits); failure != nil {
 			return Form{}, failure
 		}
 	}
 	return Form{}, &FormError{Status: http.StatusBadRequest, Reason: "the form has too many parts"}
+}
+
+func collectPreAuth(f *Form, part *multipart.Part, preAuth Limits, used int64) (*FormError, int64) {
+	if part.FileName() != "" {
+		return &FormError{Status: http.StatusUnauthorized, Reason: "unauthorized: invalid credentials"}, 0
+	}
+	remaining := max(preAuth.Body-used, 0)
+	partLimit := minPositive(preAuth.File, remaining)
+	content, err := io.ReadAll(io.LimitReader(part, partLimit+1))
+	switch {
+	case err != nil:
+		return formError(err, preAuth), 0
+	case int64(len(content)) > partLimit:
+		reason := fmt.Sprintf("the unauthenticated form exceeds %d bytes", preAuth.Body)
+		return &FormError{Status: http.StatusRequestEntityTooLarge, Reason: reason}, 0
+	case part.FormName() != "":
+		f.Values.Add(part.FormName(), string(content))
+	}
+	return nil, int64(len(content))
 }
 
 func collect(f *Form, part *multipart.Part, limits Limits) *FormError {

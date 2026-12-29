@@ -623,3 +623,18 @@ func TestFilesNeedAPlacementEvenWhenNoneIsHeld(t *testing.T) {
 		t.Errorf("refused files left %+v", held.State)
 	}
 }
+
+func TestCommitRefusesKeepFilesWithDirCleanup(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	st := placed(t, s, "g")
+	next, intents, err := grab.Transition(st, grab.DeleteRequested{At: clockAt(5)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CommitTransition(t.Context(), CommitTransitionParams{
+		From: st, Next: next, Intents: intents, At: clockAt(5), KeepFiles: true,
+	}); err == nil {
+		t.Error("accepted KeepFiles alongside dir_cleanup")
+	}
+}

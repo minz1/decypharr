@@ -246,7 +246,13 @@ func (c *counted) Read(p []byte) (int, error) {
 func TestNothingLargeIsReadBeforeTheCredentialsAreChecked(t *testing.T) {
 	t.Parallel()
 	c := newClient(t, nil)
-	upload := "--b\r\nContent-Disposition: form-data; name=\"apikey\"\r\n\r\n" + apitest.Token +
+	validUpload := "--b\r\nContent-Disposition: form-data; name=\"apikey\"\r\n\r\n" + apitest.Token +
+		"\r\n--b\r\nContent-Disposition: form-data; name=\"name\"; filename=\"a.nzb\"\r\n\r\n" +
+		"<nzb/>" + "\r\n--b--\r\n"
+	unauthUpload := "--b\r\nContent-Disposition: form-data; name=\"name\"; filename=\"a.nzb\"\r\n\r\n" +
+		strings.Repeat("x", 2<<20) + "\r\n--b\r\nContent-Disposition: form-data; name=\"apikey\"\r\n\r\n" +
+		apitest.Token + "\r\n--b--\r\n"
+	wrongKeyUpload := "--b\r\nContent-Disposition: form-data; name=\"apikey\"\r\n\r\nnope" +
 		"\r\n--b\r\nContent-Disposition: form-data; name=\"name\"; filename=\"a.nzb\"\r\n\r\n" +
 		strings.Repeat("x", 2<<20) + "\r\n--b--\r\n"
 	encoded := "mode=get_cats&padding=" + strings.Repeat("x", 2<<20)
@@ -254,20 +260,32 @@ func TestNothingLargeIsReadBeforeTheCredentialsAreChecked(t *testing.T) {
 		target, contentType, body string
 		status, atMost            int
 	}{
-		"upload": {"/api?mode=addfile&cat=tv", "multipart/form-data; boundary=b", upload, 401, 0},
-		"wrong key upload": {
-			"/api?mode=addfile&cat=tv&apikey=nope", "multipart/form-data; boundary=b", upload, 401, 0,
-		},
-		"encoded": {"/api", "application/x-www-form-urlencoded", encoded, 413, 128 << 10},
+		"leading key upload": {"/api?mode=addfile&cat=tv", "multipart/form-data; boundary=b", validUpload, 200, 1 << 10},
+		"file before key":    {"/api?mode=addfile&cat=tv", "multipart/form-data; boundary=b", unauthUpload, 401, 8 << 10},
+		"wrong key upload":   {"/api?mode=addfile&cat=tv", "multipart/form-data; boundary=b", wrongKeyUpload, 401, 8 << 10},
+		"encoded":            {"/api", "application/x-www-form-urlencoded", encoded, 413, 128 << 10},
 	} {
 		body := &counted{source: strings.NewReader(test.body)}
-		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, test.target, body)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, test.target, body)
 		req.Header.Set("Content-Type", test.contentType)
 		got := httptest.NewRecorder()
 		c.handler.ServeHTTP(got, req)
 		if got.Code != test.status || body.read > test.atMost {
 			t.Errorf("%s: %d after reading %d bytes", name, got.Code, body.read)
 		}
+	}
+}
+
+func TestCredentialFallbackNeverRaisesConfiguredBodyLimit(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, func(config *sabnzbd.Config) { config.Limits = api.Limits{Body: 128, File: 128} })
+	body := "mode=get_cats&apikey=" + apitest.Token + "&padding=" + strings.Repeat("x", 256)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	got := httptest.NewRecorder()
+	c.handler.ServeHTTP(got, req)
+	if got.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("status = %d, want 413", got.Code)
 	}
 }
 

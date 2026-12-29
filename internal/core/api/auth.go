@@ -137,7 +137,7 @@ func (s Sessions) Ready() bool { return s.aead != nil }
 func (s Sessions) TTL() time.Duration { return s.ttl }
 
 func (s Sessions) Seal(username, password string) (string, error) {
-	plain, err := json.Marshal(session{User: username, Proof: password, ExpiresAt: s.now().Add(s.ttl).Unix()})
+	plain, err := json.Marshal(session{User: username, Proof: password, ExpiresAt: s.now().Add(s.ttl).UnixNano()})
 	if err != nil {
 		return "", fmt.Errorf("seal the session: %w", err)
 	}
@@ -157,7 +157,7 @@ func (s Sessions) Open(token string) (string, string, bool) {
 		return "", "", false
 	}
 	var held session
-	if json.Unmarshal(plain, &held) != nil || s.now().Unix() >= held.ExpiresAt {
+	if json.Unmarshal(plain, &held) != nil || s.now().UnixNano() >= held.ExpiresAt {
 		return "", "", false
 	}
 	return held.User, held.Proof, true

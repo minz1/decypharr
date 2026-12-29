@@ -257,6 +257,9 @@ func (c change) checkIntent(intent grab.Intent) error {
 				intent.FailureSeq, intent.DownloadID, intent.Arr)
 		}
 	case grab.IntentDirCleanup:
+		if c.keepFiles {
+			return errors.New("a keep-files transition must not queue dir_cleanup")
+		}
 		if to.Admission.DownloadDir != intent.DownloadDir {
 			return fmt.Errorf("the directory %q is not the one the grab was admitted with", intent.DownloadDir)
 		}

@@ -61,8 +61,9 @@ type AddResult struct {
 }
 
 type DeleteOptions struct {
-	DeleteFiles bool
-	OnlyPhase   grab.Phase
+	DeleteFiles    bool
+	OnlyPhase      grab.Phase
+	OnlyFailureSeq int
 }
 
 type Payload struct {

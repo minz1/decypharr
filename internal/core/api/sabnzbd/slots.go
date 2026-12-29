@@ -285,6 +285,11 @@ func (h *handler) command(
 	api.WriteJSON(w, http.StatusOK, statusReply{Status: true})
 }
 
+type deleteTarget struct {
+	id         string
+	failureSeq int
+}
+
 func (h *handler) delete(w http.ResponseWriter, r *http.Request, c call) {
 	value := c.value(actValue)
 	if value == "" {
@@ -296,15 +301,17 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, c call) {
 		h.fail(r.Context(), w, err)
 		return
 	}
-	options := api.DeleteOptions{DeleteFiles: c.value("del_files") == "1"}
-	if value == deleteFailed {
-		options.OnlyPhase = grab.PhaseFailed
-	}
+	deleteFiles := c.value("del_files") == "1"
 	var failed []string
-	for _, grabID := range targets {
-		if err = h.config.Commander.Delete(r.Context(), grabID, options); err != nil {
-			h.config.Logger.ErrorContext(r.Context(), "the nzb was not deleted", "grab", grabID, "error", err)
-			failed = append(failed, "Failed to delete "+grabID)
+	for _, target := range targets {
+		options := api.DeleteOptions{DeleteFiles: deleteFiles}
+		if value == deleteFailed {
+			options.OnlyPhase = grab.PhaseFailed
+			options.OnlyFailureSeq = target.failureSeq
+		}
+		if err = h.config.Commander.Delete(r.Context(), target.id, options); err != nil {
+			h.config.Logger.ErrorContext(r.Context(), "the nzb was not deleted", "grab", target.id, "error", err)
+			failed = append(failed, "Failed to delete "+target.id)
 		}
 	}
 	reply := statusReply{Status: true, Error: strings.Join(failed, "; ")}
@@ -315,13 +322,13 @@ func (h *handler) delete(w http.ResponseWriter, r *http.Request, c call) {
 	api.WriteJSON(w, status, reply)
 }
 
-func (h *handler) deleteTargets(ctx context.Context, c call, value string) ([]string, error) {
+func (h *handler) deleteTargets(ctx context.Context, c call, value string) ([]deleteTarget, error) {
 	snapshots, err := h.visible(ctx, c)
 	if err != nil {
 		return nil, err
 	}
 	wanted, name := list(value), c.category()
-	var targets []string
+	var targets []deleteTarget
 	for _, snapshot := range snapshots {
 		st := snapshot.State
 		chosen := slices.Contains(wanted, st.ID)
@@ -330,7 +337,7 @@ func (h *handler) deleteTargets(ctx context.Context, c call, value string) ([]st
 				(name == "" || name == anyCategory || strings.EqualFold(st.Admission.Category, name))
 		}
 		if chosen {
-			targets = append(targets, st.ID)
+			targets = append(targets, deleteTarget{id: st.ID, failureSeq: st.FailureSeq})
 		}
 	}
 	return targets, nil

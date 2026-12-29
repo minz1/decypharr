@@ -103,15 +103,14 @@ func (h *handler) modes() map[string]mode {
 }
 
 func (h *handler) serve(w http.ResponseWriter, r *http.Request) {
-	limits := h.config.Limits
+	var check func(api.Form) bool
 	if !h.authorize(r, call{form: api.Form{Values: r.URL.Query()}}).Allowed {
-		if api.IsMultipart(r) {
-			http.Error(w, unauthorizedReply, http.StatusUnauthorized)
-			return
+		check = func(form api.Form) bool {
+			return h.authorize(r, call{form: form, post: r.Method == http.MethodPost}).Allowed
 		}
-		limits = api.Limits{Body: credentialBodyLimit, File: credentialBodyLimit}
 	}
-	form, failure := api.ReadForm(w, r, limits)
+	preAuth := api.Limits{Body: credentialBodyLimit, File: credentialBodyLimit}
+	form, failure := api.ReadFormGuarded(w, r, h.config.Limits, preAuth, check)
 	if failure != nil {
 		http.Error(w, failure.Reason, failure.Status)
 		return

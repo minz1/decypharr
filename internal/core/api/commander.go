@@ -75,13 +75,12 @@ func (c *StoreCommander) Add(ctx context.Context, request AddRequest) (AddResult
 	if problem := request.problem(); problem != "" {
 		return AddResult{Status: AddRefusedContent, Detail: problem}, nil
 	}
-	result, replaced, err := c.admit(ctx, selected, request)
+	result, wakeIDs, err := c.admit(ctx, selected, request)
 	if err != nil {
 		return AddResult{}, fmt.Errorf("add %q: %w", request.ReleaseName, err)
 	}
-	if result.Status == AddAccepted {
-		c.retire(ctx, replaced)
-		c.config.Wake(result.Grab.State.ID)
+	for _, id := range wakeIDs {
+		c.config.Wake(id)
 	}
 	return result, nil
 }
@@ -107,25 +106,36 @@ func (c *StoreCommander) admit(
 	if err != nil {
 		return AddResult{}, nil, err
 	}
-	return AddResult{Status: AddAccepted, Grab: added}, held.failed, nil
+	wakeIDs := c.retireLocked(ctx, held.failed)
+	wakeIDs = append(wakeIDs, added.State.ID)
+	return AddResult{Status: AddAccepted, Grab: added}, wakeIDs, nil
 }
 
 func (c *StoreCommander) Delete(ctx context.Context, grabID string, options DeleteOptions) error {
+	woke, err := c.deleteGrab(ctx, grabID, options)
+	if err != nil {
+		return err
+	}
+	if woke {
+		c.config.Wake(grabID)
+	}
+	return nil
+}
+
+func (c *StoreCommander) deleteGrab(ctx context.Context, grabID string, options DeleteOptions) (bool, error) {
 	held, applied, err := c.apply(ctx, grabID, func(st grab.State) grab.Event {
-		spared := options.OnlyPhase != grab.PhaseInvalid && st.Phase != options.OnlyPhase
-		if st.Phase == grab.PhaseDeleting || spared {
+		sparedPhase := options.OnlyPhase != grab.PhaseInvalid && st.Phase != options.OnlyPhase
+		sparedSeq := options.OnlyFailureSeq > 0 && st.FailureSeq != options.OnlyFailureSeq
+		if st.Phase == grab.PhaseDeleting || sparedPhase || sparedSeq {
 			return nil
 		}
 		return grab.DeleteRequested{At: c.config.Now(), KeepFiles: !options.DeleteFiles}
 	})
 	if err != nil || !applied && held.State.Phase != grab.PhaseDeleting {
-		return err
+		return false, err
 	}
 	c.discard(ctx, DecodePayload(held).SourceFile)
-	if applied {
-		c.config.Wake(grabID)
-	}
-	return nil
+	return applied, nil
 }
 
 func (c *StoreCommander) Retry(ctx context.Context, grabID string) (bool, error) {
@@ -139,6 +149,16 @@ func (c *StoreCommander) Retry(ctx context.Context, grabID string) (bool, error)
 func (c *StoreCommander) requeue(ctx context.Context, grabID string) (bool, error) {
 	c.admitting.Lock()
 	defer c.admitting.Unlock()
+	held, found, err := c.config.Store.GetGrab(ctx, grabID)
+	if err != nil || !found || held.State.Phase != grab.PhaseFailed {
+		return false, err
+	}
+	if held.State.Protocol == grab.ProtocolTorrent {
+		duplicate, dupErr := c.hasOtherLiveTorrent(ctx, held.State.LookupKey, grabID)
+		if dupErr != nil || duplicate {
+			return false, dupErr
+		}
+	}
 	_, applied, err := c.apply(ctx, grabID, func(st grab.State) grab.Event {
 		if st.Phase != grab.PhaseFailed {
 			return nil
@@ -146,6 +166,23 @@ func (c *StoreCommander) requeue(ctx context.Context, grabID string) (bool, erro
 		return grab.RetryRequested{At: c.config.Now()}
 	})
 	return applied, err
+}
+
+func (c *StoreCommander) hasOtherLiveTorrent(ctx context.Context, infoHash, selfID string) (bool, error) {
+	found, err := c.config.Store.FindGrabsByLookupKey(ctx, infoHash)
+	if err != nil {
+		return false, err
+	}
+	for _, snapshot := range found {
+		st := snapshot.State
+		if st.ID == selfID || st.Protocol != grab.ProtocolTorrent {
+			continue
+		}
+		if st.Phase != grab.PhaseDeleting && st.Phase != grab.PhaseFailed {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (c *StoreCommander) CleanOrphanPayloads(
@@ -241,6 +278,10 @@ func (c *StoreCommander) holders(ctx context.Context, request AddRequest, catego
 	return out, nil
 }
 
+type stagerPresence interface {
+	Exists(path string) (bool, error)
+}
+
 func (c *StoreCommander) create(
 	ctx context.Context, selected profile.Profile, request AddRequest,
 ) (store.GrabSnapshot, error) {
@@ -280,15 +321,44 @@ func (c *StoreCommander) create(
 		c.discard(ctx, payload.SourceFile)
 		return store.GrabSnapshot{}, err
 	}
+	if err = c.ensureStaged(id+extension, payload.SourceFile, request.Source); err != nil {
+		return store.GrabSnapshot{}, err
+	}
 	return created, nil
 }
 
-func (c *StoreCommander) retire(ctx context.Context, grabIDs []string) {
+func (c *StoreCommander) ensureStaged(name, staged string, content []byte) error {
+	if staged == "" {
+		return nil
+	}
+	checker, ok := c.config.Stager.(stagerPresence)
+	if !ok {
+		return nil
+	}
+	present, err := checker.Exists(staged)
+	if err != nil {
+		return err
+	}
+	if present {
+		return nil
+	}
+	_, err = c.config.Stager.Stage(name, content)
+	return err
+}
+
+func (c *StoreCommander) retireLocked(ctx context.Context, grabIDs []string) []string {
+	var woke []string
 	for _, id := range grabIDs {
-		if err := c.Delete(ctx, id, DeleteOptions{DeleteFiles: true, OnlyPhase: grab.PhaseFailed}); err != nil {
+		applied, err := c.deleteGrab(ctx, id, DeleteOptions{DeleteFiles: true, OnlyPhase: grab.PhaseFailed})
+		if err != nil {
 			c.config.Logger.WarnContext(ctx, "the replaced failed grab was not deleted", "grab", id, "error", err)
+			continue
+		}
+		if applied {
+			woke = append(woke, id)
 		}
 	}
+	return woke
 }
 
 func (c *StoreCommander) discard(ctx context.Context, staged string) {

@@ -43,8 +43,9 @@ func (e *BlockedAddressError) Error() string { return "the address is not public
 type FetchOption func(*guardedDialer)
 
 type guardedDialer struct {
-	resolve func(ctx context.Context, host string) ([]netip.Addr, error)
-	dial    func(ctx context.Context, network, address string) (net.Conn, error)
+	resolve    func(ctx context.Context, host string) ([]netip.Addr, error)
+	dial       func(ctx context.Context, network, address string) (net.Conn, error)
+	localAddrs func() ([]netip.Addr, error)
 }
 
 func WithResolver(resolve func(context.Context, string) ([]netip.Addr, error)) FetchOption {
@@ -55,13 +56,18 @@ func WithDialer(dial func(context.Context, string, string) (net.Conn, error)) Fe
 	return func(d *guardedDialer) { d.dial = dial }
 }
 
+func WithLocalAddrs(local func() ([]netip.Addr, error)) FetchOption {
+	return func(d *guardedDialer) { d.localAddrs = local }
+}
+
 func NewFetcher(userAgent string, options ...FetchOption) Fetcher {
 	plain := &net.Dialer{Timeout: dialTimeout}
 	guard := &guardedDialer{
 		resolve: func(ctx context.Context, host string) ([]netip.Addr, error) {
 			return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		},
-		dial: plain.DialContext,
+		dial:       plain.DialContext,
+		localAddrs: hostInterfaceAddrs,
 	}
 	for _, option := range options {
 		option(guard)
@@ -86,8 +92,12 @@ func (d *guardedDialer) dialPublic(ctx context.Context, network, address string)
 	if err != nil {
 		return nil, err
 	}
+	locals, err := d.localAddrs()
+	if err != nil {
+		return nil, fmt.Errorf("read local interface addresses: %w", err)
+	}
 	for _, candidate := range addresses {
-		if !public(candidate) {
+		if !public(candidate) || slices.Contains(locals, candidate.Unmap()) {
 			return nil, &BlockedAddressError{Address: candidate}
 		}
 	}
@@ -100,6 +110,27 @@ func (d *guardedDialer) dialPublic(ctx context.Context, network, address string)
 		failures = append(failures, dialErr)
 	}
 	return nil, errors.Join(failures...)
+}
+
+func hostInterfaceAddrs() ([]netip.Addr, error) {
+	raw, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]netip.Addr, 0, len(raw))
+	for _, addr := range raw {
+		var ip net.IP
+		switch v := addr.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if parsed, ok := netip.AddrFromSlice(ip); ok {
+			out = append(out, parsed.Unmap())
+		}
+	}
+	return out, nil
 }
 
 func (d *guardedDialer) addresses(ctx context.Context, host string) ([]netip.Addr, error) {

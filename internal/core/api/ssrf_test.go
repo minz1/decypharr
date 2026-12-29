@@ -93,6 +93,29 @@ func TestFetchRefusesAddressesThatAreNotPublic(t *testing.T) {
 	}
 }
 
+func TestFetchRefusesLocalHostPublicInterfaceAddress(t *testing.T) {
+	t.Parallel()
+	dialed := new(atomic.Int64)
+	fetcher := api.NewFetcher("test",
+		api.WithResolver(func(context.Context, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(publicAddress)}, nil
+		}),
+		api.WithLocalAddrs(func() ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr(publicAddress)}, nil
+		}),
+		api.WithDialer(func(context.Context, string, string) (net.Conn, error) {
+			dialed.Add(1)
+			return nil, errors.New("should not dial")
+		}),
+	)
+	if _, err := fetcher.Get(t.Context(), "http://indexer.test/", 100); !refused(err) {
+		t.Errorf("local public interface IP: %v, want BlockedAddressError", err)
+	}
+	if dialed.Load() != 0 {
+		t.Error("dialed a local host public interface address")
+	}
+}
+
 func TestTheDefaultFetcherRefusesALocalServer(t *testing.T) {
 	t.Parallel()
 	hits := new(atomic.Int64)

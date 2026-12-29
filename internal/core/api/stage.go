@@ -30,26 +30,68 @@ type FileStager struct {
 
 func NewFileStager(dir string) FileStager { return FileStager{dir: dir} }
 
+func (s FileStager) validateRoot() error {
+	if !filepath.IsAbs(s.dir) {
+		return fmt.Errorf("staging root %q is not absolute", s.dir)
+	}
+	info, err := os.Lstat(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("stat staging root %q: %w", s.dir, err)
+	}
+	if info.Mode()&fs.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("staging root %q must be a real directory", s.dir)
+	}
+	return nil
+}
+
 func (s FileStager) Stage(name string, content []byte) (string, error) {
-	if !filepath.IsAbs(s.dir) || name != filepath.Base(name) || !filepath.IsLocal(name) {
+	if err := s.validateRoot(); err != nil || name != filepath.Base(name) || !filepath.IsLocal(name) {
 		return "", fmt.Errorf("stage %q in %q: not a file in an absolute directory", name, s.dir)
 	}
 	if err := os.MkdirAll(s.dir, stagingDirMode); err != nil {
 		return "", fmt.Errorf("stage %s: %w", name, err)
 	}
-	staged := filepath.Join(s.dir, name)
-	file, err := os.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL, stagedFileMode)
+	tmp, err := os.CreateTemp(s.dir, ".staging-*")
 	if err != nil {
 		return "", fmt.Errorf("stage %s: %w", name, err)
 	}
-	_, writeErr := file.Write(content)
-	if err = errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
-		return "", fmt.Errorf("stage %s: %w", name, errors.Join(err, s.Discard(staged)))
+	tmpPath := tmp.Name()
+	cleanupTmp := func() { _ = os.Remove(tmpPath) }
+	_, writeErr := tmp.Write(content)
+	if err = errors.Join(writeErr, tmp.Chmod(stagedFileMode), tmp.Sync(), tmp.Close()); err != nil {
+		cleanupTmp()
+		return "", fmt.Errorf("stage %s: %w", name, err)
 	}
+	staged := filepath.Join(s.dir, name)
+	if err = os.Link(tmpPath, staged); err != nil {
+		cleanupTmp()
+		return "", fmt.Errorf("stage %s: %w", name, err)
+	}
+	cleanupTmp()
 	return staged, nil
 }
 
+func (s FileStager) Exists(path string) (bool, error) {
+	if filepath.Dir(path) != filepath.Clean(s.dir) {
+		return false, fmt.Errorf("check %q: not a staged file", path)
+	}
+	_, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check %s: %w", path, err)
+	}
+	return true, nil
+}
+
 func (s FileStager) Discard(path string) error {
+	if err := s.validateRoot(); err != nil {
+		return err
+	}
 	if filepath.Dir(path) != filepath.Clean(s.dir) {
 		return fmt.Errorf("discard %q: not a staged file", path)
 	}
@@ -60,6 +102,9 @@ func (s FileStager) Discard(path string) error {
 }
 
 func (s FileStager) Sweep(ctx context.Context, keep map[string]bool, cutoff time.Time) ([]string, error) {
+	if err := s.validateRoot(); err != nil {
+		return nil, fmt.Errorf("sweep staged files: %w", err)
+	}
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil

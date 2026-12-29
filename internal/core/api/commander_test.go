@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/api"
 	"github.com/sirrobot01/decypharr/internal/core/api/apitest"
@@ -307,5 +308,130 @@ func TestAFailedInsertLeavesNoStagedUpload(t *testing.T) {
 	entries, err := os.ReadDir(rig.StageDir)
 	if err != nil || len(entries) != 0 {
 		t.Errorf("%d staged files left, %v", len(entries), err)
+	}
+}
+
+func TestRetryDoesNotReviveReplacedManualTorrent(t *testing.T) {
+	t.Parallel()
+	rig := apitest.NewRig(t)
+	first, err := rig.Commander.Add(t.Context(), torrentRequest("books"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.RejectTorrent(t, first.Grab.State.ID, "transient")
+	replacement, err := rig.Commander.Add(t.Context(), torrentRequest("books"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.Status != api.AddAccepted || replacement.Grab.State.ID == first.Grab.State.ID {
+		t.Fatalf("replacement = %+v", replacement)
+	}
+	retried, err := rig.Commander.Retry(t.Context(), first.Grab.State.ID)
+	if err != nil || retried {
+		t.Errorf("Retry(first) = %v, %v; want false, nil", retried, err)
+	}
+}
+
+func TestDeleteOnlyFailureSeqSparesNewerFailure(t *testing.T) {
+	t.Parallel()
+	rig := apitest.NewRig(t)
+	added, err := rig.Commander.Add(t.Context(), nzbRequest("tv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := added.Grab.State.ID
+	rig.Apply(t, id, grab.UsenetFailed{Reason: "first", At: rig.At(t, id)})
+	if _, err = rig.Commander.Retry(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	rig.Apply(t, id, grab.UsenetFailed{Reason: "second", At: rig.At(t, id)})
+	if err = rig.Commander.Delete(t.Context(), id, api.DeleteOptions{
+		DeleteFiles: true, OnlyPhase: grab.PhaseFailed, OnlyFailureSeq: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	snap, found, err := rig.Store.GetGrab(t.Context(), id)
+	if err != nil || !found || snap.State.Phase != grab.PhaseFailed || snap.State.FailureSeq != 2 {
+		t.Errorf("grab after stale failure_seq delete = %+v (found=%v, err=%v)", snap.State, found, err)
+	}
+}
+
+func TestSweepRejectsRelativeAndSymlinkedRoots(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	if _, err := api.NewFileStager("relative").Sweep(t.Context(), nil, now); err == nil {
+		t.Error("swept a relative root")
+	}
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "real")
+	if err := os.MkdirAll(realDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(dir, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.NewFileStager(linkDir).Sweep(t.Context(), nil, now); err == nil {
+		t.Error("swept a symlinked root")
+	}
+}
+
+type sweepingStore struct {
+	api.GrabStore
+
+	onCreate func()
+}
+
+func (s sweepingStore) CreateGrab(ctx context.Context, st grab.State, payloadJSON string) (store.GrabSnapshot, error) {
+	if s.onCreate != nil {
+		s.onCreate()
+	}
+	return s.GrabStore.CreateGrab(ctx, st, payloadJSON)
+}
+
+func TestCreateGrabRestoresPayloadSweptByAnotherCommander(t *testing.T) {
+	t.Parallel()
+	rig := apitest.NewRig(t)
+	stager := api.NewFileStager(rig.StageDir)
+	wrapped := sweepingStore{
+		GrabStore: rig.Store,
+		onCreate: func() {
+			_, _ = stager.Sweep(t.Context(), nil, time.Now().UTC().Add(time.Hour))
+		},
+	}
+	commander, err := api.NewStoreCommander(api.CommanderConfig{
+		Store: wrapped, Profiles: rig.Profiles, DownloadRoot: apitest.Root, Stager: stager,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := commander.Add(t.Context(), nzbRequest("tv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := api.DecodePayload(added.Grab).SourceFile
+	if _, err = os.Stat(source); err != nil {
+		t.Errorf("staged payload missing after concurrent sweep: %v", err)
+	}
+}
+
+func TestShortSessionTTLDoesNotExpireEarly(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 29, 12, 0, 0, 900_000_000, time.UTC)
+	sessions, err := api.NewSessions([]byte("secret"), time.Second, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := sessions.Seal("admin", "pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(500 * time.Millisecond)
+	if user, pass, ok := sessions.Open(token); !ok || user != "admin" || pass != "pass" {
+		t.Errorf("session expired early at +500ms: %q %q %v", user, pass, ok)
+	}
+	now = now.Add(500 * time.Millisecond)
+	if _, _, ok := sessions.Open(token); ok {
+		t.Error("session remained valid at exact TTL expiry")
 	}
 }
