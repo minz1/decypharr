@@ -46,24 +46,3 @@ func TestProjectionCoversEveryPhase(t *testing.T) {
 		t.Errorf("an invalid phase is listed: %+v", got)
 	}
 }
-
-func TestFilterNamesTheSamePhasesAsBefore(t *testing.T) {
-	t.Parallel()
-	counts := map[string]int{
-		"": 9, "all": 9, "downloading": 6, "resumed": 6, "running": 6, "completed": 1, "paused": 1, "stopped": 1,
-		"active": 3, "inactive": 5, "errored": 1, "seeding": 0, "stalled": 0, "stalled_uploading": 0,
-		"stalled_downloading": 0, "checking": 0, "moving": 0,
-	}
-	for filter, want := range counts {
-		matches := filtered(filter)
-		got := 0
-		for _, phase := range grab.Phases() {
-			if matches(phase) {
-				got++
-			}
-		}
-		if got != want {
-			t.Errorf("filter %q matches %d phases, want %d", filter, got, want)
-		}
-	}
-}

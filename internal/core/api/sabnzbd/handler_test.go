@@ -9,9 +9,11 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/api"
 	"github.com/sirrobot01/decypharr/internal/core/api/apitest"
@@ -322,6 +324,7 @@ func TestSameReleaseNameGetsSeparateDirectories(t *testing.T) {
 	c.rig.CompleteNZB(t, first)
 	c.rig.CompleteNZB(t, second)
 	slots := c.history(t, "")
+	slices.Reverse(slots)
 	if len(slots) != 2 || slots[0].Storage == slots[1].Storage {
 		t.Fatalf("history %+v", slots)
 	}
@@ -400,6 +403,7 @@ func TestFailedGrabsStayInHistoryUntilDeleted(t *testing.T) {
 	c.rig.FailNZB(t, broken, outcome.ReleaseVerdict{}, "missing articles 430, provider down")
 	for range 2 {
 		slots := c.history(t, "")
+		slices.Reverse(slots)
 		if len(slots) != 2 || slots[0].Status != "Failed" || slots[1].Status != "Failed" {
 			t.Fatalf("history %+v", slots)
 		}
@@ -527,5 +531,57 @@ func TestAddURLRefusesLocalAddresses(t *testing.T) {
 	}))
 	if got.Status || !strings.Contains(got.Error, "not public") || hits.Load() != 0 {
 		t.Errorf("%+v after %d hits", got, hits.Load())
+	}
+}
+
+func (c client) page(t *testing.T, mode, query string) (string, int) {
+	t.Helper()
+	var out map[string]struct {
+		Total int    `json:"noofslots"`
+		Slots []slot `json:"slots"`
+	}
+	got := c.get(t, "mode="+mode+"&"+query)
+	_ = json.Unmarshal(got.Body.Bytes(), &out)
+	ids := make([]string, 0, len(out[mode].Slots))
+	for _, entry := range out[mode].Slots {
+		ids = append(ids, entry.NzoID)
+	}
+	return strings.Join(ids, " "), out[mode].Total
+}
+
+func TestQueueAndHistoryPage(t *testing.T) {
+	t.Parallel()
+	c := newClient(t, nil)
+	for range 6 {
+		c.add(t, "tv")
+	}
+	later := time.Unix(1_800_000_000, 0)
+	for index, id := range []string{"grab-5", "grab-6", "grab-4"} {
+		c.rig.Apply(t, id, grab.UsenetFailed{Reason: "x", At: later.Add(time.Duration(index) * time.Minute)})
+	}
+	for _, test := range []struct{ mode, query, ids string }{
+		{"queue", "", "grab-1 grab-2 grab-3"},
+		{"queue", "start=0&limit=0", "grab-1 grab-2 grab-3"},
+		{"queue", "limit=2", "grab-1 grab-2"},
+		{"queue", "start=1&limit=1", "grab-2"},
+		{"queue", "start=-4", "grab-1 grab-2 grab-3"},
+		{"queue", "start=9", ""},
+		{"history", "", "grab-4 grab-6 grab-5"},
+		{"history", "limit=1", "grab-4"},
+		{"history", "start=1&limit=1", "grab-6"},
+		{"history", "start=2", "grab-5"},
+	} {
+		if ids, total := c.page(t, test.mode, test.query); ids != test.ids || total != 3 {
+			t.Errorf("%s %q: %q of %d, want %q of 3", test.mode, test.query, ids, total, test.ids)
+		}
+	}
+	got := c.get(t, "mode=queue&start=1&limit=1")
+	if !strings.Contains(got.Body.String(), `"index":1,`) {
+		t.Errorf("the index is not the queue position: %s", got.Body)
+	}
+	for _, query := range []string{"mode=queue&limit=x", "mode=queue&start=x", "mode=history&start=x"} {
+		if reply := c.get(t, query); reply.Code != http.StatusBadRequest {
+			t.Errorf("%s: %d", query, reply.Code)
+		}
 	}
 }

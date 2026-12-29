@@ -60,37 +60,14 @@ func (h *handler) info(w http.ResponseWriter, r *http.Request, c call) {
 		st := snapshot.State
 		entry, listed := render(snapshot)
 		switch {
-		case !listed || !inFilter(st.Phase):
+		case !listed || !inFilter(entry.State):
 		case c.category() != "" && !strings.EqualFold(st.Admission.Category, c.category()):
 		case len(wanted) > 0 && !named(st, wanted):
 		default:
 			out = append(out, entry)
 		}
 	}
-	api.WriteJSON(w, http.StatusOK, out)
-}
-
-func filtered(filter string) func(grab.Phase) bool {
-	in := func(phases ...grab.Phase) func(grab.Phase) bool {
-		return func(phase grab.Phase) bool { return slices.Contains(phases, phase) }
-	}
-	moving := []grab.Phase{grab.PhaseProvider, grab.PhaseAwaitingLinks, grab.PhaseActing}
-	waiting := []grab.Phase{grab.PhaseQueued, grab.PhaseThrottled, grab.PhaseSubmitting}
-	switch filter {
-	case "downloading", "resumed", "running":
-		return in(slices.Concat(waiting, moving)...)
-	case "completed", "paused", "stopped":
-		return in(grab.PhaseComplete)
-	case "active":
-		return in(moving...)
-	case "inactive":
-		return in(slices.Concat(waiting, []grab.Phase{grab.PhaseComplete, grab.PhaseFailed})...)
-	case "errored":
-		return in(grab.PhaseFailed)
-	case "seeding", "stalled", "stalled_uploading", "stalled_downloading", "checking", "moving":
-		return in()
-	}
-	return func(grab.Phase) bool { return true }
+	api.WriteJSON(w, http.StatusOK, arrange(out, c))
 }
 
 func (h *handler) visible(ctx context.Context, c call) ([]store.GrabSnapshot, error) {

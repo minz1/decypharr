@@ -157,6 +157,17 @@ func ScopedCategories(names, scope []string) []string {
 	return slices.DeleteFunc(Categories(names), func(name string) bool { return !InScope(scope, name) })
 }
 
+func Page[T any](items []T, start, limit int) []T {
+	if start < 0 {
+		start = max(len(items)+start, 0)
+	}
+	items = items[min(start, len(items)):]
+	if limit > 0 && limit < len(items) {
+		items = items[:limit]
+	}
+	return items
+}
+
 func WriteJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

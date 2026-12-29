@@ -33,9 +33,12 @@ type queueReply struct {
 }
 
 type queue struct {
-	Version string      `json:"version"`
-	Paused  bool        `json:"paused"`
-	Slots   []queueSlot `json:"slots"`
+	Version   string      `json:"version"`
+	Paused    bool        `json:"paused"`
+	NoOfSlots int         `json:"noofslots"`
+	Start     int         `json:"start"`
+	Limit     int         `json:"limit"`
+	Slots     []queueSlot `json:"slots"`
 }
 
 type queueSlot struct {
@@ -66,9 +69,10 @@ type historyReply struct {
 }
 
 type history struct {
-	Version string        `json:"version"`
-	Paused  bool          `json:"paused"`
-	Slots   []historySlot `json:"slots"`
+	Version   string        `json:"version"`
+	Paused    bool          `json:"paused"`
+	NoOfSlots int           `json:"noofslots"`
+	Slots     []historySlot `json:"slots"`
 }
 
 type historySlot struct {
@@ -150,7 +154,36 @@ func list(value string) []string {
 	return out
 }
 
+type window struct {
+	start int
+	limit int
+}
+
+func readWindow(w http.ResponseWriter, c call) (window, bool) {
+	var out window
+	for _, field := range []struct {
+		name string
+		into *int
+	}{{"start", &out.start}, {"limit", &out.limit}} {
+		text := c.value(field.name)
+		if text == "" {
+			continue
+		}
+		value, err := strconv.Atoi(text)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "Invalid "+field.name+" parameter")
+			return window{}, false
+		}
+		*field.into = max(value, 0)
+	}
+	return out, true
+}
+
 func (h *handler) listQueue(w http.ResponseWriter, r *http.Request, c call) {
+	page, ok := readWindow(w, c)
+	if !ok {
+		return
+	}
 	snapshots, err := h.listed(r.Context(), c)
 	if err != nil {
 		h.fail(r.Context(), w, err)
@@ -165,7 +198,11 @@ func (h *handler) listQueue(w http.ResponseWriter, r *http.Request, c call) {
 		}
 	}
 	api.WriteJSON(w, http.StatusOK, queueReply{
-		Queue: queue{Version: version, Slots: slots}, Status: true, Version: version,
+		Queue: queue{
+			Version: version, NoOfSlots: len(slots), Start: page.start, Limit: page.limit,
+			Slots: api.Page(slots, page.start, page.limit),
+		},
+		Status: true, Version: version,
 	})
 }
 
@@ -197,30 +234,38 @@ func humanSize(size int64) string {
 }
 
 func (h *handler) listHistory(w http.ResponseWriter, r *http.Request, c call) {
-	if limit := c.value("limit"); limit != "" {
-		if _, err := strconv.Atoi(limit); err != nil {
-			writeError(w, http.StatusBadRequest, "Invalid limit parameter")
-			return
-		}
+	page, ok := readWindow(w, c)
+	if !ok {
+		return
 	}
 	snapshots, err := h.listed(r.Context(), c)
 	if err != nil {
 		h.fail(r.Context(), w, err)
 		return
 	}
-	slots := make([]historySlot, 0, len(snapshots))
-	for _, snapshot := range snapshots {
-		st := snapshot.State
-		view := project(st.Phase, st.ProviderPhase, st.Progress)
-		if view.history {
-			slots = append(slots, historySlot{
-				Status: view.status, Name: st.ReleaseName, NZBName: st.ReleaseName, NzoID: st.ID,
-				Category: st.Admission.Category, FailMessage: failMessage(st),
-				Bytes: api.Size(snapshot), Storage: st.Admission.DownloadDir,
-			})
-		}
+	finished := slices.DeleteFunc(snapshots, func(s store.GrabSnapshot) bool {
+		return !project(s.State.Phase, s.State.ProviderPhase, s.State.Progress).history
+	})
+	slices.Reverse(finished)
+	slices.SortStableFunc(finished, func(a, b store.GrabSnapshot) int {
+		return b.State.PhaseSince.Compare(a.State.PhaseSince)
+	})
+	slots := make([]historySlot, 0, len(finished))
+	for _, snapshot := range api.Page(finished, page.start, page.limit) {
+		slots = append(slots, renderHistorySlot(snapshot))
 	}
-	api.WriteJSON(w, http.StatusOK, historyReply{History: history{Version: version, Slots: slots}})
+	api.WriteJSON(w, http.StatusOK, historyReply{
+		History: history{Version: version, NoOfSlots: len(finished), Slots: slots},
+	})
+}
+
+func renderHistorySlot(snapshot store.GrabSnapshot) historySlot {
+	st := snapshot.State
+	return historySlot{
+		Status: project(st.Phase, st.ProviderPhase, st.Progress).status, Name: st.ReleaseName,
+		NZBName: st.ReleaseName, NzoID: st.ID, Category: st.Admission.Category, FailMessage: failMessage(st),
+		Bytes: api.Size(snapshot), Storage: st.Admission.DownloadDir,
+	}
 }
 
 func (h *handler) command(
