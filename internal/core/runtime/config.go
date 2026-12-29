@@ -60,6 +60,7 @@ type Config struct {
 	Timing Timing
 	Limits Limits
 
+	OnMove        func(from, to grab.State)
 	Now           func() time.Time
 	NewID         func() string
 	Logger        zerolog.Logger

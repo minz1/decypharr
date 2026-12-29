@@ -435,3 +435,30 @@ func upsertLibraryPlacement(ctx context.Context, tx *sql.Tx, itemID string, plac
 		sql.Named("files", files), sql.Named("downloaded_at", nanos(placement.DownloadedAt)))
 	return err
 }
+
+type DeleteLibraryFileParams struct {
+	ItemID            string
+	FileID            string
+	ExpectedUpdatedAt time.Time
+	UpdatedAt         time.Time
+}
+
+func (s *Store) DeleteLibraryFile(ctx context.Context, params DeleteLibraryFileParams) (LibraryItemSnapshot, error) {
+	return s.edit(ctx, "delete a file of", params.ItemID, params.ExpectedUpdatedAt, params.UpdatedAt,
+		func(tx *sql.Tx, item LibraryItemSnapshot, now time.Time) error {
+			held := slices.ContainsFunc(item.Files, func(file LibraryFileSnapshot) bool {
+				return file.ID == params.FileID && !file.Deleted
+			})
+			if !held {
+				return &NotFoundError{entityFile, params.FileID}
+			}
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE library_files SET deleted = 1 WHERE item_id = :item AND file_id = :file",
+				sql.Named("item", item.ID), sql.Named("file", params.FileID)); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE library_items SET updated_at_ns = :now WHERE id = :id",
+				sql.Named("now", nanos(now)), sql.Named("id", item.ID))
+			return err
+		})
+}

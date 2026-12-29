@@ -3,6 +3,7 @@ package runtime
 import (
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/core/provider"
@@ -58,7 +59,7 @@ func pair(held []store.LibraryFileSnapshot, given []offer, rules []likeness) []i
 	return out
 }
 
-func lacking(filesJSON string, wanted []store.LibraryFileSnapshot) (map[string]bool, error) {
+func MatchFiles(filesJSON string, held []store.LibraryFileSnapshot) (map[string]provider.File, error) {
 	files, err := provider.DecodeFiles(filesJSON)
 	if err != nil {
 		return nil, err
@@ -67,16 +68,25 @@ func lacking(filesJSON string, wanted []store.LibraryFileSnapshot) (map[string]b
 	for _, file := range files {
 		given = append(given, offer{name: file.Name, relPath: file.Path, size: file.Size})
 	}
-	var live []store.LibraryFileSnapshot
-	for _, file := range wanted {
-		if !file.Deleted {
-			live = append(live, file)
+	out := make(map[string]provider.File, len(held))
+	for i, at := range pair(held, given, sameContent()) {
+		if at != unmatched {
+			out[held[i].ID] = files[at]
 		}
 	}
+	return out, nil
+}
+
+func lacking(filesJSON string, wanted []store.LibraryFileSnapshot) (map[string]bool, error) {
+	live := slices.DeleteFunc(slices.Clone(wanted), func(file store.LibraryFileSnapshot) bool { return file.Deleted })
+	matched, err := MatchFiles(filesJSON, live)
+	if err != nil {
+		return nil, err
+	}
 	out := map[string]bool{}
-	for i, at := range pair(live, given, sameContent()) {
-		if at == unmatched {
-			out[live[i].ID] = true
+	for _, file := range live {
+		if _, ok := matched[file.ID]; !ok {
+			out[file.ID] = true
 		}
 	}
 	return out, nil
