@@ -38,6 +38,30 @@ func TestJoinURLKeepsWholeQueryAndCallerSlice(t *testing.T) {
 	}
 }
 
+func TestJoinURLKeepsBasePathAndSlashes(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		base  string
+		paths []string
+		want  string
+	}{
+		{"http://h:1", []string{"api/v3/movie/7"}, "http://h:1/api/v3/movie/7"},
+		{"http://h:1/sonarr/", []string{"api/v3/command"}, "http://h:1/sonarr/api/v3/command"},
+		{"http://h:1", []string{"/", "webdav"}, "http://h:1/webdav"},
+		{"http://h:1", []string{"/dec/", "webdav"}, "http://h:1/dec/webdav"},
+		{"http://h:1", []string{"vfs/forget/"}, "http://h:1/vfs/forget/"},
+		{"http://h:1", []string{"a b", "c#d"}, "http://h:1/a%20b/c%23d"},
+	} {
+		got, err := utils.JoinURL(tt.base, tt.paths...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tt.want {
+			t.Errorf("JoinURL(%q, %q) = %q, want %q", tt.base, tt.paths, got, tt.want)
+		}
+	}
+}
+
 func TestOpenMagnetHTTPURLReportsHTTPStatus(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

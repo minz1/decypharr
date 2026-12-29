@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +23,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/rclone"
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
+	"github.com/sirrobot01/decypharr/internal/utils"
 	"github.com/sirrobot01/decypharr/pkg/manager"
 	"github.com/sirrobot01/decypharr/pkg/mount/unmount"
 )
@@ -136,7 +136,7 @@ func NewManager(mgr *manager.Manager, mainCfg *config.Config, _logger zerolog.Lo
 	}
 
 	baseURL := "http://" + net.JoinHostPort(bindAddress, mainCfg.Port)
-	webdavURL, err := url.JoinPath(baseURL, mainCfg.URLBase, "webdav")
+	webdavURL, err := utils.JoinURL(baseURL, mainCfg.URLBase, "webdav")
 	if err != nil {
 		_logger.Error().Err(err).Msg("Invalid WebDAV URL, rclone mount disabled")
 		return manager.NewStubMountManager()

@@ -104,23 +104,29 @@ func ValidateURL(urlStr string) error {
 // JoinURL joins paths onto base. A query string on the last path element is
 // kept verbatim after the joined path.
 func JoinURL(base string, paths ...string) (string, error) {
-	if len(paths) == 0 {
-		return url.JoinPath(base)
-	}
-	// Copy so the caller's slice is not rewritten, and split only at the
-	// first '?' so a query containing '?' survives intact.
-	paths = append([]string(nil), paths...)
-	last, query, hasQuery := strings.Cut(paths[len(paths)-1], "?")
-	paths[len(paths)-1] = last
-
-	joined, err := url.JoinPath(base, paths...)
+	u, err := url.Parse(base)
 	if err != nil {
 		return "", err
 	}
-	if hasQuery {
-		return joined + "?" + query, nil
+	u = u.JoinPath()
+	var element, query string
+	var hasQuery bool
+	for i := range paths {
+		element = paths[i]
+		if i == len(paths)-1 {
+			element, query, hasQuery = strings.Cut(element, "?")
+		}
+		for segment := range strings.SplitSeq(element, "/") {
+			u = u.JoinPath(url.PathEscape(segment))
+		}
 	}
-	return joined, nil
+	if strings.HasSuffix(element, "/") {
+		u = u.JoinPath("/")
+	}
+	if hasQuery {
+		return u.String() + "?" + query, nil
+	}
+	return u.String(), nil
 }
 
 // DownloadOptions adjusts a download request before it is sent.

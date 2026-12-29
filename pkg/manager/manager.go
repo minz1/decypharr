@@ -204,21 +204,6 @@ type Manager struct {
 // manager starts stopping. A delete still going when it ends is cut.
 const placementStopGrace = 5 * time.Second
 
-// initGrace makes the manager's stopping and grace contexts from parent's
-// values, never its cancel: only markStopping ends stopping. New always calls
-// it; a hand-built test manager calls it too when it must exercise the stop
-// grace. stopping is cancelled with task.ErrStopped the moment the manager
-// starts stopping; grace keeps a ctx alive placementStopGrace past that.
-func (m *Manager) initGrace(parent context.Context) {
-	if m.stopping != nil {
-		return
-	}
-	m.stopping, m.stopCause = context.WithCancelCause(context.WithoutCancel(parent))
-	m.grace, m.graceCancel = task.Grace(m.stopping, placementStopGrace)
-}
-
-var _ repair.Backend = (*Manager)(nil)
-
 // New builds the manager for one service generation from the configuration
 // published by store. g is the manager's task group: its owner made it with
 // parent.Child("manager") and stops it, which stops the manager's services
@@ -320,6 +305,21 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...Optio
 	}
 	return instance, nil
 }
+
+// initGrace makes the manager's stopping and grace contexts from parent's
+// values, never its cancel: only markStopping ends stopping. New always calls
+// it; a hand-built test manager calls it too when it must exercise the stop
+// grace. stopping is cancelled with task.ErrStopped the moment the manager
+// starts stopping; grace keeps a ctx alive placementStopGrace past that.
+func (m *Manager) initGrace(parent context.Context) {
+	if m.stopping != nil {
+		return
+	}
+	m.stopping, m.stopCause = context.WithCancelCause(context.WithoutCancel(parent))
+	m.grace, m.graceCancel = task.Grace(m.stopping, placementStopGrace)
+}
+
+var _ repair.Backend = (*Manager)(nil)
 
 func (m *Manager) Bandwidth() *bandwidth.Limiter {
 	return m.bandwidth

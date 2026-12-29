@@ -91,6 +91,109 @@ func WithHeaders(headers map[string]string) ClientOption {
 	}
 }
 
+// New creates an HTTP client. logger receives the client's own diagnostics;
+// tlsConfig is the verified TLS base for HTTPS (the configured CA file);
+// nil means the system roots. Both are required so no caller forgets them.
+func New(logger zerolog.Logger, tlsConfig *tls.Config, options ...ClientOption) *Client {
+	if tlsConfig == nil {
+		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	client := &Client{
+		maxRetries: defaultMaxRetries,
+		tlsConfig:  tlsConfig.Clone(),
+		retryableStatus: map[int]struct{}{
+			http.StatusTooManyRequests:     {},
+			http.StatusInternalServerError: {},
+			http.StatusBadGateway:          {},
+			http.StatusServiceUnavailable:  {},
+			http.StatusGatewayTimeout:      {},
+		},
+		logger:  logger,
+		timeout: defaultTimeout,
+		proxy:   "",
+		headers: make(map[string]string),
+	}
+
+	// Create default http client
+	client.httpClient = &http.Client{
+		Timeout: client.timeout,
+	}
+
+	// Apply options before configuring transport
+	for _, option := range options {
+		option(client)
+	}
+
+	client.httpClient.Timeout = client.timeout
+
+	// Check if transport was set by WithTransport option
+	if client.httpClient.Transport == nil {
+		transport := &http.Transport{
+			TLSClientConfig: client.tlsConfig,
+			DialContext: (&net.Dialer{
+				Timeout:   dialTimeout,
+				KeepAlive: dialKeepAlive,
+			}).DialContext,
+			MaxIdleConns:          maxIdleConns,
+			MaxIdleConnsPerHost:   maxIdleConnsPerHost,
+			IdleConnTimeout:       idleConnTimeout,
+			ResponseHeaderTimeout: responseHeaderTimeout,
+			ExpectContinueTimeout: expectContinueTimeout,
+			ForceAttemptHTTP2:     true,
+		}
+
+		// Configure proxy if needed
+		SetProxy(transport, client.proxy)
+
+		// Set the transport to the client
+		client.httpClient.Transport = transport
+	}
+
+	// Create retryablehttp client
+	retryClient := retryablehttp.NewClient()
+	retryClient.HTTPClient = client.httpClient
+	retryClient.RetryMax = client.maxRetries
+	retryClient.RetryWaitMin = minRetryWait
+	retryClient.RetryWaitMax = maxRetryWait
+	retryClient.Logger = nil
+	retryClient.Backoff = client.backoff
+	retryClient.ErrorHandler = giveUp
+	retryClient.PrepareRetry = func(req *http.Request) error {
+		return client.admit(req.Context())
+	}
+
+	// Custom retry policy based on retryable status codes
+	retryClient.CheckRetry = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		// Don't retry on context errors
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+
+		if ctx.Value(singleAttemptKey{}) != nil {
+			return false, nil
+		}
+
+		// Use the default policy for transport errors. HTTP responses use the
+		// configured status list so provider errors retain their response body.
+		if err != nil || resp == nil {
+			return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
+		}
+
+		if resp.StatusCode == http.StatusTooManyRequests {
+			if throttled := client.coolDown(resp, retryClient.RetryWaitMax); throttled != nil {
+				return false, throttled
+			}
+		}
+
+		_, retry := client.retryableStatus[resp.StatusCode]
+		return retry, nil
+	}
+
+	client.client = retryClient
+
+	return client
+}
+
 // SetHeader sets a default header sent with every request.
 func (c *Client) SetHeader(key, value string) {
 	c.headersMu.Lock()
@@ -229,109 +332,6 @@ func retryAfter(resp *http.Response) (time.Duration, bool) {
 	}
 	wait := RetryAfter(resp)
 	return wait, wait > 0
-}
-
-// New creates an HTTP client. logger receives the client's own diagnostics;
-// tlsConfig is the verified TLS base for HTTPS (the configured CA file);
-// nil means the system roots. Both are required so no caller forgets them.
-func New(logger zerolog.Logger, tlsConfig *tls.Config, options ...ClientOption) *Client {
-	if tlsConfig == nil {
-		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12}
-	}
-	client := &Client{
-		maxRetries: defaultMaxRetries,
-		tlsConfig:  tlsConfig.Clone(),
-		retryableStatus: map[int]struct{}{
-			http.StatusTooManyRequests:     {},
-			http.StatusInternalServerError: {},
-			http.StatusBadGateway:          {},
-			http.StatusServiceUnavailable:  {},
-			http.StatusGatewayTimeout:      {},
-		},
-		logger:  logger,
-		timeout: defaultTimeout,
-		proxy:   "",
-		headers: make(map[string]string),
-	}
-
-	// Create default http client
-	client.httpClient = &http.Client{
-		Timeout: client.timeout,
-	}
-
-	// Apply options before configuring transport
-	for _, option := range options {
-		option(client)
-	}
-
-	client.httpClient.Timeout = client.timeout
-
-	// Check if transport was set by WithTransport option
-	if client.httpClient.Transport == nil {
-		transport := &http.Transport{
-			TLSClientConfig: client.tlsConfig,
-			DialContext: (&net.Dialer{
-				Timeout:   dialTimeout,
-				KeepAlive: dialKeepAlive,
-			}).DialContext,
-			MaxIdleConns:          maxIdleConns,
-			MaxIdleConnsPerHost:   maxIdleConnsPerHost,
-			IdleConnTimeout:       idleConnTimeout,
-			ResponseHeaderTimeout: responseHeaderTimeout,
-			ExpectContinueTimeout: expectContinueTimeout,
-			ForceAttemptHTTP2:     true,
-		}
-
-		// Configure proxy if needed
-		SetProxy(transport, client.proxy)
-
-		// Set the transport to the client
-		client.httpClient.Transport = transport
-	}
-
-	// Create retryablehttp client
-	retryClient := retryablehttp.NewClient()
-	retryClient.HTTPClient = client.httpClient
-	retryClient.RetryMax = client.maxRetries
-	retryClient.RetryWaitMin = minRetryWait
-	retryClient.RetryWaitMax = maxRetryWait
-	retryClient.Logger = nil
-	retryClient.Backoff = client.backoff
-	retryClient.ErrorHandler = giveUp
-	retryClient.PrepareRetry = func(req *http.Request) error {
-		return client.admit(req.Context())
-	}
-
-	// Custom retry policy based on retryable status codes
-	retryClient.CheckRetry = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
-		// Don't retry on context errors
-		if ctx.Err() != nil {
-			return false, ctx.Err()
-		}
-
-		if ctx.Value(singleAttemptKey{}) != nil {
-			return false, nil
-		}
-
-		// Use the default policy for transport errors. HTTP responses use the
-		// configured status list so provider errors retain their response body.
-		if err != nil || resp == nil {
-			return retryablehttp.DefaultRetryPolicy(ctx, resp, err)
-		}
-
-		if resp.StatusCode == http.StatusTooManyRequests {
-			if throttled := client.coolDown(resp, retryClient.RetryWaitMax); throttled != nil {
-				return false, throttled
-			}
-		}
-
-		_, retry := client.retryableStatus[resp.StatusCode]
-		return retry, nil
-	}
-
-	client.client = retryClient
-
-	return client
 }
 
 func (c *Client) coolDown(resp *http.Response, longestRetryWait time.Duration) error {

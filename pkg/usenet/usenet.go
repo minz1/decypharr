@@ -40,23 +40,6 @@ const (
 	preCacheEdgeBytes = 2 << 20
 )
 
-func (u *Usenet) acquireStreamBuffer() *[]byte {
-	bufPtr, ok := u.streamBuffers.Get().(*[]byte)
-	if !ok || cap(*bufPtr) < bufferSize {
-		buf := make([]byte, bufferSize)
-		return &buf
-	}
-	*bufPtr = (*bufPtr)[:bufferSize]
-	return bufPtr
-}
-
-func (u *Usenet) releaseStreamBuffer(buf *[]byte) {
-	if buf == nil || cap(*buf) < bufferSize {
-		return
-	}
-	u.streamBuffers.Put(buf)
-}
-
 type fsEntry struct {
 	fs            *fs.FS
 	volumes       []*types.Volume
@@ -398,6 +381,23 @@ func New(g *task.Group, store *config.Store, logs *logger.Factory, opts ...nntp.
 		return nil, startErr
 	}
 	return u, nil
+}
+
+func (u *Usenet) acquireStreamBuffer() *[]byte {
+	bufPtr, ok := u.streamBuffers.Get().(*[]byte)
+	if !ok || cap(*bufPtr) < bufferSize {
+		buf := make([]byte, bufferSize)
+		return &buf
+	}
+	*bufPtr = (*bufPtr)[:bufferSize]
+	return bufPtr
+}
+
+func (u *Usenet) releaseStreamBuffer(buf *[]byte) {
+	if buf == nil || cap(*buf) < bufferSize {
+		return
+	}
+	u.streamBuffers.Put(buf)
 }
 
 // startTasks starts the service's own tasks: the idle sweep and the legacy

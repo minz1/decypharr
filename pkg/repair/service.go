@@ -133,33 +133,6 @@ type Service struct {
 	probeCancel context.CancelFunc
 }
 
-// lifetime is the context background probes run on: it ends when the service is stopped or its group ends, and
-// ApplyConfig makes a fresh one.
-func (r *Service) lifetime() context.Context {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.probeCtx
-}
-
-// exited reports a finished run or recheck to the test hook.
-func (r *Service) exited(runID string) {
-	if r.onRunExit != nil {
-		r.onRunExit(runID)
-	}
-}
-
-func (r *Service) clock() time.Time {
-	if r.now != nil {
-		return r.now()
-	}
-	return time.Now()
-}
-
-// breakerSettings is the live resolved confirmation and breaker configuration.
-func (r *Service) breakerSettings() config.BreakerSettings {
-	return r.cfg().BreakerSettings()
-}
-
 // New builds a repair service from its dependencies.
 func New(g *task.Group, deps Dependencies) *Service {
 	// A nil *reacquire.Service (its database failed to open) must not become a
@@ -186,6 +159,33 @@ func New(g *task.Group, deps Dependencies) *Service {
 	r.breaker.track = func() (func(), error) { return g.Enter("canary") }
 	r.probeCtx, r.probeCancel = context.WithCancel(g.Context())
 	return r
+}
+
+// lifetime is the context background probes run on: it ends when the service is stopped or its group ends, and
+// ApplyConfig makes a fresh one.
+func (r *Service) lifetime() context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.probeCtx
+}
+
+// exited reports a finished run or recheck to the test hook.
+func (r *Service) exited(runID string) {
+	if r.onRunExit != nil {
+		r.onRunExit(runID)
+	}
+}
+
+func (r *Service) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// breakerSettings is the live resolved confirmation and breaker configuration.
+func (r *Service) breakerSettings() config.BreakerSettings {
+	return r.cfg().BreakerSettings()
 }
 
 // folderNaming is the live folder naming scheme.
