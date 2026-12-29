@@ -56,6 +56,7 @@
         let
           pkgs = nixpkgs.legacyPackages.${system};
           frontend = self.packages.${system}.frontend;
+          tsgolint = pkgs.callPackage ./nix/tsgolint.nix { };
           uiCheck = name: tools: command: frontend.overrideAttrs (old: {
             pname = "decypharr-${name}";
             pnpmDeps = frontend.pnpmDeps;
@@ -65,7 +66,9 @@
           });
         in rec {
           typecheck = uiCheck "typecheck" [ pkgs.typescript ] "pnpm typecheck";
-          lint = uiCheck "lint" [ pkgs.oxlint ] "pnpm lint";
+          lint = (uiCheck "lint" [ pkgs.oxlint ] "pnpm lint").overrideAttrs {
+            OXLINT_TSGOLINT_PATH = lib.getExe tsgolint;
+          };
           fmt = uiCheck "fmt" [ pkgs.oxfmt ] "pnpm fmt:check";
           # Vitest's wiring tests read pages rendered by TestRenderUIFixtures.
           test = uiCheck "test" [ ] ''
@@ -123,7 +126,10 @@
       );
 
       devShells = forAllSystems (system:
-        let pkgs = nixpkgs.legacyPackages.${system}; in {
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          tsgolint = pkgs.callPackage ./nix/tsgolint.nix { };
+        in {
           default = pkgs.mkShell {
             packages = with pkgs; [
               go_1_27
@@ -136,6 +142,7 @@
               oxfmt
               djlint
             ];
+            OXLINT_TSGOLINT_PATH = lib.getExe tsgolint;
             GOFLAGS = "-tags=fuse3";
             CGO_CFLAGS = "-O2 -g -I${pkgs.fuse3.dev}/include/fuse3";
           };
