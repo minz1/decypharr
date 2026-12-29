@@ -84,8 +84,8 @@ func (s *Service) grabMoved(from, to grab.State) {
 	s.Notifications.Notify(event)
 }
 
-func (s *Service) repaired(source store.SightingSource, report runtime.RepairReport, err error) {
-	s.repairs.finish(source, report, err, time.Now())
+func (s *Service) repaired(run runtime.RepairRun, report runtime.RepairReport, err error) {
+	s.repairs.record(run, report, err, time.Now())
 	if errors.Is(err, context.Canceled) {
 		return
 	}

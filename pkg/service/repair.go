@@ -3,7 +3,6 @@ package service
 import (
 	"cmp"
 	"context"
-	"crypto/rand"
 	"errors"
 	"slices"
 	"sync"
@@ -32,7 +31,7 @@ const (
 )
 
 var (
-	ErrRepairRunning   = errors.New("a repair run is already running")
+	ErrRepairRunning   = runtime.ErrRepairRunning
 	ErrNoRepairRunning = errors.New("no repair run is running")
 	ErrNoItem          = errors.New("the library has no such item")
 )
@@ -91,126 +90,80 @@ type ItemHealth struct {
 }
 
 type repairLog struct {
-	mu     sync.Mutex
-	active *RepairRun
-	stop   context.CancelFunc
-	runs   []RepairRun
+	mu   sync.Mutex
+	runs []RepairRun
 }
 
-func (l *repairLog) reserve(run RepairRun, stop context.CancelFunc) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.active != nil {
-		return false
+func newRepairRun(run runtime.RepairRun) RepairRun {
+	return RepairRun{
+		ID: run.ID, Trigger: run.Source, Status: RepairRunning, Stage: stageProbing, StartedAt: run.StartedAt,
 	}
-	l.active, l.stop = &run, stop
-	return true
 }
 
-func (l *repairLog) begin(source store.SightingSource, runID string, stop context.CancelFunc) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	run := newRepairRun(runID, source)
-	l.active, l.stop = &run, stop
-}
-
-func newRepairRun(runID string, source store.SightingSource) RepairRun {
-	return RepairRun{ID: runID, Trigger: source, Status: RepairRunning, Stage: stageProbing, StartedAt: time.Now()}
-}
-
-func (l *repairLog) finish(source store.SightingSource, report runtime.RepairReport, err error, now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	run := newRepairRun(report.RunID, source)
-	if l.active != nil && l.active.ID == report.RunID {
-		run, l.active, l.stop = *l.active, nil, nil
-	}
-	run.Status, run.Stage, run.CompletedAt, run.Tripped = RepairCompleted, "", now, report.Tripped
-	run.Stats = RepairStats{
+func (l *repairLog) record(run runtime.RepairRun, report runtime.RepairReport, err error, now time.Time) {
+	ended := newRepairRun(run)
+	ended.Status, ended.Stage, ended.CompletedAt, ended.Tripped = RepairCompleted, "", now, report.Tripped
+	ended.Stats = RepairStats{
 		Checked: report.Checked, Broken: len(report.Broken), Missing: len(report.Missing),
 		Unknown: len(report.Unknown), Recovered: len(report.Recovered), Switched: len(report.Switched),
 	}
 	switch {
 	case errors.Is(err, context.Canceled):
-		run.Status = RepairCancelled
+		ended.Status = RepairCancelled
 	case err != nil:
-		run.Status, run.Error = RepairFailed, err.Error()
+		ended.Status, ended.Error = RepairFailed, err.Error()
 	}
-	l.runs = append([]RepairRun{run}, l.runs[:min(len(l.runs), keptRuns-1)]...)
-}
-
-func (l *repairLog) abandon(runID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.active != nil && l.active.ID == runID {
-		l.active, l.stop = nil, nil
-	}
+	l.runs = append([]RepairRun{ended}, l.runs[:min(len(l.runs), keptRuns-1)]...)
 }
 
-func (l *repairLog) view() (*RepairRun, []RepairRun) {
+func (l *repairLog) view() []RepairRun {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	var active *RepairRun
-	if l.active != nil {
-		copied := *l.active
-		active = &copied
-	}
-	return active, slices.Clone(l.runs)
-}
-
-func (l *repairLog) cancel() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.stop == nil {
-		return false
-	}
-	l.stop()
-	return true
+	return slices.Clone(l.runs)
 }
 
 func (s *Service) StartRepair(itemIDs ...string) (string, error) {
-	run := newRepairRun(rand.Text(), store.SightingManual)
-	bounded, stop := context.WithCancel(s.background.Context())
-	if !s.repairs.reserve(run, stop) {
-		stop()
-		return "", ErrRepairRunning
+	reserved, err := s.Runtime.ReserveRepair(store.SightingManual)
+	if err != nil {
+		return "", err
 	}
-	err := s.background.Go("repair", func(context.Context) error {
-		defer stop()
-		defer s.repairs.abandon(run.ID)
-		_, failure := s.Runtime.RepairAs(bounded, run.ID, store.SightingManual, itemIDs...)
+	if err = s.background.Go("repair", func(ctx context.Context) error {
+		_, failure := reserved.Run(ctx, itemIDs...)
 		if errors.Is(failure, context.Canceled) {
 			return nil
 		}
 		return failure
-	})
-	if err != nil {
-		stop()
-		s.repairs.abandon(run.ID)
+	}); err != nil {
+		reserved.Release()
 		return "", err
 	}
-	return run.ID, nil
+	return reserved.ID(), nil
 }
 
 func (s *Service) StopRepair() error {
-	if !s.repairs.cancel() {
+	if !s.Runtime.CancelRepair() {
 		return ErrNoRepairRunning
 	}
 	return nil
 }
 
 func (s *Service) RepairRuns() []RepairRun {
-	_, runs := s.repairs.view()
-	return runs
+	return s.repairs.view()
 }
 
 func (s *Service) RepairStatus() RepairStatus {
 	cfg := s.booted.Repair
-	active, runs := s.repairs.view()
 	out := RepairStatus{
-		Enabled: cfg.Enabled, Interval: cfg.Interval, ActiveRun: active,
+		Enabled: cfg.Enabled, Interval: cfg.Interval,
 		HealthCounts: map[string]int{HealthHealthy: 0, HealthBroken: 0},
 	}
+	if active, running := s.Runtime.ActiveRepair(); running {
+		shown := newRepairRun(active)
+		out.ActiveRun = &shown
+	}
+	runs := s.repairs.view()
 	if len(runs) > 0 {
 		out.LastRun = &runs[0]
 	}
@@ -239,10 +192,11 @@ func (s *Service) CheckItem(ctx context.Context, name string) (ItemHealth, error
 	if !found {
 		return ItemHealth{}, ErrNoItem
 	}
-	if active, _ := s.repairs.view(); active != nil {
-		return ItemHealth{}, ErrRepairRunning
+	reserved, err := s.Runtime.ReserveRepair(store.SightingManual)
+	if err != nil {
+		return ItemHealth{}, err
 	}
-	if _, err := s.Runtime.Repair(ctx, store.SightingManual, entry.ID); err != nil {
+	if _, err = reserved.Run(ctx, entry.ID); err != nil {
 		return ItemHealth{}, err
 	}
 	item, found, err := s.Runtime.LibraryItem(ctx, entry.ID)

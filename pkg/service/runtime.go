@@ -53,7 +53,7 @@ func (s *Service) newRuntime() (*runtime.Runtime, error) {
 			Window: cfg.Repair.WindowDuration(), Threshold: cfg.Repair.BreakerThreshold,
 		}},
 		Timing: s.timing(), Limits: runtime.Limits{Downloads: cfg.MaxActiveDownloads},
-		OnMove: s.grabMoved, OnRepairStart: s.repairs.begin, OnRepair: s.repaired, OnPrune: s.references.pruned,
+		OnMove: s.grabMoved, OnRepair: s.repaired, OnPrune: s.references.pruned,
 		Logger: s.logs.New("core"), CommandLogger: s.commandLogger(),
 	}
 	if cfg.Prune.Enabled {

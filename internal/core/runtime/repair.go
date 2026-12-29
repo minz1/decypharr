@@ -39,28 +39,28 @@ type finding struct {
 func (r *Runtime) Repair(
 	ctx context.Context, source store.SightingSource, itemIDs ...string,
 ) (RepairReport, error) {
-	return r.RepairAs(ctx, rand.Text(), source, itemIDs...)
+	run := r.newRepairRun(source)
+	if err := r.repairs.wait(ctx, run); err != nil {
+		return RepairReport{RunID: run.ID}, err
+	}
+	defer r.repairs.release()
+	return r.runRepair(ctx, run, itemIDs)
 }
 
-func (r *Runtime) RepairAs(
-	ctx context.Context, runID string, source store.SightingSource, itemIDs ...string,
-) (RepairReport, error) {
+func (r *Runtime) newRepairRun(source store.SightingSource) RepairRun {
+	return RepairRun{ID: rand.Text(), Source: source, StartedAt: r.now()}
+}
+
+func (r *Runtime) runRepair(ctx context.Context, run RepairRun, itemIDs []string) (RepairReport, error) {
 	if r.config.Prober == nil {
-		return RepairReport{}, errors.New("repair: no prober is configured")
-	}
-	r.repairing.Lock()
-	defer r.repairing.Unlock()
-	if err := ctx.Err(); err != nil {
-		return RepairReport{RunID: runID}, err
+		return RepairReport{RunID: run.ID}, errors.New("repair: no prober is configured")
 	}
 	bounded, stop := context.WithCancel(ctx)
 	defer stop()
-	if r.config.OnRepairStart != nil {
-		r.config.OnRepairStart(source, runID, stop)
-	}
-	report, err := r.repair(bounded, runID, source, itemIDs)
+	r.repairs.start(stop)
+	report, err := r.repair(bounded, run.ID, run.Source, itemIDs)
 	if r.config.OnRepair != nil {
-		r.config.OnRepair(source, report, err)
+		r.config.OnRepair(run, report, err)
 	}
 	return report, err
 }

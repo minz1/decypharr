@@ -59,7 +59,7 @@ type Runtime struct {
 	fetching  chan struct{}
 	changes   changes
 	pruning   sync.Mutex
-	repairing sync.Mutex
+	repairs   *repairs
 
 	begun chan struct{}
 
@@ -85,6 +85,7 @@ func New(config Config) (*Runtime, error) {
 		parsing:   make(chan struct{}, config.Limits.UsenetRuns),
 		fetching:  make(chan struct{}, config.Limits.Downloads),
 		changes:   changes{listeners: map[int]chan LibraryChange{}},
+		repairs:   newRepairs(),
 		begun:     make(chan struct{}),
 	}
 	r.commander, err = api.NewStoreCommander(api.CommanderConfig{

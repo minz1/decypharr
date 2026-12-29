@@ -17,7 +17,7 @@ import (
 )
 
 type repairEnd struct {
-	source store.SightingSource
+	run    runtime.RepairRun
 	report runtime.RepairReport
 	err    error
 }
@@ -27,35 +27,85 @@ func TestARepairRunIsAnnouncedAndCanBeStopped(t *testing.T) {
 	for name, cancelled := range map[string]bool{"finishes": false, "stopped": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var started []string
 			var ended []repairEnd
+			var id string
 			simulate(t, func(h *harness) {
 				everyProvider(h)
-				h.config.OnRepairStart = func(_ store.SightingSource, runID string, stop context.CancelFunc) {
-					started = append(started, runID)
-					if cancelled {
-						stop()
-					}
-				}
-				h.config.OnRepair = func(source store.SightingSource, report runtime.RepairReport, err error) {
-					ended = append(ended, repairEnd{source: source, report: report, err: err})
+				h.config.OnRepair = func(run runtime.RepairRun, report runtime.RepairReport, err error) {
+					ended = append(ended, repairEnd{run: run, report: report, err: err})
 				}
 			}, func(t *testing.T, h *harness) {
 				h.library(hash)
-				_, err := h.runtime.RepairAs(t.Context(), "run", store.SightingManual)
-				if errors.Is(err, context.Canceled) != cancelled {
+				reserved, err := h.runtime.ReserveRepair(store.SightingManual)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = reserved.ID()
+				if cancelled && !h.runtime.CancelRepair() {
+					t.Error("a reserved run cannot be cancelled")
+				}
+				if _, err = reserved.Run(t.Context()); errors.Is(err, context.Canceled) != cancelled {
 					t.Errorf("the run ended with %v", err)
 				}
+				if h.runtime.CancelRepair() {
+					t.Error("an ended run was cancelled")
+				}
 			})
-			if !slices.Equal(started, []string{"run"}) || len(ended) != 1 {
-				t.Fatalf("started %q, ended %+v", started, ended)
+			if len(ended) != 1 {
+				t.Fatalf("ended %+v", ended)
 			}
 			end := ended[0]
-			if end.source != store.SightingManual || end.report.RunID != "run" ||
+			if end.run.Source != store.SightingManual || end.run.ID != id || end.report.RunID != id ||
 				errors.Is(end.err, context.Canceled) != cancelled {
 				t.Errorf("announced %+v", end)
 			}
 		})
+	}
+}
+
+func TestAScheduledRepairNeverTakesOverAManualOne(t *testing.T) {
+	t.Parallel()
+	var order []store.SightingSource
+	simulate(t, func(h *harness) {
+		everyProvider(h)
+		h.config.OnRepair = func(run runtime.RepairRun, _ runtime.RepairReport, _ error) {
+			order = append(order, run.Source)
+		}
+	}, func(t *testing.T, h *harness) {
+		h.library(hash)
+		manual, err := h.runtime.ReserveRepair(store.SightingManual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		swept := make(chan error, 1)
+		go func() {
+			_, sweepErr := h.runtime.Repair(t.Context(), store.SightingSweep)
+			swept <- sweepErr
+		}()
+		impatient, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err = h.runtime.Repair(impatient, store.SightingStream); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("a run that gave up waiting ended with %v", err)
+		}
+		if _, err = h.runtime.ReserveRepair(store.SightingManual); !errors.Is(err, runtime.ErrRepairRunning) {
+			t.Errorf("a second manual run = %v, want ErrRepairRunning", err)
+		}
+		if active, running := h.runtime.ActiveRepair(); !running || active.ID != manual.ID() {
+			t.Errorf("the active run is %+v, %t, want the manual one", active, running)
+		}
+		if _, err = manual.Run(t.Context()); err != nil {
+			t.Error(err)
+		}
+		manual.Release()
+		if err = <-swept; err != nil {
+			t.Error(err)
+		}
+		if active, running := h.runtime.ActiveRepair(); running {
+			t.Errorf("%+v is still active", active)
+		}
+	})
+	if !slices.Equal(order, []store.SightingSource{store.SightingManual, store.SightingSweep}) {
+		t.Errorf("the runs ended in the order %q", order)
 	}
 }
 

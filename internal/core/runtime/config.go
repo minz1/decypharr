@@ -61,8 +61,7 @@ type Config struct {
 	Limits Limits
 
 	OnMove        func(from, to grab.State)
-	OnRepairStart func(source store.SightingSource, runID string, stop context.CancelFunc)
-	OnRepair      func(source store.SightingSource, report RepairReport, err error)
+	OnRepair      func(run RepairRun, report RepairReport, err error)
 	OnPrune       func(report PruneReport, err error)
 	Now           func() time.Time
 	NewID         func() string
