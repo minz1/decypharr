@@ -733,15 +733,13 @@ func TestArchiveHolesAreUntyped(t *testing.T) {
 		metadata: &fileAnalysisResult{fileSize: 15, lastFileSize: 15, segmentSize: 5},
 		Files:    []manifest.File{{Filename: "movie.rar", Segments: numbered(1, 3)}},
 	}
-	_, _, baseErr := buildBaseSegments(group)
-	_, volumeErr := buildArchiveVolumeDescriptors(group)
-	for name, err := range map[string]error{"buildBaseSegments": baseErr, "buildArchiveVolumeDescriptors": volumeErr} {
-		if err == nil || !strings.Contains(err.Error(), "not contiguous") {
-			t.Fatalf("%s error = %v, want a contiguity failure", name, err)
-		}
-		if _, typed := errors.AsType[*SegmentHolesError](err); typed || VerdictOf(err) != VerdictNone {
-			t.Fatalf("%s error = %v, want it untyped", name, err)
-		}
+	p := NewParserWithSource(headerSource{}, 1, zerolog.Nop())
+	_, err := p.processArchive(t.Context(), group, "")
+	if err == nil || !strings.Contains(err.Error(), "not contiguous") {
+		t.Fatalf("error = %v, want a contiguity failure", err)
+	}
+	if _, typed := errors.AsType[*SegmentHolesError](err); typed || VerdictOf(err) != VerdictNone {
+		t.Fatalf("error = %v, want it untyped", err)
 	}
 }
 

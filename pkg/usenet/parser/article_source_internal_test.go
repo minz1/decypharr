@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
-	"time"
 	"unsafe"
 
 	"github.com/rs/zerolog"
@@ -138,30 +137,23 @@ func TestArticleBrokerDeduplicatesConcurrentBodyAndHeader(t *testing.T) {
 
 func TestArticleBrokerBoundsNetworkConcurrency(t *testing.T) {
 	t.Parallel()
-
-	backend := &fakeArticleBackend{tb: t, release: make(chan struct{})}
-	broker := newArticleBroker(backend, 3, 1<<20)
-
-	var wg sync.WaitGroup
-	for index := range 12 {
-		wg.Go(func() {
-			_, _ = broker.Body(t.Context(), fmt.Sprintf("article-%d@example", index))
-		})
-	}
-	deadline := time.Now().Add(time.Second)
-	for backend.maxActive.Load() < 3 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := backend.maxActive.Load(); got != 3 {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &fakeArticleBackend{tb: t, release: make(chan struct{})}
+		broker := newArticleBroker(backend, 3, 1<<20)
+		var wg sync.WaitGroup
+		for index := range 12 {
+			wg.Go(func() {
+				_, _ = broker.Body(t.Context(), fmt.Sprintf("article-%d@example", index))
+			})
+		}
+		synctest.Wait()
+		got := backend.active.Load()
 		close(backend.release)
 		wg.Wait()
-		t.Fatalf("maximum network concurrency = %d, want 3", got)
-	}
-	close(backend.release)
-	wg.Wait()
-	if got := backend.maxActive.Load(); got != 3 {
-		t.Fatalf("maximum network concurrency = %d, want 3", got)
-	}
+		if got != 3 || backend.maxActive.Load() != 3 {
+			t.Fatalf("network concurrency = %d, at most %d, want 3", got, backend.maxActive.Load())
+		}
+	})
 }
 
 func TestArticleBrokerRetainsMetadataAfterBodyEviction(t *testing.T) {
@@ -688,4 +680,28 @@ func TestEveryAnswerPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestArticleBrokerLimitsEachJob(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		backend := &fakeArticleBackend{tb: t, release: make(chan struct{})}
+		broker := newArticleBroker(backend, 3, 1<<20)
+		var wg sync.WaitGroup
+		for job := range 2 {
+			ctx := withSlots(t.Context(), 3)
+			for index := range 6 {
+				wg.Go(func() {
+					_, _ = broker.Body(ctx, fmt.Sprintf("job-%d-article-%d@example", job, index))
+				})
+			}
+		}
+		synctest.Wait()
+		got := backend.active.Load()
+		close(backend.release)
+		wg.Wait()
+		if got != 6 {
+			t.Fatalf("network concurrency = %d, want 6 (3 for each job)", got)
+		}
+	})
 }

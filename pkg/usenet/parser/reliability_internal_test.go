@@ -176,8 +176,8 @@ func TestArchiveAndIgnoredFileTypeDetection(t *testing.T) {
 			t.Errorf("%q detected as %q, want zip", name, got)
 		}
 	}
-	if getZIPVolumeOrder("archive.z99") >= getZIPVolumeOrder("archive.z100") ||
-		getZIPVolumeOrder("archive.z100") >= getZIPVolumeOrder("archive.zip") {
+	if volumeOrder("archive.z99") >= volumeOrder("archive.z100") ||
+		volumeOrder("archive.z100") >= volumeOrder("archive.zip") {
 		t.Fatal("split ZIP volume ordering is not numeric with .zip last")
 	}
 }
@@ -305,7 +305,7 @@ func TestProcessMediaRebasesLogicalOffsets(t *testing.T) {
 	}
 }
 
-func TestArchiveBuildersRejectIncompleteVolume(t *testing.T) {
+func TestArchiveRejectsIncompleteVolume(t *testing.T) {
 	t.Parallel()
 	group := &FileGroup{
 		BaseName: "archive", metadata: &fileAnalysisResult{fileSize: 8, lastFileSize: 8, segmentSize: 4},
@@ -326,11 +326,14 @@ func TestArchiveBuildersRejectIncompleteVolume(t *testing.T) {
 			},
 		},
 	}
-	if _, err := buildArchiveVolumeDescriptors(group); err == nil {
-		t.Fatal("expected incomplete archive volume error")
-	}
-	if _, _, err := buildBaseSegments(group); err == nil {
-		t.Fatal("expected incomplete base segment error")
+	p := NewParserWithSource(headerSource{}, 1, zerolog.Nop())
+	if _, err := p.processArchive(
+		t.Context(),
+		group,
+		"",
+	); err == nil ||
+		!strings.Contains(err.Error(), "not contiguous") {
+		t.Fatalf("err = %v, want the incomplete volume named", err)
 	}
 }
 

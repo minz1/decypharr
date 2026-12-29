@@ -21,7 +21,7 @@ func TestSegmentLayoutSlicesAcrossBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	segments, err := layout.slice(4, 9, true)
+	segments, err := layout.slice(4, 9, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestSegmentLayoutSlicesAcrossBoundaries(t *testing.T) {
 	}
 }
 
-func TestSegmentLayoutRejectsInvalidRangesAndVolumes(t *testing.T) {
+func TestSegmentLayoutRejectsInvalidRanges(t *testing.T) {
 	t.Parallel()
 	layout, err := newSegmentLayout([]storage.NZBSegment{
 		{MessageID: "one", Bytes: 5},
@@ -57,15 +57,9 @@ func TestSegmentLayoutRejectsInvalidRangesAndVolumes(t *testing.T) {
 		{offset: 9, length: 2},
 		{offset: math.MaxInt64 - 1, length: 4},
 	} {
-		if _, sliceErr := layout.slice(test.offset, test.length, true); sliceErr == nil {
+		if _, sliceErr := layout.slice(test.offset, test.length, 0); sliceErr == nil {
 			t.Fatalf("slice(%d, %d) unexpectedly succeeded", test.offset, test.length)
 		}
-	}
-	if validateVolumesErr := layout.validateVolumes([]storage.ArchiveVolumeInfo{
-		{Name: "one", Size: 6, SegmentStart: 0, SegmentEnd: 1},
-		{Name: "two", Size: 4, SegmentStart: 1, SegmentEnd: 2},
-	}); validateVolumesErr == nil {
-		t.Fatal("mismatched volume sizes unexpectedly validated")
 	}
 }
 
@@ -92,7 +86,7 @@ func TestSegmentLayoutMatchesLegacyRangeMapping(t *testing.T) {
 	for range 2_000 {
 		offset := random.Int64N(total)
 		length := random.Int64N(total-offset) + 1
-		got, sliceErr := layout.slice(offset, length, true)
+		got, sliceErr := layout.slice(offset, length, 0)
 		if sliceErr != nil {
 			t.Fatal(sliceErr)
 		}
@@ -145,7 +139,7 @@ func BenchmarkSegmentLayoutSlice(b *testing.B) {
 	offset := int64(9_000) * 750_000
 	b.ReportAllocs()
 	for b.Loop() {
-		if _, sliceErr := layout.slice(offset, 1_500_000, true); sliceErr != nil {
+		if _, sliceErr := layout.slice(offset, 1_500_000, 0); sliceErr != nil {
 			b.Fatal(sliceErr)
 		}
 	}

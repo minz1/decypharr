@@ -74,8 +74,6 @@ func testSleeps() map[string]int {
 		"pkg/server/start_internal_test.go":                  2,
 		"pkg/usenet/fs/reader/fetcher_internal_test.go":      2,
 		"pkg/usenet/fs/reader/poolpressure_internal_test.go": 1,
-		"pkg/usenet/parser/7z_rar_volumes_internal_test.go":  1,
-		"pkg/usenet/parser/article_source_internal_test.go":  1,
 	}
 }
 
@@ -115,7 +113,6 @@ func dependencies() map[string]int {
 		"github.com/gorilla/sessions",
 		"github.com/hanwen/go-fuse/v2",
 		"github.com/hashicorp/go-retryablehttp",
-		"github.com/javi11/sevenzip",
 		"github.com/klauspost/compress",
 		"github.com/mnightingale/rapidyenc",
 		"github.com/puzpuzpuz/xsync/v4",
@@ -125,6 +122,7 @@ func dependencies() map[string]int {
 		"github.com/sirrobot01/facetfs",
 		"github.com/sirrobot01/hearsay",
 		"github.com/sourcegraph/conc",
+		"github.com/ulikunitz/xz",
 		"github.com/winfsp/cgofuse",
 		"go.uber.org/ratelimit",
 		"go4.org",

@@ -196,10 +196,11 @@ func (b *ArticleBroker) Stat(ctx context.Context, messageID string) (nntp.Answer
 		if answer, ok := b.cachedStat(messageID); ok {
 			return answer, nil
 		}
-		if err := b.acquire(ctx); err != nil {
+		slots, err := b.acquire(ctx)
+		if err != nil {
 			return nntp.Failed(), err
 		}
-		defer b.release()
+		defer func() { <-slots }()
 
 		b.networkStats.Add(1)
 		answer, err := b.backend.Stat(ctx, messageID)
@@ -263,10 +264,11 @@ func (b *ArticleBroker) load(ctx context.Context, messageID string) (articleObse
 		if observation, ok := b.cachedObservation(messageID); ok {
 			return observation, nil
 		}
-		if err := b.acquire(ctx); err != nil {
+		slots, err := b.acquire(ctx)
+		if err != nil {
 			return articleObservation{}, err
 		}
-		defer b.release()
+		defer func() { <-slots }()
 
 		b.networkBodies.Add(1)
 		body, metadata, answer, err := b.backend.Fetch(ctx, messageID)
@@ -450,15 +452,24 @@ func (b *ArticleBroker) evictEntriesLocked() {
 	}
 }
 
-func (b *ArticleBroker) acquire(ctx context.Context) error {
-	select {
-	case b.slots <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+type slotsKey struct{}
+
+func withSlots(ctx context.Context, n int) context.Context {
+	if ctx.Value(slotsKey{}) != nil {
+		return ctx
 	}
+	return context.WithValue(ctx, slotsKey{}, make(chan struct{}, max(n, 1)))
 }
 
-func (b *ArticleBroker) release() {
-	<-b.slots
+func (b *ArticleBroker) acquire(ctx context.Context) (chan struct{}, error) {
+	slots, ok := ctx.Value(slotsKey{}).(chan struct{})
+	if !ok {
+		slots = b.slots
+	}
+	select {
+	case slots <- struct{}{}:
+		return slots, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }

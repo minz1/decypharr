@@ -788,6 +788,7 @@ func (u *Usenet) ParseWithID(
 	content []byte,
 	category string,
 ) (*parser.Parsed, error) {
+	started := time.Now()
 	if len(content) == 0 {
 		return &parser.Parsed{}, fmt.Errorf("NZB content is empty")
 	}
@@ -836,7 +837,8 @@ func (u *Usenet) ParseWithID(
 		Str("nzb_id", nzb.ID).
 		Str("name", nzb.Name).
 		Int("groups", len(groups)).
-		Msg("Successfully parsed NZB file")
+		Stringer("took", time.Since(started).Round(time.Millisecond)).
+		Msg("Parsed NZB")
 	return parsed, nil
 }
 
@@ -851,10 +853,7 @@ func (u *Usenet) Process(
 	parsed *parser.Parsed,
 ) (*storage.NZB, ProcessResult, error) {
 	nzb := parsed.NZB
-	u.logger.Info().
-		Str("nzb_id", nzb.ID).
-		Str("name", nzb.Name).
-		Msg("Processing archive files in NZB")
+	started := time.Now()
 
 	// Process the groups (archives)
 	updatedNZB, outcome, err := u.analyzer.Process(ctx, parsed)
@@ -871,7 +870,8 @@ func (u *Usenet) Process(
 		Str("nzb_id", updatedNZB.ID).
 		Str("name", updatedNZB.Name).
 		Int("files", len(updatedNZB.Files)).
-		Msg("Successfully processed NZB archives (full parse)")
+		Stringer("took", time.Since(started).Round(time.Millisecond)).
+		Msg("Processed NZB")
 	return updatedNZB, ProcessResult{}, nil
 }
 

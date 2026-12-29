@@ -686,7 +686,7 @@ func (sr *StreamingReader) releaseDecryptionBuffer(buf *[]byte) {
 	sr.decryptBufs.Put(buf)
 }
 
-// decryptInPlace decrypts data using AES-256-CBC.
+// decryptInPlace decrypts data using AES-CBC.
 func (sr *StreamingReader) decryptInPlace(ctx context.Context, data []byte, offset int64) error {
 	if len(data) == 0 {
 		return nil

@@ -381,7 +381,7 @@ func (tc realParserCase) run(t *testing.T) {
 		t.Fatalf("Outcome.Verdict = %v, want %v", result.Outcome.Verdict, parser.VerdictSegmentsMissing)
 	}
 	if tc.goneAfterParse {
-		if !strings.Contains(err.Error(), "failed to fetch first segment header") ||
+		if !strings.Contains(err.Error(), "fetch header of") ||
 			!strings.Contains(err.Error(), "code 430") {
 			t.Fatalf("error = %v, want the first-segment fetch failing with a 430", err)
 		}
