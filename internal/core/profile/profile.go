@@ -1,12 +1,16 @@
 package profile
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type DownloadAction string
@@ -92,10 +96,10 @@ func (p Profile) Validate() error {
 	return errors.Join(problems...)
 }
 
-func directoryName(category string) bool {
-	unsafe := func(r rune) bool { return r < ' ' || r == '\x7f' || r == '/' || r == '\\' }
-	return category != "." && category == strings.TrimSpace(category) &&
-		!strings.ContainsFunc(category, unsafe) && filepath.IsLocal(category)
+func directoryName(name string) bool {
+	unsafe := func(r rune) bool { return unicode.IsControl(r) || r == '/' || r == '\\' }
+	return name != "." && name == strings.TrimSpace(name) &&
+		!strings.ContainsFunc(name, unsafe) && filepath.IsLocal(name)
 }
 
 func (p Profile) clone() Profile {
@@ -131,6 +135,30 @@ func NewRegistry(profiles []Profile) (Registry, error) {
 	}
 	return registry, nil
 }
+
+func DecodeRegistry(data []byte) (Registry, error) {
+	var profiles []Profile
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&profiles); err != nil {
+		return Registry{}, fmt.Errorf("decode the profiles: %w", err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return Registry{}, errors.New("decode the profiles: more data follows the list")
+	}
+	return NewRegistry(profiles)
+}
+
+func (r *Registry) UnmarshalJSON(data []byte) error {
+	decoded, err := DecodeRegistry(data)
+	if err != nil {
+		return err
+	}
+	*r = decoded
+	return nil
+}
+
+func (r Registry) MarshalJSON() ([]byte, error) { return json.Marshal(r.Profiles()) }
 
 func (r Registry) Profiles() []Profile {
 	out := make([]Profile, 0, len(r.profiles))

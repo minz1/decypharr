@@ -186,3 +186,61 @@ func TestRegistryLookupsIgnoreCase(t *testing.T) {
 		t.Errorf("ByCategory = %+v, %v", got, ok)
 	}
 }
+
+func TestRegistryRoundTripsThroughJSON(t *testing.T) {
+	t.Parallel()
+	registry, err := profile.NewRegistry([]profile.Profile{sonarr(), books()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	type config struct {
+		Profiles profile.Registry `json:"profiles"`
+	}
+	text, err := json.Marshal(config{Profiles: registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got config
+	if err = json.Unmarshal(text, &got); err != nil {
+		t.Fatal(err)
+	}
+	if again, marshalErr := json.Marshal(got); marshalErr != nil || string(again) != string(text) {
+		t.Errorf("%s became %s, %v", text, again, marshalErr)
+	}
+	if p, ok := got.Profiles.ByName("sonarr"); !ok || *p.Arr != *sonarr().Arr {
+		t.Errorf("decoded sonarr = %+v, %v", p, ok)
+	}
+}
+
+func TestDecodeRegistryRefusesWhatItCannotTrust(t *testing.T) {
+	t.Parallel()
+	const valid = `{"name": "bindery", "category": "books", "download_action": "download", "download_uncached": false}`
+	if got, err := profile.DecodeRegistry([]byte("[" + valid + "]\n")); err != nil || len(got.Profiles()) != 1 {
+		t.Fatalf("DecodeRegistry = %+v, %v", got, err)
+	}
+	for name, tc := range map[string]struct{ text, want string }{
+		"nothing":       {"", "decode the profiles"},
+		"an object":     {valid, "decode the profiles"},
+		"unknown field": {`[{"name": "a", "retries": 3}]`, `"retries"`},
+		"unknown arr field": {
+			`[{"name": "a", "arr": {"api_key": "secret"}}]`, `"api_key"`,
+		},
+		"trailing data": {"[" + valid + "] []", "more data"},
+		"invalid":       {`[{"name": "a", "category": "../a", "download_action": "download"}]`, "category"},
+		"duplicate":     {"[" + valid + "," + valid + "]", "already used"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			kept, err := profile.NewRegistry([]profile.Profile{sonarr()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = kept.UnmarshalJSON([]byte(tc.text)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("UnmarshalJSON = %v, want %q", err, tc.want)
+			}
+			if got := kept.Categories(); !slices.Equal(got, []string{"tv"}) {
+				t.Errorf("a refused decode left %q", got)
+			}
+		})
+	}
+}
