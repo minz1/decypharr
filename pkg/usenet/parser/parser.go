@@ -216,7 +216,7 @@ func (p *NZBParser) process(
 		return nil, withheld("no files", "nzb"), fmt.Errorf("no valid files found in NZB")
 	}
 
-	hasOneFile := len(files) == 1 && !anyRefused(groups)
+	hasOneFile := len(files) == 1 && !p.keepsPostedNames(groups)
 	skippedFiles := 0
 	var skippedErr error
 	for _, file := range files {
@@ -246,9 +246,9 @@ func (p *NZBParser) process(
 	return nzb, proof{}, nil
 }
 
-func anyRefused(groups map[string]*FileGroup) bool {
+func (p *NZBParser) keepsPostedNames(groups map[string]*FileGroup) bool {
 	for _, group := range groups {
-		if group.refused != refusalNone {
+		if group.refused != refusalNone || len(groups) > 1 && p.isSampleArchive(group) {
 			return true
 		}
 	}
@@ -256,9 +256,31 @@ func anyRefused(groups map[string]*FileGroup) bool {
 }
 
 type groupResult struct {
-	files []*storage.NZBFile
-	proof proof
-	err   error
+	files  []*storage.NZBFile
+	proof  proof
+	err    error
+	sample bool
+	proven bool
+}
+
+func (p *NZBParser) withoutDeadSamples(results []groupResult) []groupResult {
+	kept := make([]groupResult, 0, len(results))
+	counts := false
+	for _, result := range results {
+		if result.sample && result.proven {
+			continue
+		}
+		kept = append(kept, result)
+		counts = counts || result.err != nil || result.proof.rule != "" || p.holdsOutput(result)
+	}
+	if !counts {
+		return results
+	}
+	return kept
+}
+
+func (p *NZBParser) holdsOutput(result groupResult) bool {
+	return result.err == nil && slices.ContainsFunc(result.files, p.allowsOutput)
 }
 
 func (p *NZBParser) processFileGroups(
@@ -288,7 +310,11 @@ func (p *NZBParser) processFileGroups(
 	var files []storage.NZBFile
 	var failures []groupResult
 	var lost []proof
-	for _, result := range results {
+	var doubt string
+	for _, result := range p.withoutDeadSamples(results) {
+		if result.sample && p.holdsOutput(result) {
+			doubt = "an archive with a sample name holds an allowed file"
+		}
 		if result.err != nil {
 			failures = append(failures, result)
 			continue
@@ -302,7 +328,7 @@ func (p *NZBParser) processFileGroups(
 	}
 	if len(failures) > 0 {
 		verdict, err := joinFailures(failures, len(fileGroups))
-		return nil, verdict, err
+		return nil, verdict.unless(doubt), err
 	}
 	if len(lost) == 0 {
 		return files, withheld("every output is refused", "nzb"), nil
@@ -333,8 +359,9 @@ func joinFailures(failures []groupResult, groups int) (proof, error) {
 
 func (p *NZBParser) processJoinedGroup(ctx context.Context, group *FileGroup, passwords []string) groupResult {
 	files, verdict, err := p.processFileGroup(ctx, group, passwords)
+	sample := p.isSampleArchive(group)
 	if err == nil && verdict.rule == "" {
-		return groupResult{files: files}
+		return groupResult{files: files, sample: sample}
 	}
 	if err != nil {
 		p.logger.Warn().Err(err).Str("group", group.BaseName).Msg("Failed to process file group")
@@ -343,7 +370,10 @@ func (p *NZBParser) processJoinedGroup(ctx context.Context, group *FileGroup, pa
 		verdict = verdict.unless("a ZIP posted in several files")
 	}
 	doubt := cmp.Or(group.doubt, p.nameDoubt(joinedGroupNames{group}, group.BaseName))
-	return groupResult{files: files, proof: verdict.unless(doubt), err: err}
+	return groupResult{
+		files: files, proof: verdict.unless(doubt), err: err,
+		sample: sample, proven: verdict.verdict != VerdictNone,
+	}
 }
 
 func (p *NZBParser) processFileGroup(

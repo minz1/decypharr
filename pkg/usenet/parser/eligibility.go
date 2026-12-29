@@ -130,6 +130,9 @@ func (p *NZBParser) screenGroups(groups map[string]*FileGroup, nzbName string) {
 }
 
 func (p *NZBParser) outputRefusal(group *FileGroup) refusal {
+	if isArchive(group.Type) {
+		return refusalNone
+	}
 	if group.Type != storage.NZBFileTypeMedia {
 		return p.nameRefusal(otherGroupNames{group})
 	}
@@ -139,6 +142,10 @@ func (p *NZBParser) outputRefusal(group *FileGroup) refusal {
 	}
 	refused, _ := p.refusalOf(group.BaseName+ext, 0)
 	return refused
+}
+
+func (p *NZBParser) isSampleArchive(group *FileGroup) bool {
+	return isArchive(group.Type) && p.nameRefusal(otherGroupNames{group}) != refusalNone
 }
 
 func (p *NZBParser) sampleAmong(names ...string) bool {

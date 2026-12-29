@@ -40,7 +40,7 @@ func (p *NZBParser) probeContentAvailability(
 	reason string,
 ) (proof, error) {
 	var missing []error
-	var proofs []proof
+	var proofs, samples []proof
 	for _, name := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[name]
 		if group == nil || group.refused != refusalNone || len(group.Files) == 0 || len(group.Files[0].Segments) == 0 {
@@ -53,10 +53,17 @@ func (p *NZBParser) probeContentAvailability(
 		if result.available || err != nil {
 			return result.proof, err
 		}
-		proofs = append(proofs, result.proof)
+		if p.isSampleArchive(group) && result.proof.verdict == VerdictArticlesMissing {
+			samples = append(samples, result.proof.unless(group.doubt))
+		} else {
+			proofs = append(proofs, result.proof.unless(group.doubt))
+		}
 		missing = append(missing, result.missing...)
 	}
 
+	if len(proofs) == 0 {
+		proofs = samples
+	}
 	if len(proofs) == 0 {
 		return withheld("nothing to probe", "nzb"), fmt.Errorf("no segments available to stat in NZB")
 	}
@@ -87,7 +94,6 @@ func statGroup(ctx context.Context, group *FileGroup, stat statArticleFunc) (gro
 		}
 		result.missing = append(result.missing, detail)
 	}
-	result.proof = result.proof.unless(group.doubt)
 	return result, nil
 }
 

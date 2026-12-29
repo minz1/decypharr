@@ -237,7 +237,7 @@ func TestProcessFileGroupsVerdictPerGroup(t *testing.T) {
 				"s": archiveJoinGroup("sample-extra", "sample-extra.rar", storage.NZBFileTypeRar, "dead1@x"),
 				"f": archiveJoinGroup("feature", "feature.rar", storage.NZBFileTypeRar, "dead2@x"),
 			},
-			VerdictNone,
+			VerdictArticlesMissing,
 		},
 		{
 			"obfuscated archive whose yEnc name is a sample",
