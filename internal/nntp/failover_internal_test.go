@@ -1,6 +1,7 @@
 package nntp
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
@@ -562,4 +563,116 @@ func cancelAroundBackoff(t *testing.T, port int, timerFirst bool) (Answer, int32
 	}
 	got := <-done
 	return got.answer, attempts.Load(), got.err
+}
+
+func stallingPort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var serving sync.WaitGroup
+	done := make(chan struct{})
+	t.Cleanup(func() {
+		close(done)
+		_ = listener.Close()
+		serving.Wait()
+	})
+	serving.Go(func() {
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			serving.Go(func() { stall(conn, done) })
+		}
+	})
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+func stall(conn net.Conn, done <-chan struct{}) {
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte("200 ready\r\n")); err != nil {
+		return
+	}
+	command, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.HasPrefix(command, "BODY") {
+		<-done
+		return
+	}
+	head := "222 0 <slow@test> body\r\n=ybegin line=128 size=1000000 name=slow.bin\r\n"
+	if _, err = conn.Write([]byte(head)); err != nil {
+		return
+	}
+	trickle := time.NewTicker(10 * time.Millisecond)
+	defer trickle.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-trickle.C:
+			if _, err = conn.Write([]byte("a")); err != nil {
+				return
+			}
+		}
+	}
+}
+
+func idleConnections(client *Client) int {
+	var idle int
+	for _, pool := range client.orderedPools {
+		pool.mu.Lock()
+		idle += len(pool.conns) + len(pool.slots)
+		pool.mu.Unlock()
+	}
+	return idle
+}
+
+func TestAnExpiredContextAbortsAnActiveRead(t *testing.T) {
+	t.Parallel()
+	commands := map[string]func(ctx context.Context, client *Client) (Answer, error){
+		"a stalled STAT": func(ctx context.Context, client *Client) (Answer, error) {
+			_, _, answer, err := client.Stat(ctx, WorkloadDownload, "slow@test")
+			return answer, err
+		},
+		"a trickling BODY": func(ctx context.Context, client *Client) (Answer, error) {
+			return client.ExecuteArticle(ctx, WorkloadDownload, func(conn *Connection) error {
+				_, _, fetchErr := conn.GetDecodedBodyWithMetadata("slow@test")
+				return fetchErr
+			})
+		},
+	}
+	for name, command := range commands {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client := failoverClient(t, 0, failoverProvider("127.0.0.1", stallingPort(t), "", 1, "", false))
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+			started := time.Now()
+			answer, err := command(ctx, client)
+			if waited := time.Since(started); waited > 5*time.Second {
+				t.Fatalf("waited %v past the deadline", waited)
+			}
+			if !errors.Is(err, context.DeadlineExceeded) || answer.Kind() != AnswerFailed {
+				t.Fatalf("answer = %v, err = %v", answer, err)
+			}
+			if held := idleConnections(client); held != 0 {
+				t.Fatalf("%d connections or slots kept", held)
+			}
+		})
+	}
+}
+
+func TestAConnectionInterruptedByCancellationIsNotPooled(t *testing.T) {
+	t.Parallel()
+	client := failoverClient(t, 0, failoverProvider("127.0.0.1", livePort(t), "a", 1, "", false))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := client.ExecuteWithFailover(ctx, WorkloadDownload, func(*Connection) error {
+		cancel()
+		return nil
+	})
+	if err != nil || idleConnections(client) != 0 {
+		t.Fatalf("err = %v, held = %d", err, idleConnections(client))
+	}
 }

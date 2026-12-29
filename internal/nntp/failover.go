@@ -256,11 +256,13 @@ func (c *Client) runAttempt(
 ) (attemptOutcome, commandResult, error) {
 	conn.commandResult = commandResult{}
 	conn.paceCtx = paceOf(ctx, workload)
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	err := c.safeExecute(conn, fn)
+	interrupted := !stop()
 	conn.paceCtx = nil
 	cmd := conn.commandResult
 	outcome := classifyAttempt(err)
-	if outcome == attemptTransient || outcome == attemptDiscard {
+	if interrupted || outcome == attemptTransient || outcome == attemptDiscard {
 		c.release(conn)
 	} else {
 		c.returnOrReleaseConn(conn, provider)
