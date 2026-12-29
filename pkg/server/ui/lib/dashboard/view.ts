@@ -7,6 +7,7 @@ import {
   progressColor,
   progressPercent,
   protocolBadge,
+  retryText,
   stateBadge,
   torrentSpeed,
 } from "#ui/lib/dashboard/model";
@@ -46,6 +47,7 @@ const fillState = (row: ParentNode, torrent: Torrent): void => {
   const target = field(row, "state");
   target.classList.add(badge.className);
   target.textContent = badge.text;
+  field(row, "retry").textContent = retryText(torrent);
   field(row, "arr-fail").textContent = arrFailText(torrent.arrFail);
   field(row, "deadline").textContent = deadlineText(torrent.deadline, torrent.activeProvider);
 };

@@ -26,6 +26,21 @@ describe("the dashboard's deadlines", () => {
   });
 });
 
+describe("the dashboard's retry reason", () => {
+  it("shows while a grab waits to be tried again, and not once it moves on", async () => {
+    const error = "usenet parse failed: connection reset";
+    await bootDashboard(() =>
+      page([
+        { ...torrent("aaaaaaaaaaaa", "Waiting"), phase: "throttled", last_error: error },
+        { ...torrent("bbbbbbbbbbbb", "Moving"), last_error: error },
+        { ...torrent("cccccccccccc", "Full"), phase: "throttled" },
+      ]),
+    );
+    await waitForRows(3);
+    expect([cellText(0, "retry"), cellText(1, "retry"), cellText(2, "retry")]).toStrictEqual([error, "", ""]);
+  });
+});
+
 describe("the dashboard's rows", () => {
   it("render the queue, with names as text", async () => {
     await bootDashboard(twoTorrents);

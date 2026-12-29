@@ -60,6 +60,7 @@ const parseDeadline = (value: unknown): Deadline => {
 
 const parseTorrent = (value: unknown): Torrent => {
   const record = asRecord(value, "torrent");
+  const lastError = optStr(record, "last_error");
   const arrFail =
     record["arr_fail"] === undefined || record["arr_fail"] === null ? undefined : parseArrFail(record["arr_fail"]);
   const deadline =
@@ -76,6 +77,7 @@ const parseTorrent = (value: unknown): Torrent => {
     numSeeds: optNum(record, "num_seeds") ?? optNum(record, "seeders") ?? 0,
     phase: optStr(record, "phase") ?? "",
     label: optStr(record, "label") ?? "",
+    ...(lastError === undefined ? {} : { lastError }),
     ...(arrFail === undefined ? {} : { arrFail }),
     ...(deadline === undefined ? {} : { deadline }),
   };
@@ -199,6 +201,9 @@ const deadlineText = (deadline: Deadline | undefined, provider: string): string 
   return `${deadline.event} at ${due}`;
 };
 
+const retryText = (torrent: Pick<Torrent, "phase" | "lastError">): string =>
+  torrent.phase === "throttled" ? (torrent.lastError ?? "") : "";
+
 const stateBadge = (phase: string, label: string): Badge => ({
   className: STATE_BADGES[phase] ?? "badge-ghost",
   text: label === "" ? phase : label,
@@ -225,6 +230,7 @@ export {
   progressColor,
   progressPercent,
   protocolBadge,
+  retryText,
   stateBadge,
   torrentSpeed,
   torrentsURL,

@@ -10,6 +10,7 @@ interface Torrent {
   numSeeds: number;
   phase: string;
   label: string;
+  lastError?: string;
   arrFail?: ArrFail;
   deadline?: Deadline;
 }
