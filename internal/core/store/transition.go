@@ -65,6 +65,7 @@ func (s *Store) CommitTransition(ctx context.Context, params CommitTransitionPar
 		}
 		return apply(ctx, tx, change{
 			current: current.State, next: next, intents: params.Intents, files: files, at: next.UpdatedAt,
+			placements: refs(current),
 		})
 	})
 }
@@ -103,7 +104,7 @@ func (s *Store) AttachPlacement(ctx context.Context, params AttachPlacementParam
 		if !found {
 			return result{orphaned: true}, orphan(ctx, tx, params)
 		}
-		done, err := attach(ctx, tx, current.State, params)
+		done, err := attach(ctx, tx, current, params)
 		return result{committed: done}, err
 	})
 	if err == nil && out.orphaned {
@@ -144,7 +145,8 @@ func orphan(ctx context.Context, tx *sql.Tx, params AttachPlacementParams) error
 	return err
 }
 
-func attach(ctx context.Context, tx *sql.Tx, current grab.State, params AttachPlacementParams) (Committed, error) {
+func attach(ctx context.Context, tx *sql.Tx, held GrabSnapshot, params AttachPlacementParams) (Committed, error) {
+	current := held.State
 	if err := unchanged(current, params.From); err != nil {
 		return Committed{}, err
 	}
@@ -161,17 +163,28 @@ func attach(ctx context.Context, tx *sql.Tx, current grab.State, params AttachPl
 	if err != nil {
 		return Committed{}, err
 	}
-	out, err := apply(ctx, tx, change{current: current, next: next, intents: intents, at: params.At})
+	out, err := apply(ctx, tx, change{
+		current: current, next: next, intents: intents, at: params.At, placements: append(refs(held), ref),
+	})
 	out.Placement = ref
 	return out, err
 }
 
 type change struct {
-	current grab.State
-	next    grab.State
-	intents []grab.Intent
-	files   string
-	at      time.Time
+	placements []grab.PlacementRef
+	current    grab.State
+	next       grab.State
+	intents    []grab.Intent
+	files      string
+	at         time.Time
+}
+
+func refs(held GrabSnapshot) []grab.PlacementRef {
+	out := make([]grab.PlacementRef, 0, len(held.Placements)+1)
+	for _, placement := range held.Placements {
+		out = append(out, placement.Ref)
+	}
+	return out
 }
 
 func apply(ctx context.Context, tx *sql.Tx, c change) (Committed, error) {
@@ -219,22 +232,40 @@ func (c change) check() error {
 		return errors.New("the failure count went back")
 	}
 	for _, intent := range c.intents {
-		if err := intent.Validate(); err != nil {
+		if err := c.checkIntent(intent); err != nil {
 			return err
-		}
-		if intent.GrabID != to.ID {
-			return fmt.Errorf("a %s intent belongs to grab %q", intent.Kind, intent.GrabID)
-		}
-		if intent.Kind == grab.IntentArrFail && !currentFailure(to, intent) {
-			return fmt.Errorf("arr_fail %d does not match the state it is stored with", intent.FailureSeq)
 		}
 	}
 	return c.checkOwed()
 }
 
-func currentFailure(st grab.State, intent grab.Intent) bool {
-	return st.Phase == grab.PhaseFailed && st.FailureSeq == intent.FailureSeq &&
-		st.FailureVerdict == intent.Verdict && st.Admission.OwningArr == intent.Arr
+func (c change) checkIntent(intent grab.Intent) error {
+	if err := intent.Validate(); err != nil {
+		return err
+	}
+	to := c.next
+	if intent.GrabID != to.ID {
+		return fmt.Errorf("a %s intent belongs to grab %q", intent.Kind, intent.GrabID)
+	}
+	switch intent.Kind {
+	case grab.IntentArrFail:
+		if to.Phase != grab.PhaseFailed || to.FailureSeq != intent.FailureSeq || to.FailureVerdict != intent.Verdict ||
+			to.Admission.OwningArr != intent.Arr || to.LookupKey != intent.DownloadID {
+			return fmt.Errorf("arr_fail %d of %q to %q does not match the state it is stored with",
+				intent.FailureSeq, intent.DownloadID, intent.Arr)
+		}
+	case grab.IntentDirCleanup:
+		if to.Admission.DownloadDir != intent.DownloadDir {
+			return fmt.Errorf("the directory %q is not the one the grab was admitted with", intent.DownloadDir)
+		}
+	case grab.IntentProviderDelete:
+		if !slices.Contains(c.placements, intent.Placement) {
+			return fmt.Errorf("the grab never had the placement %+v", intent.Target())
+		}
+	case grab.IntentArrReacquire:
+		return errors.New("a grab owes no arr_reacquire")
+	}
+	return nil
 }
 
 func (c change) checkOwed() error {

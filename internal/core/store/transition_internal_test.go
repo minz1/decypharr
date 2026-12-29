@@ -478,3 +478,79 @@ func TestUnreadableTextStillFailsTheGrab(t *testing.T) {
 		t.Errorf("the outbox holds %q, want %q", got, want)
 	}
 }
+
+func TestCommitTakesOnlyIntentsOfItsOwnGrab(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	st := placed(t, s, "g")
+	other := placed(t, s, "h")
+	failed, failedOwes, err := grab.Transition(st, grab.ProviderObserved{
+		Placement: st.Active, Observation: outcome.ProviderRejected(seen(), why), At: clockAt(9),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleting, deletingOwes, err := grab.Transition(st, grab.DeleteRequested{At: clockAt(9)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := func(owes []grab.Intent, intent grab.Intent) []grab.Intent { return append(slices.Clone(owes), intent) }
+	edited := func(owes []grab.Intent, edit func(*grab.Intent)) []grab.Intent {
+		out := slices.Clone(owes)
+		edit(&out[0])
+		return out
+	}
+	for name, tc := range map[string]struct {
+		next  grab.State
+		owes  []grab.Intent
+		wants string
+	}{
+		"another grab's directory": {
+			deleting, edited(deletingOwes, func(i *grab.Intent) { i.DownloadDir = "/downloads/tv/h" }), "admitted with",
+		},
+		"the download root": {
+			deleting, edited(deletingOwes, func(i *grab.Intent) { i.DownloadDir = "/downloads" }), "admitted with",
+		},
+		"another arr": {
+			failed, edited(failedOwes, func(i *grab.Intent) { i.Arr = "radarr" }), "does not match",
+		},
+		"another download": {
+			failed, edited(failedOwes, func(i *grab.Intent) { i.DownloadID = "hash-h" }), "does not match",
+		},
+		"another failure": {
+			failed, edited(failedOwes, func(i *grab.Intent) { i.FailureSeq = 2 }), "does not match",
+		},
+		"no verdict": {
+			failed, edited(failedOwes, func(i *grab.Intent) { i.Verdict = outcome.ReleaseVerdict{} }), "does not match",
+		},
+		"another grab's placement": {
+			deleting, extra(deletingOwes, grab.Intent{
+				Kind: grab.IntentProviderDelete, GrabID: "g", Placement: other.Active,
+			}), "never had the placement",
+		},
+		"an unattached torrent": {
+			deleting, extra(deletingOwes, grab.DeleteOrphanPlacement("g", libraryKey("torbox", "T1"), why)), "never had",
+		},
+		"a library delete": {
+			deleting, extra(deletingOwes, libraryDelete(libraryKey("torbox", "T1")).Intent), "belongs to grab",
+		},
+		"a reacquire": {deleting, extra(deletingOwes, reacquire("f", 9).Intent), "belongs to grab"},
+		"a reacquire for the grab": {deleting, extra(deletingOwes, func() grab.Intent {
+			intent := reacquire("f", 9).Intent
+			intent.GrabID = "g"
+			return intent
+		}()), "owes no arr_reacquire"},
+	} {
+		_, err = s.CommitTransition(t.Context(), CommitTransitionParams{From: st, Next: tc.next, Intents: tc.owes})
+		if err == nil || !strings.Contains(err.Error(), tc.wants) {
+			t.Errorf("%s: CommitTransition = %v, want %q", name, err, tc.wants)
+		}
+	}
+	if held := stored(t, s, "g"); held.State != st || len(listed(t, s, OutboxFilter{})) != 0 {
+		t.Errorf("refused intents left %+v and %q", held, summary(listed(t, s, OutboxFilter{})))
+	}
+	if _, err = s.CommitTransition(t.Context(),
+		CommitTransitionParams{From: st, Next: deleting, Intents: deletingOwes}); err != nil {
+		t.Errorf("the grab's own intents were refused: %v", err)
+	}
+}

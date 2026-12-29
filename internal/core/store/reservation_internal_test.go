@@ -11,8 +11,8 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 )
 
-func libraryDelete(key grab.PlacementKey, occurrence string) OutboxIntent {
-	return OutboxIntent{Intent: grab.DeleteLibraryPlacement("old", occurrence, key, why), CreatedAt: clockAt(1)}
+func libraryDelete(key grab.PlacementKey) OutboxIntent {
+	return OutboxIntent{Intent: grab.DeleteLibraryPlacement("old", "scan-1", key, why), CreatedAt: clockAt(1)}
 }
 
 func references(tb testing.TB, s *Store, key grab.PlacementKey) int {
@@ -32,7 +32,7 @@ func TestATorrentBeingDeletedCannotBeClaimed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, owed := range map[string]OutboxIntent{
-		"library delete": libraryDelete(key, "scan-1"),
+		"library delete": libraryDelete(key),
 		"orphan delete":  {Intent: grab.DeleteOrphanPlacement("gone", key, why), CreatedAt: clockAt(1)},
 		"grab delete": {
 			Intent: grab.Intent{Kind: grab.IntentProviderDelete, GrabID: "gone", Placement: ref}, CreatedAt: clockAt(1),
@@ -82,7 +82,7 @@ func TestOnlyARunningDeleteOfTheSameTorrentBlocks(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			s := memoryStore(t)
-			enqueue(t, s, libraryDelete(tc.key, "scan-1"))
+			enqueue(t, s, libraryDelete(tc.key))
 			if tc.lease {
 				lease(t, s, 1, 1)
 			}
@@ -102,7 +102,7 @@ func TestClaimsAndDeletesRaceSafely(t *testing.T) {
 	for round := range rounds {
 		torrentID := fmt.Sprintf("T%d", round)
 		key := libraryKey("realdebrid", torrentID)
-		enqueue(t, s, libraryDelete(key, "scan-1"))
+		enqueue(t, s, libraryDelete(key))
 		var claims []func() error
 		for i := range claimers {
 			st := commit(t, s, created(t, s, fmt.Sprintf("g%d-%d", round, i), grab.ProtocolTorrent, 0),
