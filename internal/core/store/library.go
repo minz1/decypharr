@@ -313,7 +313,7 @@ func replaceFiles(ctx context.Context, tx *sql.Tx, params PublishLibraryItemPara
 
 func upsertLibraryPlacement(ctx context.Context, tx *sql.Tx, itemID string, placement LibraryPlacement) error {
 	files, err := jsonText(placement.FilesJSON, emptyList)
-	if err != nil {
+	if err = errors.Join(err, datedIfSet(placement.DownloadedAt, "download time")); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO library_placements

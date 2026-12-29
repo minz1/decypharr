@@ -261,7 +261,8 @@ func findIntent(ctx context.Context, tx *sql.Tx, key string) (OutboxIntent, bool
 
 func insertIntent(ctx context.Context, tx *sql.Tx, given OutboxIntent) (OutboxIntent, error) {
 	intent := given.Intent
-	if err := errors.Join(intent.Validate(), dated(given.CreatedAt, "creation time")); err != nil {
+	if err := errors.Join(intent.Validate(), dated(given.CreatedAt, "creation time"),
+		datedIfSet(given.NextAttemptAt, "next attempt time")); err != nil {
 		return OutboxIntent{}, err
 	}
 	payload, err := encodeIntent(intent)

@@ -50,6 +50,9 @@ func (s *Store) RecordBreakerSighting(ctx context.Context, sighting BreakerSight
 
 func (s *Store) ListBreakerSightings(ctx context.Context, bucket string, since time.Time) ([]BreakerSighting, error) {
 	return reading(ctx, s, "list breaker sightings", func(tx *sql.Tx) ([]BreakerSighting, error) {
+		if err := datedIfSet(since, "start time"); err != nil {
+			return nil, err
+		}
 		return collect(ctx, tx, scanSighting, `SELECT id, bucket, source, run_id, item_id, provider, placement_id,
 				reason, seen_at_ns FROM breaker_sightings
 			WHERE bucket = :bucket AND seen_at_ns >= :since ORDER BY seen_at_ns, id`,

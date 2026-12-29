@@ -263,9 +263,17 @@ func scanPlacement(row scanner) (PlacementSnapshot, error) {
 	return out, nil
 }
 
+func datedState(st grab.State) error {
+	return errors.Join(
+		dated(st.CreatedAt, "creation time"), dated(st.UpdatedAt, "update time"), dated(st.PhaseSince, "phase time"),
+		datedIfSet(st.StalledSince, "stall time"), datedIfSet(st.FailureAt, "failure time"),
+		datedIfSet(st.DownloadedAt, "download time"), datedIfSet(st.LinksReadyAt, "link time"),
+	)
+}
+
 func grabValues(st grab.State) ([]any, error) {
 	verdict, err := st.FailureVerdict.MarshalText()
-	if err != nil {
+	if err = errors.Join(err, datedState(st)); err != nil {
 		return nil, err
 	}
 	return []any{

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -113,10 +114,20 @@ func instant(ns int64) time.Time {
 }
 
 func dated(t time.Time, what string) error {
-	if t.Unix() <= 0 {
+	switch {
+	case t.Unix() <= 0:
 		return errors.New("no " + what)
+	case t.After(time.Unix(0, math.MaxInt64)):
+		return fmt.Errorf("the %s %v is too late to store", what, t.UTC())
 	}
 	return nil
+}
+
+func datedIfSet(t time.Time, what string) error {
+	if t.IsZero() {
+		return nil
+	}
+	return dated(t, what)
 }
 
 func jsonText(text, fallback string) (string, error) {
