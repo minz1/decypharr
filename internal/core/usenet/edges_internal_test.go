@@ -154,6 +154,23 @@ func TestAReleaseNameThatAlreadyHasTheExtension(t *testing.T) {
 	s.expect(s.run("Film.MKV.nzb"), map[string][]byte{"Film.MKV": data})
 }
 
+func TestDottedReleaseNameWithoutNZBSuffixStaysIntact(t *testing.T) {
+	t.Parallel()
+	for input, want := range map[string]string{
+		"Show.S01E02":            "Show.S01E02.mkv",
+		"Author.Synthetic.Novel": "Author.Synthetic.Novel.mkv",
+		"Show.S01E02.NZB":        "Show.S01E02.mkv",
+	} {
+		t.Run(input, func(t *testing.T) {
+			t.Parallel()
+			s := newSite(t)
+			data := video(testPart)
+			s.post("x.mkv", data)
+			s.expect(s.run(input), map[string][]byte{want: data})
+		})
+	}
+}
+
 func TestTheLongestVolumeSizesTheOthers(t *testing.T) {
 	t.Parallel()
 	files := []member{
@@ -358,5 +375,43 @@ func TestAPanickingBodyReadIsEvidence(t *testing.T) {
 	result, _, failed := found.failure()
 	if !failed || result != gate.Rejected("the parser panicked on a") {
 		t.Fatalf("evidence = %v %q %v", result, result.Reason(), failed)
+	}
+}
+
+func TestReleaseNameNormalization(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		filename string
+		meta     map[string]string
+		want     string
+	}{
+		"unix subdir uppercase nzb": {filename: "dir/Show.NZB", want: "Show"},
+		"windows subdir nzb":        {filename: `dir\sub\Show.NZB`, want: "Show"},
+		"padded nzb filename":       {filename: "  dir/Show.S01E02.nzb  ", want: "Show.S01E02"},
+		"whitespace only default":   {filename: "   \t\n ", want: "release"},
+		"whitespace falls back meta": {
+			filename: "   ",
+			meta:     map[string]string{"title": "  Meta.Show  "},
+			want:     "Meta.Show",
+		},
+		"bare nzb default": {filename: ".nzb", want: "release"},
+		"bare nzb in dir meta": {
+			filename: "dir/.NZB",
+			meta:     map[string]string{"name": "Fallback"},
+			want:     "Fallback",
+		},
+		"dotted release no nzb":   {filename: "Show.S01E02", want: "Show.S01E02"},
+		"double extension kept":   {filename: "Show.nzb.gz", want: "Show.nzb.gz"},
+		"subdir double extension": {filename: "dir/Show.nzb.gz", want: "Show.nzb.gz"},
+		"trailing slash fallback": {filename: "dir/", want: "release"},
+		"dot nzb fallback":        {filename: "..nzb", want: "release"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if got := releaseName(tc.filename, tc.meta); got != tc.want {
+				t.Errorf("releaseName(%q, %v) = %q, want %q", tc.filename, tc.meta, got, tc.want)
+			}
+		})
 	}
 }

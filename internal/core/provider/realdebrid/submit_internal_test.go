@@ -1,6 +1,7 @@
 package realdebrid
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -278,37 +279,60 @@ func TestAReplyAboutAnotherTorrentProvesNothing(t *testing.T) {
 	providertest.Kind(t, c.Poll(t.Context(), held()).Observation, outcome.ObsTransientError)
 }
 
-func TestAnUnreadableTorrentIsNeverAnAcceptedSubmit(t *testing.T) {
+type unreadableCase struct {
+	info    providertest.Reply
+	want    outcome.ObservationKind
+	polls   int
+	passing bool
+}
+
+func TestAnUnreadableTorrentIsKeptOnlyThroughAPassingFailure(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct {
-		info  providertest.Reply
-		want  outcome.ObservationKind
-		polls int
-	}{
-		"unauthorized": {providertest.Status(401, ""), outcome.ObsAccountError, 1},
-		"slot cap":     {providertest.Status(400, `{"error_code":21}`), outcome.ObsThrottled, 1},
-		"blocked":      {providertest.Status(451, ""), outcome.ObsProviderRejected, 1},
-		"unavailable":  {providertest.Status(503, ""), outcome.ObsTransientError, maxConversionPolls},
-		"not found":    {gone(), outcome.ObsTransientError, maxConversionPolls},
-		"reset":        {providertest.Reset(), outcome.ObsTransientError, maxConversionPolls},
-	} {
+	cases := map[string]unreadableCase{
+		"unauthorized": {providertest.Status(401, ""), outcome.ObsAccountError, 1, false},
+		"slot cap":     {providertest.Status(400, `{"error_code":21}`), outcome.ObsThrottled, 1, false},
+		"blocked":      {providertest.Status(451, ""), outcome.ObsProviderRejected, 1, false},
+		"unavailable":  {providertest.Status(503, ""), outcome.ObsTransientError, maxConversionPolls, true},
+		"rate limited": {providertest.Status(429, ""), outcome.ObsTransientError, maxConversionPolls, true},
+		"not found":    {gone(), outcome.ObsTransientError, maxConversionPolls, true},
+		"reset":        {providertest.Reset(), outcome.ObsTransientError, maxConversionPolls, true},
+	}
+	for name, tc := range cases {
 		for step, routes := range map[string]providertest.Routes{
 			"info":   {infoRoute: {tc.info}},
 			"select": {infoRoute: {release("waiting_files_selection", `[]`)}, selectRoute: {tc.info}},
 		} {
-			t.Run(name+" at "+step, func(t *testing.T) {
-				t.Parallel()
-				wire, c := client(t, added(`{"id":"AB1"}`).With(routes), nil)
-				got := c.Submit(t.Context(), providertest.Request())
-				providertest.Kind(t, got.Observation, tc.want)
-				if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
-					t.Fatalf("result = %+v", got)
-				}
-				if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
-					t.Fatalf("polls = %d, want %d", polls, tc.polls)
-				}
-			})
+			for _, uncached := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%s at %s uncached %t", name, step, uncached), func(t *testing.T) {
+					t.Parallel()
+					checkUnreadableTorrent(t, name, tc, routes, uncached)
+				})
+			}
 		}
+	}
+}
+
+func checkUnreadableTorrent(
+	t *testing.T, name string, tc unreadableCase, routes providertest.Routes, uncached bool,
+) {
+	t.Helper()
+	wire, c := client(t, added(`{"id":"AB1"}`).With(routes), nil)
+	request := providertest.Request()
+	request.DownloadUncached = uncached
+	got := c.Submit(t.Context(), request)
+	if tc.passing && uncached {
+		providertest.Kind(t, got.Observation, outcome.ObsQueued)
+		if !got.Accepted() || got.Placement.ProviderTorrentID != "AB1" || got.Leftover.Named() {
+			t.Fatalf("result = %+v, want the placement kept", got)
+		}
+	} else {
+		providertest.Kind(t, got.Observation, tc.want)
+		if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
+			t.Fatalf("result = %+v", got)
+		}
+	}
+	if polls := len(wire.Requests(infoRoute)); polls != tc.polls && name != "reset" {
+		t.Fatalf("polls = %d, want %d", polls, tc.polls)
 	}
 }
 
@@ -417,5 +441,78 @@ func TestNoContentWithConflictingTotalHeadersIsUnsettled(t *testing.T) {
 	got := c.List(t.Context())
 	if got.Settled {
 		t.Fatalf("listing = %+v, want unsettled", got)
+	}
+}
+
+type explicitOutageCase struct {
+	routes  providertest.Routes
+	accept  bool
+	want    outcome.ObservationKind
+	selects int
+}
+
+func TestExplicitSelectionOutageAbandonsLeftoverInsteadOfQueueingAllFiles(t *testing.T) {
+	t.Parallel()
+	cases := map[string]explicitOutageCase{
+		"transient info failure before selection": {
+			routes: providertest.Routes{infoRoute: {providertest.Status(http.StatusServiceUnavailable, "")}},
+			want:   outcome.ObsTransientError,
+		},
+		"transient select failure": {
+			routes: providertest.Routes{
+				infoRoute:   {release("waiting_files_selection", `[]`)},
+				selectRoute: {providertest.Status(http.StatusServiceUnavailable, "")},
+			},
+			want:    outcome.ObsTransientError,
+			selects: maxConversionPolls,
+		},
+		"stuck magnet conversion before selection": {
+			routes: providertest.Routes{infoRoute: {release("magnet_conversion", `[]`)}},
+			want:   outcome.ObsTransientError,
+		},
+		"transient info recovers then explicit selection succeeds": {
+			routes: providertest.Routes{
+				infoRoute: {
+					providertest.Status(http.StatusServiceUnavailable, ""),
+					release("waiting_files_selection", `[]`),
+				},
+				selectRoute: {providertest.Status(http.StatusNoContent, "")},
+			},
+			accept:  true,
+			want:    outcome.ObsQueued,
+			selects: 1,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			checkExplicitSelectionOutage(t, tc)
+		})
+	}
+}
+
+func checkExplicitSelectionOutage(t *testing.T, tc explicitOutageCase) {
+	t.Helper()
+	wire, c := client(t, added(`{"id":"AB1"}`).With(tc.routes), noNFO)
+	request := providertest.Request()
+	request.DownloadUncached = true
+	request.SelectedFiles = []string{"c.mkv"}
+	got := c.Submit(t.Context(), request)
+	providertest.Kind(t, got.Observation, tc.want)
+	if tc.accept {
+		if !got.Accepted() || got.Placement.ProviderTorrentID != "AB1" || got.Leftover.Named() {
+			t.Fatalf("result = %+v, want accepted placement AB1 with no leftover", got)
+		}
+	} else if got.Accepted() || got.Leftover.ProviderTorrentID != "AB1" {
+		t.Fatalf("result = %+v, want abandoned leftover AB1", got)
+	}
+	sent := wire.Requests(selectRoute)
+	if len(sent) != tc.selects {
+		t.Fatalf("selectFiles calls = %d, want %d", len(sent), tc.selects)
+	}
+	for _, req := range sent {
+		if req.Body != "files=3" {
+			t.Errorf("selectFiles body = %q, want %q", req.Body, "files=3")
+		}
 	}
 }
