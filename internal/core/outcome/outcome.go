@@ -1,6 +1,9 @@
 package outcome
 
-import "github.com/sirrobot01/decypharr/internal/core/outcome/internal/sealed"
+import (
+	"github.com/sirrobot01/decypharr/internal/core/outcome/internal/sealed"
+	"github.com/sirrobot01/decypharr/internal/nntp"
+)
 
 type PlacementContext = sealed.PlacementContext
 
@@ -72,7 +75,12 @@ const (
 	VerdictProviderRejected = sealed.VerdictProviderRejected
 )
 
-func ArticlesMissing() ReleaseVerdict { return sealed.NewVerdict(VerdictArticlesMissing) }
+func ArticlesMissing(answer nntp.Answer) ReleaseVerdict {
+	if answer.Kind() == nntp.AnswerMissing {
+		return sealed.NewVerdict(VerdictArticlesMissing)
+	}
+	return ReleaseVerdict{}
+}
 
 func VerdictOnRelease(observation Observation) ReleaseVerdict {
 	if observation.Kind() == ObsProviderRejected {

@@ -1,12 +1,15 @@
 package outcome_test
 
 import (
+	"encoding/json"
 	"math"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/nntp"
+	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 )
 
 const why = "why"
@@ -131,7 +134,7 @@ func TestReleaseVerdictNames(t *testing.T) {
 	t.Parallel()
 	rejected := outcome.VerdictOnRelease(outcome.ProviderRejected(named(), why))
 	for want, got := range map[string]outcome.ReleaseVerdict{
-		"none": {}, "articles_missing": outcome.ArticlesMissing(), "provider_rejected": rejected,
+		"none": {}, "articles_missing": outcome.ArticlesMissing(answertest.Missing(t)), "provider_rejected": rejected,
 	} {
 		if got.String() != want {
 			t.Errorf("verdict = %q, want %q", got, want)
@@ -151,5 +154,44 @@ func TestZeroValuesFailClosed(t *testing.T) {
 	var verdict outcome.ReleaseVerdict
 	if verdict.Kind() != outcome.VerdictNone {
 		t.Errorf("zero verdict = %v", verdict)
+	}
+}
+
+func TestOnlyAMissingAnswerCondemnsTheArticles(t *testing.T) {
+	t.Parallel()
+	for name, answer := range map[string]nntp.Answer{
+		"none": {}, "failed": nntp.Failed(), "found": nntp.Found(),
+		"not found": answertest.NotFound(t), "corrupt": answertest.Corrupt(t),
+	} {
+		if got := outcome.ArticlesMissing(answer); got != (outcome.ReleaseVerdict{}) {
+			t.Errorf("verdict on a %s answer = %v, want none", name, got)
+		}
+	}
+	if got := outcome.ArticlesMissing(answertest.Missing(t)); got.Kind() != outcome.VerdictArticlesMissing {
+		t.Errorf("verdict on a missing answer = %v, want articles_missing", got)
+	}
+}
+
+func TestReleaseVerdictRoundTrips(t *testing.T) {
+	t.Parallel()
+	for want, verdict := range map[string]outcome.ReleaseVerdict{
+		`""`:                  {},
+		`"articles_missing"`:  outcome.ArticlesMissing(answertest.Missing(t)),
+		`"provider_rejected"`: outcome.VerdictOnRelease(outcome.ProviderRejected(named(), why)),
+	} {
+		text, err := json.Marshal(verdict)
+		if err != nil || string(text) != want {
+			t.Errorf("Marshal(%v) = %s, %v; want %s", verdict, text, err, want)
+		}
+		got := outcome.VerdictOnRelease(outcome.ProviderRejected(named(), why))
+		if err = json.Unmarshal(text, &got); err != nil || got != verdict {
+			t.Errorf("Unmarshal(%s) = %v, %v; want %v", text, got, err, verdict)
+		}
+	}
+	for _, text := range []string{`"none"`, `"unknown"`, `"ARTICLES_MISSING"`, `" "`, `1`, `{}`} {
+		var got outcome.ReleaseVerdict
+		if err := json.Unmarshal([]byte(text), &got); err == nil || got != (outcome.ReleaseVerdict{}) {
+			t.Errorf("Unmarshal(%s) = %v, %v; want a refusal", text, got, err)
+		}
 	}
 }

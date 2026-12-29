@@ -1,6 +1,9 @@
 package sealed
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 type ObservationKind uint8
 
@@ -123,3 +126,24 @@ func NewVerdict(kind VerdictKind) ReleaseVerdict { return ReleaseVerdict{kind: k
 func (v ReleaseVerdict) Kind() VerdictKind { return v.kind }
 
 func (v ReleaseVerdict) String() string { return v.kind.String() }
+
+func (v ReleaseVerdict) MarshalText() ([]byte, error) {
+	switch v.kind {
+	case VerdictNone:
+		return []byte{}, nil
+	case VerdictArticlesMissing, VerdictProviderRejected:
+		return []byte(v.kind.String()), nil
+	}
+	return nil, fmt.Errorf("unknown release verdict %d", v.kind)
+}
+
+func (v *ReleaseVerdict) UnmarshalText(text []byte) error {
+	for _, kind := range []VerdictKind{VerdictNone, VerdictArticlesMissing, VerdictProviderRejected} {
+		known := ReleaseVerdict{kind: kind}
+		if name, err := known.MarshalText(); err == nil && string(name) == string(text) {
+			*v = known
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown release verdict %q", text)
+}
