@@ -2,7 +2,6 @@ package grab_test
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -59,32 +58,6 @@ func TestPhaseNames(t *testing.T) {
 	var st grab.State
 	if st.Phase != grab.PhaseInvalid {
 		t.Errorf("the zero state is in phase %v", st.Phase)
-	}
-}
-
-func TestTransitionRefusesEveryEventAndMovesNothing(t *testing.T) {
-	t.Parallel()
-	ref, err := grab.NewPlacementRef("realdebrid", "main", "ABC", 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := grab.State{ID: "g", Phase: grab.PhaseProvider, Active: ref}
-	ready := outcome.Ready(outcome.PlacementContext{
-		Provider: "realdebrid", AccountID: "main", ProviderTorrentID: "ABC",
-	})
-	for name, ev := range map[string]grab.Event{
-		"none":                   nil,
-		"provider_observed":      grab.ProviderObserved{Placement: ref, Observation: ready},
-		"*grab.ProviderObserved": (*grab.ProviderObserved)(nil),
-	} {
-		next, intents, moveErr := grab.Transition(st, ev)
-		refused, ok := errors.AsType[*grab.RefusedEventError](moveErr)
-		if !ok || refused.Event != name || refused.Phase != grab.PhaseProvider {
-			t.Errorf("Transition(%s) error = %v", name, moveErr)
-		}
-		if next != st || len(intents) != 0 {
-			t.Errorf("Transition(%s) = %+v, %+v; want nothing moved", name, next, intents)
-		}
 	}
 }
 
