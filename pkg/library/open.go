@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"syscall"
 
 	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/internal/customerror"
@@ -56,7 +57,7 @@ func (l *Library) untracked(
 func (l *Library) OpenStreamForFile(
 	ctx context.Context, info *FileInfo, offset int64, client string,
 ) (StreamReader, error) {
-	entry, err := l.EntryWithFile(info.Parent(), info.Name())
+	entry, err := l.EntryForFile(info)
 	if err != nil {
 		return nil, err
 	}
@@ -75,24 +76,45 @@ func (l *Library) DownloadURL(ctx context.Context, entry *Entry, filename string
 	return resolved.URL, err
 }
 
+func (l *Library) EntryForFile(info *FileInfo) (*Entry, error) {
+	current, file, err := l.same(info.itemID, info.fileID, info.size)
+	if err != nil {
+		return nil, fmt.Errorf("open %s/%s: %w", info.parent, info.name, err)
+	}
+	if file.Name != info.name {
+		return nil, fmt.Errorf("open %s/%s: %w", info.parent, info.name, stale("it was renamed to "+file.Name))
+	}
+	return current.clone(), nil
+}
+
 func (l *Library) latest(entry *Entry, filename string) (*Entry, store.LibraryFileSnapshot, error) {
 	opened, known := entry.File(filename)
-	if current, found := l.Entry(entry.ID); found {
-		if file, kept := current.File(filename); kept {
-			if known && file.SizeBytes != opened.SizeBytes {
-				return nil, file, link.NewPermanentError(
-					fmt.Errorf("file %s changed since the stream opened", filename), "file_changed")
-			}
-			return current, file, nil
-		}
+	if !known {
+		return nil, store.LibraryFileSnapshot{}, customerror.NewError(
+			fmt.Errorf("file %s not found in entry %s", filename, entry.Folder), http.StatusNotFound, "file_not_found",
+			false, false,
+		).Permanent()
 	}
-	if known {
-		return entry, opened, nil
+	return l.same(entry.ID, opened.ID, opened.SizeBytes)
+}
+
+func (l *Library) same(itemID, fileID string, size int64) (*Entry, store.LibraryFileSnapshot, error) {
+	current, found := l.current.Load().byID[itemID]
+	if !found {
+		return nil, store.LibraryFileSnapshot{}, stale("its library item is gone")
 	}
-	return nil, store.LibraryFileSnapshot{}, customerror.NewError(
-		fmt.Errorf("file %s not found in entry %s", filename, entry.Folder), http.StatusNotFound, "file_not_found",
-		false, false,
-	).Permanent()
+	file, kept := current.FileByID(fileID)
+	switch {
+	case !kept:
+		return nil, store.LibraryFileSnapshot{}, stale("its library item no longer has it")
+	case file.SizeBytes != size:
+		return nil, store.LibraryFileSnapshot{}, stale(fmt.Sprintf("its size went from %d to %d", size, file.SizeBytes))
+	}
+	return current, file, nil
+}
+
+func stale(reason string) error {
+	return link.NewPermanentError(fmt.Errorf("%w: %s", syscall.ESTALE, reason), "stale_file")
 }
 
 func (l *Library) openSession(
@@ -110,9 +132,9 @@ func (l *Library) openSession(
 	}
 	var source transport
 	if current.IsNZB() {
-		source, err = l.articles(current, file, owner)
+		source, err = l.articles(entry, filename, file, owner)
 	} else {
-		source, err = l.debrid(current, filename, file)
+		source, err = l.debrid(entry, filename, file)
 	}
 	if err != nil {
 		return nil, err
@@ -121,15 +143,19 @@ func (l *Library) openSession(
 }
 
 func (l *Library) articles(
-	entry *Entry, file store.LibraryFileSnapshot, owner RewindOwner,
+	entry *Entry, filename string, file store.LibraryFileSnapshot, owner RewindOwner,
 ) (transport, error) {
 	if l.config.Articles == nil {
 		return nil, errors.New("usenet is not configured")
 	}
-	source := usenet.Source{MetaID: entry.NZBMetaID, FileID: file.ID, Files: entry.LiveFiles()}
 	return &usenetTransport{
 		size: file.SizeBytes,
 		openFile: func(ctx context.Context) (DirectReader, error) {
+			current, held, err := l.latest(entry, filename)
+			if err != nil {
+				return nil, err
+			}
+			source := usenet.Source{MetaID: current.NZBMetaID, FileID: held.ID, Files: current.LiveFiles()}
 			return l.config.Articles.OpenFile(ctx, source, retentionFor(owner))
 		},
 		onArticleNotFound: func() { l.broken(entry.ID) },

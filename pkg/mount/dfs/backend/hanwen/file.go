@@ -104,7 +104,7 @@ func (f *File) Open(_ context.Context, _ uint32) (fs.FileHandle, uint32, syscall
 		reader, err = f.vfs.GetFile(info)
 		if err != nil {
 			log.Error().Err(err).Str("file", info.Name()).Msg("Failed to get reader at open")
-			return nil, 0, syscall.EIO
+			return nil, 0, readErrno(err)
 		}
 	}
 

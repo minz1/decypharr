@@ -101,7 +101,7 @@ func (h *Handler) handleDownload(info *library.FileInfo, w http.ResponseWriter, 
 		return
 	}
 
-	entry, err := h.library.EntryWithFile(info.Parent(), info.Name())
+	entry, err := h.library.EntryForFile(info)
 	if err != nil {
 		http.Error(w, "File Not Found", http.StatusNotFound)
 		return

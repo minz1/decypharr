@@ -1,11 +1,13 @@
 package webdav
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/customerror"
@@ -49,6 +51,9 @@ func (h *Handler) StreamResponse(
 		owner = library.RewindOwnerDownstream
 	}
 	stream, err := h.library.OpenStreamWithRewindOwner(r.Context(), entry, name, start, client, owner)
+	if errors.Is(err, syscall.ESTALE) {
+		return customerror.NewError(err, http.StatusNotFound, "stale_file", false, false)
+	}
 	if err != nil {
 		return customerror.NewError(err, http.StatusInternalServerError, "server.internal_error", false, false)
 	}

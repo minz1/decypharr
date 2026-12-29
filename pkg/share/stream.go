@@ -2,10 +2,13 @@ package share
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"sync"
+	"syscall"
 
 	"github.com/sirrobot01/facetfs"
 
@@ -30,10 +33,18 @@ func (s *streamer) open(info *library.FileInfo, stat fs.FileInfo) (facetfs.File,
 		ctx:  s.ctx,
 		size: stat.Size(),
 		dial: func(ctx context.Context, off int64) (library.StreamReader, error) {
-			return s.library.OpenStreamForFile(ctx, info, off, streamClient)
+			opened, err := s.library.OpenStreamForFile(ctx, info, off, streamClient)
+			return opened, gone(err)
 		},
 	}
 	return newFile(stat, r, r.close), nil
+}
+
+func gone(err error) error {
+	if errors.Is(err, syscall.ESTALE) {
+		return fmt.Errorf("%w: %s", fs.ErrNotExist, err.Error())
+	}
+	return err
 }
 
 // streamReader presents one resilient library session as an [io.ReaderAt]. The
@@ -77,7 +88,7 @@ func (r *streamReader) ReadAt(p []byte, off int64) (int, error) {
 	if err != nil {
 		// A spent session is never reused; the next read opens a fresh one.
 		r.dropLocked()
-		return n, err
+		return n, gone(err)
 	}
 	if off+want == r.size {
 		return n, io.EOF

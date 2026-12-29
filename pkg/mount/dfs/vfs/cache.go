@@ -23,6 +23,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sirrobot01/decypharr/internal/buffer"
+	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/internal/fsutil"
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
@@ -65,6 +66,8 @@ const (
 	streamMemoryReadAheads = 2
 	percent                = 100
 )
+
+var errOtherFile = errors.New("the cache holds another file under this name")
 
 // Cache manages sparse cache files for streaming.
 type Cache struct {
@@ -263,11 +266,14 @@ func (c *Cache) GetItem(entry *library.Entry, filename string, fileSize int64) (
 		return nil, fmt.Errorf("cache item %s: entry has no infohash", filename)
 	}
 	key := buildCacheKey(entry.ID, filename)
+	file, found := entry.File(filename)
+	if !found {
+		return nil, fmt.Errorf("cache item %s: the entry has no such file", key)
+	}
 
 	// Fast path: already exists and isn't being torn down by the janitor.
 	if item, ok := c.items.Load(key); ok && !item.isClaimed() {
-		item.touch()
-		return item, nil
+		return item.holding(file.ID, fileSize)
 	}
 
 	// Slow path: create with singleflight to avoid global lock
@@ -281,7 +287,6 @@ func (c *Cache) GetItem(entry *library.Entry, filename string, fileSize int64) (
 				break
 			}
 			if !item.isClaimed() {
-				item.touch()
 				return item, nil
 			}
 			runtime.Gosched()
@@ -290,7 +295,7 @@ func (c *Cache) GetItem(entry *library.Entry, filename string, fileSize int64) (
 		// directory between MkdirAll and opening its data file.
 		c.cleanupMu.Lock()
 		defer c.cleanupMu.Unlock()
-		item, err := c.newItem(key, entry, filename, fileSize)
+		item, err := c.newItem(key, entry, file, fileSize)
 		if err != nil {
 			return nil, err
 		}
@@ -304,6 +309,13 @@ func (c *Cache) GetItem(entry *library.Entry, filename string, fileSize int64) (
 	item, ok := val.(*CacheItem)
 	if !ok {
 		return nil, fmt.Errorf("cache item %s: unexpected singleflight result %T", key, val)
+	}
+	return item.holding(file.ID, fileSize)
+}
+
+func (item *CacheItem) holding(fileID string, size int64) (*CacheItem, error) {
+	if item.fileID != fileID || item.size != size {
+		return nil, fmt.Errorf("cache item %s: %w", item.key, errOtherFile)
 	}
 	item.touch()
 	return item, nil
@@ -571,7 +583,10 @@ func (c *Cache) storeDiskStats(candidates []candidateEntry, removed map[string]s
 // the buffer is seeded with any ranges from previously-persisted metadata
 // so a re-opened item can serve its cached bytes immediately without
 // re-downloading.
-func (c *Cache) newItem(key string, entry *library.Entry, filename string, fileSize int64) (*CacheItem, error) {
+func (c *Cache) newItem(
+	key string, entry *library.Entry, file store.LibraryFileSnapshot, fileSize int64,
+) (*CacheItem, error) {
+	filename := file.Name
 	if c.itemsGroup.State() != task.Running {
 		return nil, fmt.Errorf("cache item %s: %w", key, task.ErrStopped)
 	}
@@ -591,24 +606,9 @@ func (c *Cache) newItem(key string, entry *library.Entry, filename string, fileS
 		return nil, fmt.Errorf("failed to create item dir: %w", mkdirAllErr)
 	}
 
-	// Load existing metadata before constructing the buffer so its range
-	// tracker is seeded with anything the prior session persisted.
-	var info ItemInfo
-	if decodeJSONFileErr := decodeJSONFile(
-		metaPath,
-		&info,
-	); decodeJSONFileErr != nil &&
-		!os.IsNotExist(decodeJSONFileErr) {
-		c.logger.Warn().Err(decodeJSONFileErr).Str("key", key).Msg("corrupt metadata, resetting")
-		info = ItemInfo{}
-	}
-
-	// Defend against a directory accidentally sitting at cachePath
-	// (interrupted prior run, leftover state).
-	if stat, statErr := os.Stat(cachePath); statErr == nil && stat.IsDir() {
-		if removeAllErr := os.RemoveAll(cachePath); removeAllErr != nil {
-			return nil, fmt.Errorf("failed to remove directory at cache path: %w", removeAllErr)
-		}
+	info, err := c.persisted(key, cachePath, metaPath, file.ID, fileSize)
+	if err != nil {
+		return nil, err
 	}
 
 	// Translate persisted ranges into the buffer's seed format.
@@ -650,7 +650,7 @@ func (c *Cache) newItem(key string, entry *library.Entry, filename string, fileS
 		return nil, fmt.Errorf("failed to create buffer: %w", err)
 	}
 
-	info.Size = fileSize
+	info.Size, info.FileID = fileSize, file.ID
 	info.ModTime = time.Now()
 	info.ATime = time.Now()
 
@@ -659,6 +659,8 @@ func (c *Cache) newItem(key string, entry *library.Entry, filename string, fileS
 		key:      key,
 		entry:    entry,
 		filename: filename,
+		fileID:   file.ID,
+		size:     fileSize,
 		buf:      buf,
 		metaPath: metaPath,
 		info:     info,
@@ -681,6 +683,34 @@ func (c *Cache) newItem(key string, entry *library.Entry, filename string, fileS
 	}
 	item.markMetadataDirty()
 	return item, nil
+}
+
+func (c *Cache) persisted(key, cachePath, metaPath, fileID string, fileSize int64) (ItemInfo, error) {
+	// Load existing metadata before constructing the buffer so its range
+	// tracker is seeded with anything the prior session persisted.
+	var info ItemInfo
+	if err := decodeJSONFile(metaPath, &info); err != nil && !os.IsNotExist(err) {
+		c.logger.Warn().Err(err).Str("key", key).Msg("corrupt metadata, resetting")
+		info = ItemInfo{}
+	}
+
+	// Defend against a directory accidentally sitting at cachePath
+	// (interrupted prior run, leftover state).
+	if stat, statErr := os.Stat(cachePath); statErr == nil && stat.IsDir() {
+		if err := os.RemoveAll(cachePath); err != nil {
+			return ItemInfo{}, fmt.Errorf("failed to remove directory at cache path: %w", err)
+		}
+	}
+	if info.describes(fileID, fileSize) {
+		return info, nil
+	}
+	c.logger.Info().Str("key", key).Msg("the cached bytes belong to an earlier file, dropping them")
+	if err := os.Remove(cachePath); err != nil && !os.IsNotExist(err) {
+		return ItemInfo{}, fmt.Errorf("failed to drop an earlier file's bytes: %w", err)
+	}
+	c.shrink(info.Rs.Size())
+	c.pool.ReleaseDisk(info.Rs.Size())
+	return ItemInfo{}, nil
 }
 
 // evictLoop runs periodic evict.
@@ -1141,6 +1171,8 @@ type CacheItem struct {
 	key      string
 	entry    *library.Entry
 	filename string
+	fileID   string
+	size     int64
 
 	buf      *buffer.Buffer
 	metaPath string
@@ -1255,6 +1287,11 @@ type ItemInfo struct {
 	Rs      ranges.Ranges `json:"ranges"` // Downloaded regions
 	ModTime time.Time     `json:"mod_time"`
 	ATime   time.Time     `json:"atime"`
+	FileID  string        `json:"file_id,omitempty"`
+}
+
+func (i *ItemInfo) describes(fileID string, size int64) bool {
+	return (i.Size == 0 || i.Size == size) && (i.FileID == "" || i.FileID == fileID)
 }
 
 // touch updates access time.
@@ -1421,14 +1458,17 @@ func (item *CacheItem) WriteAtNoOverwrite(p []byte, off int64) (int, int, error)
 // re-derives info.Rs fresh from item.buf.PersistedRanges() on every write, so
 // a reopen never claims bytes that are now a hole on disk.
 func (item *CacheItem) onBufferEvict(_, length int64) {
+	item.cache.shrink(length)
+}
+
+func (c *Cache) shrink(length int64) {
 	if length <= 0 {
 		return
 	}
 	for {
-		old := item.cache.totalSize.Load()
-		next := max(old-length, 0)
-		if item.cache.totalSize.CompareAndSwap(old, next) {
-			break
+		old := c.totalSize.Load()
+		if c.totalSize.CompareAndSwap(old, max(old-length, 0)) {
+			return
 		}
 	}
 }

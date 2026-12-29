@@ -263,7 +263,7 @@ func (f *FS) OpenEx(path string, fi *fuse.FileInfo_t) int {
 		reader, getFileErr = f.vfs.GetFile(info)
 		if getFileErr != nil {
 			f.logger.Error().Err(getFileErr).Str("path", path).Msg("Failed to get DFS stream file")
-			return -fuse.EIO
+			return readErrno(getFileErr)
 		}
 	}
 
@@ -341,6 +341,13 @@ func (f *FS) Read(path string, buff []byte, off int64, fh uint64) int {
 		Msg("FUSE read failed")
 	if errors.Is(err, context.DeadlineExceeded) {
 		return -fuse.ETIMEDOUT
+	}
+	return readErrno(err)
+}
+
+func readErrno(err error) int {
+	if errors.Is(err, syscall.ESTALE) {
+		return -fuse.ENOENT
 	}
 	return -fuse.EIO
 }

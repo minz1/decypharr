@@ -82,7 +82,14 @@ func (fh *Handle) Read(ctx context.Context, dest []byte, off int64) (fuse.ReadRe
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, syscall.ETIMEDOUT
 	}
-	return nil, syscall.EIO
+	return nil, readErrno(err)
+}
+
+func readErrno(err error) syscall.Errno {
+	if errors.Is(err, syscall.ESTALE) {
+		return syscall.ESTALE
+	}
+	return syscall.EIO
 }
 
 // readFromStaticContent handles static content.

@@ -19,9 +19,8 @@ type bytesBackend struct {
 	content []byte
 }
 
-func (b *bytesBackend) EntryWithFile(string, string) (*library.Entry, error) { return b.entry, nil }
-func (b *bytesBackend) TrackStream(*library.Entry, string, string) string    { return "stream" }
-func (b *bytesBackend) UntrackStream(string)                                 {}
+func (b *bytesBackend) TrackStream(*library.Entry, string, string) string { return "stream" }
+func (b *bytesBackend) UntrackStream(string)                              {}
 
 func (b *bytesBackend) OpenStream(
 	ctx context.Context,

@@ -27,10 +27,6 @@ type persistedNZBBackend struct {
 	active   atomic.Int64
 }
 
-func (b *persistedNZBBackend) EntryWithFile(string, string) (*library.Entry, error) {
-	return b.entry, nil
-}
-
 func (b *persistedNZBBackend) TrackStream(*library.Entry, string, string) string {
 	b.tracks.Add(1)
 	b.active.Add(1)

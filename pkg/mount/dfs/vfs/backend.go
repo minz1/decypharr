@@ -10,7 +10,6 @@ import (
 // interface so the read path can be driven end to end in tests against a fake
 // origin — measuring time to first byte needs the whole chain, not its parts.
 type Backend interface {
-	EntryWithFile(entryName, filename string) (*library.Entry, error)
 	TrackStream(entry *library.Entry, filename, client string) string
 	UntrackStream(streamID string)
 	// OpenStream opens a tracked stream, as direct (uncached) reads do.

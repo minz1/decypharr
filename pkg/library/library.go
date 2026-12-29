@@ -142,34 +142,49 @@ func (l *Library) reload(ctx context.Context, ids map[string]bool) error {
 	}
 	l.current.Store(held.with(changed, gone, l.now()))
 	if l.config.OnChange != nil {
-		l.config.OnChange(changed, removed)
+		l.config.OnChange(clones(changed), clones(removed))
 	}
 	return nil
 }
 
-func (l *Library) Entries() []*Entry { return slices.Clone(l.current.Load().ordered) }
+func (l *Library) Entries() []*Entry { return clones(l.current.Load().ordered) }
 
-func (l *Library) All() []*Entry { return slices.Collect(maps.Values(l.current.Load().byID)) }
+func (l *Library) All() []*Entry { return clones(slices.Collect(maps.Values(l.current.Load().byID))) }
 
 func (l *Library) Entry(itemID string) (*Entry, bool) {
 	entry, found := l.current.Load().byID[itemID]
-	return entry, found
+	if !found {
+		return nil, false
+	}
+	return entry.clone(), true
 }
 
 func (l *Library) EntryByFolder(folder string) (*Entry, bool) {
 	entry, found := l.current.Load().byFolder[folder]
-	return entry, found
+	if !found {
+		return nil, false
+	}
+	return entry.clone(), true
 }
 
 func (l *Library) EntryWithFile(folder, filename string) (*Entry, error) {
-	entry, found := l.EntryByFolder(folder)
+	entry, _, err := l.named(folder, filename)
+	if err != nil {
+		return nil, err
+	}
+	return entry.clone(), nil
+}
+
+func (l *Library) named(folder, filename string) (*Entry, store.LibraryFileSnapshot, error) {
+	entry, found := l.current.Load().byFolder[folder]
 	if !found {
-		return nil, fmt.Errorf("entry %s: %w", folder, ErrNotFound)
+		return nil, store.LibraryFileSnapshot{}, fmt.Errorf("entry %s: %w", folder, ErrNotFound)
 	}
-	if _, found = entry.File(filename); !found {
-		return nil, fmt.Errorf("file %s in entry %s: %w", filename, folder, ErrNotFound)
+	file, found := entry.File(filename)
+	if !found {
+		return nil, store.LibraryFileSnapshot{}, fmt.Errorf("file %s in entry %s: %w", filename, folder, ErrNotFound)
 	}
-	return entry, nil
+	return entry, file, nil
 }
 
 func (l *Library) RootInfo() *FileInfo {
@@ -233,7 +248,7 @@ func (l *Library) groupFilter(group string) (string, func(*Entry) bool) {
 }
 
 func (l *Library) GetTorrentChildren(folder string) (*FileInfo, []FileInfo) {
-	entry, found := l.EntryByFolder(folder)
+	entry, found := l.current.Load().byFolder[folder]
 	if !found {
 		return nil, nil
 	}
@@ -247,7 +262,7 @@ func (l *Library) GetTorrentChildren(folder string) (*FileInfo, []FileInfo) {
 }
 
 func (l *Library) GetTorrentEntry(folder string) (*FileInfo, error) {
-	entry, found := l.EntryByFolder(folder)
+	entry, found := l.current.Load().byFolder[folder]
 	if !found {
 		return nil, fmt.Errorf("entry %s: %w", folder, ErrNotFound)
 	}
@@ -256,11 +271,10 @@ func (l *Library) GetTorrentEntry(folder string) (*FileInfo, error) {
 }
 
 func (l *Library) GetTorrentFile(folder, filename string) (*FileInfo, error) {
-	entry, err := l.EntryWithFile(folder, filename)
+	entry, file, err := l.named(folder, filename)
 	if err != nil {
 		return nil, err
 	}
-	file, _ := entry.File(filename)
 	info := entry.fileInfo(file)
 	return &info, nil
 }

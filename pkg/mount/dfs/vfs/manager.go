@@ -2,6 +2,7 @@ package vfs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/rs/zerolog"
@@ -55,9 +56,12 @@ func (m *Manager) Library() *library.Library {
 // it returns a DirectStreamFile that fetches directly from the network without
 // writing to disk, so reads degrade gracefully rather than failing with EIO.
 func (m *Manager) GetFile(info *library.FileInfo) (File, error) {
-	entry, err := m.catalog.EntryWithFile(info.Parent(), info.Name())
+	entry, err := m.catalog.EntryForFile(info)
 	if err != nil {
-		return nil, fmt.Errorf("resolve entry for %s/%s: %w", info.Parent(), info.Name(), err)
+		return nil, err
+	}
+	direct := func() File {
+		return newDirectStreamFile(m.catalog, entry, info.Name(), info.Size(), m.cache.config.Retries)
 	}
 	// Cache disabled or over eviction threshold: bypass disk caching entirely.
 	// The existing CacheItem (if any) stays alive until its last handle is
@@ -68,7 +72,7 @@ func (m *Manager) GetFile(info *library.FileInfo) (File, error) {
 			Str("file", info.Name()).
 			Bool("disabled", m.cache.config.DisableCache).
 			Msg("cache over budget, serving direct")
-		return newDirectStreamFile(m.catalog, entry, info.Name(), info.Size(), m.cache.config.Retries), nil
+		return direct(), nil
 	}
 
 	// NewStreamingFile returns nil when the item was claimed for teardown by
@@ -77,6 +81,11 @@ func (m *Manager) GetFile(info *library.FileInfo) (File, error) {
 	// near-instantaneous, so the loop is bounded in practice.
 	for range getFileAttempts {
 		item, getItemErr := m.cache.GetItem(entry, info.Name(), info.Size())
+		if errors.Is(getItemErr, errOtherFile) {
+			m.logger.Info().Str("entry", info.Parent()).Str("file", info.Name()).
+				Msg("the cache still holds an earlier file under this name, serving direct")
+			return direct(), nil
+		}
 		if getItemErr != nil {
 			return nil, fmt.Errorf("failed to get cache item: %w", getItemErr)
 		}

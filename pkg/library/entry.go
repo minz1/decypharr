@@ -19,6 +19,7 @@ type Entry struct {
 }
 
 func NewEntry(item store.LibraryItemSnapshot) *Entry {
+	item.Files, item.Placements = slices.Clone(item.Files), slices.Clone(item.Placements)
 	entry := &Entry{LibraryItemSnapshot: item, Folder: filepath.Base(item.MountPath)}
 	if _, err := fsutil.JoinName("/", entry.Folder); err != nil {
 		entry.Folder = item.ID
@@ -29,6 +30,20 @@ func NewEntry(item store.LibraryItemSnapshot) *Entry {
 		}
 	}
 	return entry
+}
+
+func (e *Entry) clone() *Entry {
+	out := *e
+	out.Files, out.Placements = slices.Clone(e.Files), slices.Clone(e.Placements)
+	return &out
+}
+
+func clones(entries []*Entry) []*Entry {
+	out := make([]*Entry, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.clone()
+	}
+	return out
 }
 
 func (e *Entry) IsNZB() bool { return e.Protocol == grab.ProtocolNZB }

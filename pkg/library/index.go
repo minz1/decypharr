@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"maps"
 	"slices"
 	"strings"
@@ -13,6 +14,11 @@ import (
 type listing struct {
 	current  *FileInfo
 	children []FileInfo
+}
+
+func (l listing) copied() (*FileInfo, []FileInfo) {
+	current := *l.current
+	return &current, slices.Clone(l.children)
 }
 
 type index struct {
@@ -33,7 +39,7 @@ func newIndex(byID map[string]*Entry, folders *virtualfolders.Folders, now time.
 		if order := strings.Compare(a.Folder, b.Folder); order != 0 {
 			return order
 		}
-		return a.CreatedAt.Compare(b.CreatedAt)
+		return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
 	built.ordered = slices.CompactFunc(built.ordered, func(a, b *Entry) bool { return a.Folder == b.Folder })
 	for _, entry := range built.ordered {
@@ -59,12 +65,13 @@ func (i *index) group(name string, keep func(*Entry) bool, kind string) (*FileIn
 	}
 	if held, ok := i.groups.Load(name); ok {
 		if known, isListing := held.(listing); isListing {
-			return known.current, known.children
+			return known.copied()
 		}
 	}
 	current, children := i.list(name, keep, kind)
-	i.groups.Store(name, listing{current: current, children: children})
-	return current, children
+	held := listing{current: current, children: children}
+	i.groups.Store(name, held)
+	return held.copied()
 }
 
 func (i *index) list(name string, keep func(*Entry) bool, kind string) (*FileInfo, []FileInfo) {

@@ -57,6 +57,7 @@ func TestReadReportsFailedReadsInsideTheFile(t *testing.T) {
 		{"wrapped EOF mid-file", 4096, 0, fmt.Errorf("download failed: %w", io.EOF), -fuse.EIO},
 		{"canceled read", 0, 0, fmt.Errorf("download failed: %w", context.Canceled), -fuse.EINTR},
 		{"timed out read", 0, 0, fmt.Errorf("download failed: %w", context.DeadlineExceeded), -fuse.ETIMEDOUT},
+		{"replaced file", 0, 0, fmt.Errorf("reopen: %w", syscall.ESTALE), -fuse.ENOENT},
 		{"closed reader", 0, 0, syscall.EBADF, -fuse.EBADF},
 		{"full read", 0, 1024, nil, 1024},
 		{"read ending at end of file", 8192 - 512, 512, io.EOF, 512},
