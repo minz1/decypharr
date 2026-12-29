@@ -53,12 +53,12 @@ func (c *CallbackNotifier) Send(ctx context.Context, event Event) error {
 		Message: event.Message,
 	}
 
-	if event.Entry != nil {
-		payload.Hash = event.Entry.InfoHash
-		payload.Name = event.Entry.Name
-		payload.Category = event.Entry.Category
-		payload.Debrid = event.Entry.ActiveProvider
-		payload.ContentPath = event.Entry.ContentPath
+	if event.Release != nil {
+		payload.Hash = event.Release.Hash
+		payload.Name = event.Release.Name
+		payload.Category = event.Release.Category
+		payload.Debrid = event.Release.Provider
+		payload.ContentPath = event.Release.ContentPath
 	}
 
 	if event.Error != nil {

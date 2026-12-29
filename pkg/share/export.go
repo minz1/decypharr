@@ -13,7 +13,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 // overshootInterval is how often the cache's disk accounting is checked
@@ -37,20 +37,20 @@ type Export struct {
 // streaming sessions the cache opens, and the cache closes when g stops.
 // Create g before the groups of the servers that use the export, so they
 // stop first.
-func NewExport(g *task.Group, mgr *manager.Manager, cfg config.ShareCache, log zerolog.Logger) (*Export, error) {
+func NewExport(g *task.Group, catalog *library.Library, cfg config.ShareCache, log zerolog.Logger) (*Export, error) {
 	ctx := g.Context()
-	streams := &streamer{ctx: ctx, mgr: mgr}
-	catalog := newFilesystem(mgr, streams.open)
+	streams := &streamer{ctx: ctx, library: catalog}
+	tree := newFilesystem(catalog, streams.open)
 
 	if !cfg.IsEnabled() {
 		// The default. Say it at debug only; an Info line on every start would
 		// report the absence of an opt-in feature.
 		log.Debug().Msg("Share cache disabled; reads stream straight from the debrid")
-		return &Export{fsys: catalog, log: log}, nil
+		return &Export{fsys: tree, log: log}, nil
 	}
 
 	cache := &facetcache.Cache{
-		Backend:   catalog,
+		Backend:   tree,
 		Dir:       cfg.Dir,
 		MaxBytes:  cfg.MaxSizeBytes(),
 		MaxAge:    cfg.MaxAgeDuration(),

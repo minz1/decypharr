@@ -14,7 +14,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/mount"
 )
 
 // eventLog records events from many tasks, in order.
@@ -55,7 +55,7 @@ func (b *syncBuffer) String() string {
 
 // fakeMount is a mount manager whose Start and Stop are the test's.
 type fakeMount struct {
-	manager.MountManager
+	mount.Manager
 
 	log     *eventLog
 	startFn func(g *task.Group) error
@@ -94,12 +94,11 @@ func (s *sliceMount) Start(g *task.Group) error {
 	return s.fakeMount.Start(g)
 }
 
-// mountRig is a generation root with a gate and a slice, inside a synctest bubble.
+// mountRig is a generation root with a slice, inside a synctest bubble.
 type mountRig struct {
 	t     *testing.T
 	root  *task.Group
 	gen   *generation
-	gate  *manager.MountGate
 	slice *mountSlice
 	logs  *syncBuffer
 	log   *eventLog
@@ -115,15 +114,14 @@ func newMountRig(t *testing.T) *mountRig {
 	gen := newGeneration(root, logger)
 	return &mountRig{
 		t: t, root: root, gen: gen, logs: logs, log: &eventLog{},
-		gate:  manager.NewMountGate(logger),
 		slice: newMountSlice(gen),
 	}
 }
 
-func (r *mountRig) start(mm manager.MountManager, ready <-chan struct{}) {
+func (r *mountRig) start(mm mount.Manager) {
 	r.t.Helper()
 	logger := zerolog.New(r.logs)
-	if err := startMountGroup(r.root, mm, ready, r.gate, r.slice, r.backend, logger); err != nil {
+	if err := startMountGroup(r.root, mm, r.slice, r.backend, logger); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -149,81 +147,50 @@ func (r *mountRig) child(name string) {
 	}
 }
 
-// The gate closes before the mount's own tasks stop: the "stopping" child is
+// The slice is armed before the mount's own tasks stop: the "stopping" child is
 // newer than "run", so it stops first.
-func TestMountGroupClosesGateBeforeRunChildrenStop(t *testing.T) {
+func TestMountGroupArmsSliceBeforeRunChildrenStop(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newMountRig(t)
-		var sawGate atomic.Bool
-		ready := make(chan struct{})
-		close(ready)
+		var armed atomic.Bool
 		r.start(&fakeMount{log: r.log, startFn: func(g *task.Group) error {
 			return g.Child("x").Go("watch", func(ctx context.Context) error {
 				<-ctx.Done()
-				sawGate.Store(r.gate.IsStopping())
+				_, ok := r.slice.get()
+				armed.Store(ok)
 				return nil
 			})
-		}}, ready)
+		}})
 		synctest.Wait()
 
 		r.stop()
 
-		if !sawGate.Load() {
-			t.Fatal("the gate was still open when the mount's tasks stopped")
+		if !armed.Load() {
+			t.Fatal("the slice was not armed when the mount's tasks stopped")
 		}
 	})
 }
 
-// The generation stops share, then mount, then http, then manager; the mount
-// starts only after the manager is ready.
+// The generation stops share, then mount, then http, then the service.
 func TestMountGroupStopOrder(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		r := newMountRig(t)
-		r.child("manager")
+		r.child("service")
 		r.child("http")
 		mm := &fakeMount{log: r.log}
-		ready := make(chan struct{})
-		r.start(mm, ready)
+		r.start(mm)
 		r.child("share")
 		synctest.Wait()
-		if got := mm.starts.Load(); got != 0 {
-			t.Fatalf("mount started %d times before the manager was ready", got)
-		}
-
-		close(ready)
-		synctest.Wait()
 		if got := mm.starts.Load(); got != 1 {
-			t.Fatalf("mount starts = %d after ready, want 1", got)
+			t.Fatalf("mount starts = %d, want 1", got)
 		}
 		r.stop()
 
-		want := []string{"start", "stopped share", "stopped mount", "stopped http", "stopped manager"}
+		want := []string{"start", "stopped share", "stopped mount", "stopped http", "stopped service"}
 		if got := r.log.list(); !slices.Equal(got, want) {
 			t.Fatalf("events = %v, want %v", got, want)
-		}
-	})
-}
-
-// A manager that never becomes ready never starts the mount, and the stop does
-// not wait for it.
-func TestMountGroupStopsWhenManagerNeverReady(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newMountRig(t)
-		mm := &fakeMount{log: r.log}
-		r.start(mm, make(chan struct{}))
-		synctest.Wait()
-
-		began := time.Now()
-		r.stop()
-
-		if got := time.Since(began); got != 0 {
-			t.Fatalf("stop took %v, want it prompt", got)
-		}
-		if mm.starts.Load() != 0 || mm.stops.Load() != 1 {
-			t.Fatalf("starts = %d, stops = %d; want 0 and 1", mm.starts.Load(), mm.stops.Load())
 		}
 	})
 }
@@ -270,9 +237,7 @@ func TestMountSliceHandedToOwnersThatTakeIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newMountRig(t)
 		mm := &sliceMount{fakeMount: &fakeMount{log: r.log}}
-		ready := make(chan struct{})
-		close(ready)
-		r.start(mm, ready)
+		r.start(mm)
 		synctest.Wait()
 
 		if !mm.atStart.Load() {
@@ -316,9 +281,7 @@ func TestStartMountGroupHandsOverBackendStopped(t *testing.T) {
 		backend := make(chan struct{})
 		r.backend = backend
 		mm := &backendMount{fakeMount: &fakeMount{log: r.log}}
-		ready := make(chan struct{})
-		close(ready)
-		r.start(mm, ready)
+		r.start(mm)
 		synctest.Wait()
 
 		if !mm.atStart.Load() {
@@ -337,9 +300,7 @@ func TestMountGroupStartPanicStillStops(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newMountRig(t)
 		mm := &fakeMount{log: r.log, startFn: func(*task.Group) error { panic("boom") }}
-		ready := make(chan struct{})
-		close(ready)
-		r.start(mm, ready)
+		r.start(mm)
 		synctest.Wait()
 
 		r.stop()
@@ -365,9 +326,7 @@ func TestMountGroupStopAfterStartReturns(t *testing.T) {
 			r.log.add("start returned")
 			return context.Cause(g.Context())
 		}}
-		ready := make(chan struct{})
-		close(ready)
-		r.start(mm, ready)
+		r.start(mm)
 		synctest.Wait()
 
 		r.stop()

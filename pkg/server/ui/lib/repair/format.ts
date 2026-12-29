@@ -1,13 +1,9 @@
 import { pageItems } from "#ui/lib/common/pagination";
-import type { BrokenFile, EntryHealth, PageButton } from "#ui/lib/repair/types";
+import type { EntryHealth, PageButton } from "#ui/lib/repair/types";
 
 const HEALTH_COLORS: Readonly<Record<string, string>> = {
   healthy: "text-success",
   broken: "text-error",
-  held: "text-warning",
-  repairing: "text-info",
-  stale: "text-warning",
-  unsupported: "text-base-content/60",
 };
 
 const RUN_BADGES: Readonly<Record<string, string>> = {
@@ -67,21 +63,24 @@ const formatFileSize = (size: number): string => {
 const formatTimestamp = (value: string, fallback: string): string =>
   value === "" ? fallback : new Date(value).toLocaleString();
 
-const brokenFileIds = (file: Pick<BrokenFile, "arrFileId" | "episodeId" | "mediaId">): string =>
-  [
-    file.mediaId === 0 ? "" : `media:${file.mediaId}`,
-    file.episodeId === 0 ? "" : `ep:${file.episodeId}`,
-    file.arrFileId === 0 ? "" : `file:${file.arrFileId}`,
-  ]
-    .filter((part) => part !== "")
-    .join(" · ");
+const DELIVERIES: Readonly<Record<string, string>> = {
+  pending: "waiting to be sent",
+  running: "being sent",
+  done: "sent",
+  dead: "gave up",
+  cancelled: "cancelled",
+};
 
-const failedTime = (entry: EntryHealth): number =>
-  entry.lastFailedAt === "" ? 0 : new Date(entry.lastFailedAt).getTime();
+const deliveryText = (delivery: string, lastError: string): string => {
+  const text = lookup(DELIVERIES, delivery, "-");
+  return lastError === "" || delivery === "done" ? text : `${text}: ${lastError}`;
+};
+
+const changedTime = (entry: EntryHealth): number => (entry.updatedAt === "" ? 0 : new Date(entry.updatedAt).getTime());
 
 const sortBroken = (entries: readonly EntryHealth[]): EntryHealth[] =>
   entries.toSorted((left, right) => {
-    const difference = failedTime(right) - failedTime(left);
+    const difference = changedTime(right) - changedTime(left);
     return difference === 0 ? left.entryName.localeCompare(right.entryName) : difference;
   });
 
@@ -101,8 +100,8 @@ const pageButtons = (page: number, totalPages: number): PageButton[] =>
   }));
 
 export {
-  brokenFileIds,
   clampPage,
+  deliveryText,
   formatFileSize,
   formatRunDuration,
   formatTimestamp,

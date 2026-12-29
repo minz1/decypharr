@@ -10,7 +10,7 @@ import (
 	"github.com/gorilla/sessions"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 // A stored credential must survive setup becoming "incomplete" again (any
@@ -19,7 +19,7 @@ import (
 // /api/setup/complete to overwrite the credentials.
 func TestSetupEndpointsProtectStoredCredentials(t *testing.T) {
 	t.Parallel()
-	store := managertest.Store(t, nil)
+	store := servicetest.Config(t, nil)
 	cfg := store.Get()
 	if err := cfg.SetCredentials("admin", "secret"); err != nil {
 		t.Fatal(err)
@@ -68,7 +68,7 @@ func TestSetupEndpointsProtectStoredCredentials(t *testing.T) {
 // escaping a reverse-proxy URL base.
 func TestPageRedirectsKeepURLBase(t *testing.T) {
 	t.Parallel()
-	store := managertest.Store(t, nil)
+	store := servicetest.Config(t, nil)
 	if err := store.Get().SetCredentials("admin", "secret"); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestPageRedirectsKeepURLBase(t *testing.T) {
 // matched and /base/setup redirected to itself forever.
 func TestSetupRedirectHonorsURLBase(t *testing.T) {
 	t.Parallel()
-	s := &Server{urlBase: "/decypharr/", config: managertest.Store(t, nil)}
+	s := &Server{urlBase: "/decypharr/", config: servicetest.Config(t, nil)}
 	h := s.setupRedirectMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -121,7 +121,7 @@ func TestSetupResponseCarriesTheAPIToken(t *testing.T) {
 // stays closed once a credential exists.
 func TestSkipAuthFromRegisterPage(t *testing.T) {
 	t.Parallel()
-	store := managertest.Store(t, func(c *config.Config) {
+	store := servicetest.Config(t, func(c *config.Config) {
 		c.UseAuth = true
 		c.Auth = nil
 		c.DownloadFolder = t.TempDir()

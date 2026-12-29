@@ -14,8 +14,8 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/buffer"
 	"github.com/sirrobot01/decypharr/internal/task"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	dfsconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 const testStopBudget = 5 * time.Second
@@ -49,11 +49,7 @@ func newTestPool(t testing.TB, cfg buffer.PoolConfig) *buffer.Pool {
 func newLifecycleCache(t *testing.T, g *task.Group) (*Cache, *bytesBackend) {
 	t.Helper()
 	backend := &bytesBackend{
-		entry: &storage.Entry{
-			InfoHash: "hash",
-			Name:     "Movie",
-			Files:    map[string]*storage.File{"f": {Name: "f", Size: 10}},
-		},
+		entry:   librarytest.Entry("hash", "Movie", librarytest.File("f", 10)),
 		content: make([]byte, 10),
 	}
 	cfg := dfsconfig.DefaultFuseConfig()

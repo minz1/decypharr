@@ -8,15 +8,12 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/winfsp/cgofuse/fuse"
 
-	internalconfig "github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 )
 
 type fakeStream struct {
@@ -35,22 +32,10 @@ func (s *fakeStream) ReadAtContext(_ context.Context, p []byte, _ int64) (int, e
 func (s *fakeStream) Size() int64  { return s.size }
 func (s *fakeStream) Close() error { return nil }
 
-func testRemoteFileInfo(t *testing.T, size int64) *manager.FileInfo {
+func testRemoteFileInfo(t *testing.T, size int64) *library.FileInfo {
 	t.Helper()
-	managerInstance, _ := managertest.New(t, nil)
-	entry := &storage.Entry{
-		Protocol: internalconfig.ProtocolTorrent,
-		InfoHash: "test-hash",
-		Name:     "test-entry",
-		Size:     size,
-		Files: map[string]*storage.File{
-			"video.mkv": {Name: "video.mkv", Size: size, InfoHash: "test-hash", AddedOn: time.Now()},
-		},
-	}
-	if err := managerInstance.Storage().AddOrUpdate(entry); err != nil {
-		t.Fatalf("add test entry: %v", err)
-	}
-	info, err := managerInstance.GetTorrentFile(entry.Name, "video.mkv")
+	shown := librarytest.New(t, librarytest.Item("test-hash", "test-entry", librarytest.File("video.mkv", size)))
+	info, err := shown.GetTorrentFile("test-entry", "video.mkv")
 	if err != nil {
 		t.Fatalf("get test file metadata: %v", err)
 	}

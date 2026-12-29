@@ -85,7 +85,6 @@ const stats = (overrides: Record<string, unknown> = {}): Record<string, unknown>
   storage: { db_size: 1536, total_entries: 3 },
   queue: { pending: 2, active: 0 },
   repair: { enabled: true, active: false },
-  hearsay: { enabled: false, participate: false, publish: false },
   ...overrides,
 });
 

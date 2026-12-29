@@ -5,7 +5,7 @@ describe("bootstrap icons", () => {
     const css = inject("iconCSS");
     const used = inject("iconClasses");
 
-    expect(used.length).toBeGreaterThan(100);
+    expect(used.length).toBeGreaterThan(50);
     expect(used.filter((iconClass) => !css.includes(`.${iconClass}::before`))).toStrictEqual([]);
   });
 });

@@ -12,8 +12,8 @@ interface Run {
   button: HTMLButtonElement;
 }
 
-const deletePrune = { enabled: true, mode: "delete", schedule: "1h", grace: "72h", max_per_run: 5, roots: ["/data/a"] };
-const report = { started_at: "2026-10-24T12:00:00Z", mode: "report", aborted: "", candidates: [] };
+const deletePrune = { enabled: true, mode: "delete", interval: "1h", grace: "72h", roots: ["/data/a"] };
+const report = { ran_at: "2026-10-24T12:00:00Z", mode: "report", aborted: "", candidates: [] };
 const noCandidates: unknown = JSON.parse("null");
 const xss = "<img src=x onerror=1>";
 
@@ -77,26 +77,15 @@ const counts = (container: Element): [string, string][] =>
 const waiting = (index: number): Record<string, unknown> => ({
   name: `waiting-${index}`,
   provider: "rd",
-  excluded: "",
   size: 1,
-  eligible_at: `2026-10-25T00:00:${String(index).padStart(2, "0")}Z`,
+  eligible_at: new Date(Date.UTC(2026, 9, 25, 0, 0, index)).toISOString(),
 });
-
-const queued = Array.from({ length: 100 }, (_unused, index) => ({
-  name: `excluded-x${index}`,
-  provider: "rd",
-  excluded: "queued",
-  size: 1,
-}));
 
 const crowded = {
   ...report,
   candidates: [
-    { name: "excluded-1", provider: "rd", excluded: "manual", size: 1 },
-    waiting(9),
-    waiting(1),
-    { name: "eligible-1", provider: "rd", excluded: "", size: 1, eligible_at: "2026-10-20T00:00:00Z" },
-    ...queued,
+    ...Array.from({ length: 101 }, (_unused, index) => waiting(index)).toReversed(),
+    { name: "eligible-1", provider: "rd", size: 1, eligible_at: "2026-10-20T00:00:00Z" },
   ],
 };
 
@@ -106,7 +95,7 @@ describe("running prune now", () => {
 
     expect({ requests, confirms }).toStrictEqual({
       requests: ["GET /api/config"],
-      confirms: ["Run prune now in delete mode? It deletes up to 5 eligible entries."],
+      confirms: ["Run prune now in delete mode? It deletes every eligible library item."],
     });
   });
 
@@ -132,12 +121,12 @@ describe("running prune now", () => {
       confirms,
       during,
       after: button.disabled,
-      shown: cellTexts(document.body, "[data-prune-started]"),
+      shown: cellTexts(document.body, "[data-prune-ran]"),
     }).toStrictEqual({
       confirms: [],
       during: [true],
       after: false,
-      shown: [`Started ${new Date(report.started_at).toLocaleString()}, mode report`],
+      shown: [`Ran ${new Date(report.ran_at).toLocaleString()}, mode report`],
     });
   });
 });
@@ -192,17 +181,14 @@ describe("the prune status text", () => {
       ...report,
       aborted: xss,
       mode: xss,
-      candidates: [
-        { name: xss, provider: xss, excluded: "", size: 10, eligible_at: "2026-10-20T00:00:00Z" },
-        { name: "b", provider: "rd", excluded: xss, size: 0 },
-      ],
+      candidates: [{ name: xss, provider: xss, size: 10, eligible_at: "2026-10-20T00:00:00Z" }],
     });
 
     expect({
       images: container.querySelectorAll("img").length,
       aborted: cellTexts(container, ".alert-warning"),
       cells: cellTexts(container, "tbody td:first-child"),
-    }).toStrictEqual({ images: 0, aborted: [`Aborted: ${xss}`], cells: [xss, "b"] });
+    }).toStrictEqual({ images: 0, aborted: [`Aborted: ${xss}`], cells: [xss] });
   });
 
   it("an aborted run with null candidates shows the reason", () => {
@@ -233,48 +219,51 @@ describe("the prune candidates", () => {
   it("eligibility compares instants, not strings", () => {
     const container = render({
       ...report,
-      started_at: "2026-10-24T12:00:00+02:00",
-      candidates: [{ name: "late", provider: "rd", excluded: "", size: 1, eligible_at: "2026-10-24T11:00:00Z" }],
+      ran_at: "2026-10-24T12:00:00+02:00",
+      candidates: [{ name: "late", provider: "rd", size: 1, eligible_at: "2026-10-24T11:00:00Z" }],
     });
 
     expect(counts(container)).toContainEqual(["Eligible", "0"]);
   });
 
-  it("candidates sort eligible, waiting, excluded and cap at 100", () => {
+  it("candidates sort by when they become eligible and cap at 100", () => {
     const container = render(crowded);
     const names = cellTexts(container, "tbody td:first-child");
 
     expect({
-      first: names.slice(0, 4),
+      first: names.slice(0, 3),
       rows: names.length,
       last: names.at(-1),
       more: cellTexts(container, "[data-prune-more]"),
     }).toStrictEqual({
-      first: ["eligible-1", "waiting-1", "waiting-9", "excluded-1"],
+      first: ["eligible-1", "waiting-0", "waiting-1"],
       rows: 100,
-      last: "excluded-x95",
-      more: ["and 4 more"],
+      last: "waiting-98",
+      more: ["and 2 more"],
     });
   });
+});
 
-  it("shows the counts and a candidate's cells as the legacy page did", () => {
+describe("a prune report", () => {
+  it("shows the counts and a candidate's cells", () => {
+    const eligible_at = "2026-10-20T00:00:00Z";
+    const unreferenced_since = "2026-10-13T00:00:00Z";
     const container = render({
       ...report,
-      accepted_baseline: true,
       links: 7,
-      bytes_freed: 2048,
-      candidates: [{ name: "a", provider: "rd", excluded: "manual", size: 1024 }],
+      marked: 2,
+      candidates: [{ name: "a", provider: "rd", size: 1024, unreferenced_since, eligible_at }],
     });
 
     expect({
-      started: cellTexts(container, "[data-prune-started]"),
+      ran: cellTexts(container, "[data-prune-ran]"),
       counts: cellTexts(container, "dd"),
       cells: cellTexts(container, "tbody td"),
       aborted: cellTexts(container, ".alert-warning"),
     }).toStrictEqual({
-      started: [`Started ${new Date(report.started_at).toLocaleString()}, mode report, baseline accepted`],
-      counts: ["7", "", "", "", "", "1", "0", "", "", "2 KB"],
-      cells: ["a", "rd", "1 KB", "", "Excluded: manual"],
+      ran: [`Ran ${new Date(report.ran_at).toLocaleString()}, mode report`],
+      counts: ["7", "", "", "2", "", "", "1", "1", ""],
+      cells: ["a", "rd", "1 KB", ...[unreferenced_since, eligible_at].map((at) => new Date(at).toLocaleString())],
       aborted: [],
     });
   });

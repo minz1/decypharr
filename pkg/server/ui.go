@@ -206,21 +206,15 @@ func (s *Server) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		debrids = append(debrids, d.Name)
 	}
 	s.renderPage(w, r, "layout", "download", "Download", map[string]any{
-		"Debrids":             debrids,
-		"HasMultiDebrid":      len(debrids) > 1,
-		"DownloadFolder":      cfg.DownloadFolder,
-		"AlwaysRmTrackerUrls": cfg.AlwaysRmTrackerUrls,
+		"Debrids":        debrids,
+		"HasMultiDebrid": len(debrids) > 1,
+		"Categories":     s.service.Profiles.Categories(),
 	})
 }
 
 // RepairHandler renders the repair page.
 func (s *Server) RepairHandler(w http.ResponseWriter, r *http.Request) {
 	s.renderPage(w, r, "layout", "repair", "Repair", nil)
-}
-
-// ReacquireHandler renders the Arr reacquisition page.
-func (s *Server) ReacquireHandler(w http.ResponseWriter, r *http.Request) {
-	s.renderPage(w, r, "layout", "reacquire", "Reacquire", nil)
 }
 
 // ConfigHandler renders the settings page.

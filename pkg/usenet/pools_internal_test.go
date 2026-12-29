@@ -30,7 +30,7 @@ func TestRestartAppliesUsenetMemoryBudget(t *testing.T) {
 		}
 		root := task.NewRoot(t.Context(), "test", zerolog.Nop())
 		t.Cleanup(func() { stopLifecycleGroup(t, root) })
-		service, newErr := New(root, store, logger.Discard())
+		service, newErr := New(root, store.Get(), testManifests(t), logger.Discard())
 		if newErr != nil {
 			t.Fatal(newErr)
 		}

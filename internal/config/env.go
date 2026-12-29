@@ -14,7 +14,6 @@ import (
 // Upper bounds for indexed environment variables (FOO__0, FOO__1, ...).
 const (
 	maxEnvListItems = 100
-	maxEnvArrs      = 20
 	maxEnvProviders = 10
 	maxEnvAPIKeys   = 20
 )
@@ -62,24 +61,6 @@ func (e env) envBoolPtr(key string, dst **bool) {
 func (e env) envInt(key string, dst *int) {
 	if v := e.get(key); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
-			*dst = n
-		}
-	}
-}
-
-// envInt64 is envInt for int64 settings.
-func (e env) envInt64(key string, dst *int64) {
-	if v := e.get(key); v != "" {
-		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
-			*dst = n
-		}
-	}
-}
-
-// envFloat is envInt for float64 settings.
-func (e env) envFloat(key string, dst *float64) {
-	if v := e.get(key); v != "" {
-		if n, err := strconv.ParseFloat(v, 64); err == nil {
 			*dst = n
 		}
 	}
@@ -157,8 +138,7 @@ func (c *Config) applyEnvOverrides(e env) {
 	c.applyShareCacheEnvVars(e)
 	c.applyDebridEnvVars(e)
 	c.applyUsenetEnvVars(e)
-	c.applyHearsayEnvVars(e)
-	c.applyArrEnvVars(e)
+	c.applyProfileEnvVars(e)
 }
 
 type envOverride struct {
@@ -179,7 +159,7 @@ const nameField = "name"
 // keyField names the field the settings save matches entries of list by (pkg/server mergeKeyed).
 func keyField(list string) (string, bool) {
 	switch list {
-	case "arrs", "debrids":
+	case "profiles", "debrids":
 		return nameField, true
 	case "usenet.providers":
 		return "host", true
@@ -292,7 +272,11 @@ func isSecret(path []any) bool {
 		}
 	}
 	switch strings.Join(parts, ".") {
-	case "arrs.token", "debrids.api_key", "debrids.download_api_keys", "debrids.proxy", "usenet.providers.password":
+	case "profiles.arr.api_key",
+		"debrids.api_key",
+		"debrids.download_api_keys",
+		"debrids.proxy",
+		"usenet.providers.password":
 		return true
 	}
 	return false
@@ -452,7 +436,6 @@ func jsonTree(v any) (any, error) {
 
 func (c *Config) applyManagerEnvVars(e env) {
 	e.envString("DOWNLOAD_FOLDER", &c.DownloadFolder)
-	e.envString("REFRESH_INTERVAL", &c.RefreshInterval)
 	// nix/module.nix exports MAX_DOWNLOADS (always, "0" when unset), so it is
 	// honored as an alias but only a positive value overrides the config.
 	if val := e.get("MAX_DOWNLOADS"); val != "" {
@@ -461,38 +444,17 @@ func (c *Config) applyManagerEnvVars(e env) {
 		}
 	}
 	e.envInt("MAX_ACTIVE_DOWNLOADS", &c.MaxActiveDownloads)
-	e.envBool("SKIP_PRE_CACHE", &c.SkipPreCache)
-	e.envBool("ALWAYS_RM_TRACKER_URLS", &c.AlwaysRmTrackerUrls)
 	e.envString("MIN_FILE_SIZE", &c.MinFileSize)
 	e.envString("MAX_FILE_SIZE", &c.MaxFileSize)
 	e.envString("MAX_DOWNLOAD_SPEED", &c.MaxDownloadSpeed)
 	e.envString("REMOVE_STALLED_AFTER", &c.RemoveStalledAfter)
 	e.envBool("ENABLE_WEBDAV_AUTH", &c.EnableWebdavAuth)
-	e.envInt("RETRIES", &c.Retries)
-	e.envIndexedList("CATEGORIES__%d", maxEnvListItems, &c.Categories)
 	e.envIndexedList("ALLOWED_FILE_TYPES__%d", maxEnvListItems, &c.AllowedExt)
+	e.envInt("RETRIES", &c.Retries)
 	e.envString("NZB_USER_AGENT", &c.NZBUserAgent)
 	e.envString("SHARED_DIR_MODE", &c.SharedDirMode)
 	e.envString("SHARED_FILE_MODE", &c.SharedFileMode)
 	e.envString("TLS_CA_FILE", &c.TLSCAFile)
-}
-
-// applyArrEnvVars applies ARRS__<i>__*. NAME creates a new entry; TOKEN and
-// other fields apply to existing entries by index so users can set only
-// secrets in environmentFiles.
-func (c *Config) applyArrEnvVars(e env) {
-	for i := range maxEnvArrs {
-		prefix := fmt.Sprintf("ARRS__%d__", i)
-		if val := e.get(prefix + "NAME"); val != "" {
-			c.Arrs = growTo(c.Arrs, i)
-			c.Arrs[i].Name = val
-		}
-		if i >= len(c.Arrs) {
-			continue
-		}
-		e.envString(prefix+"HOST", &c.Arrs[i].Host)
-		e.envString(prefix+"TOKEN", &c.Arrs[i].Token)
-	}
 }
 
 // applyAuthEnvVars applies token-only auth, for headless deployments that

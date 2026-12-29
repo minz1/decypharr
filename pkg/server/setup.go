@@ -182,9 +182,6 @@ func applySetup(cfg *config.Config, req *SetupCompleteRequest, hasDebrid, hasUse
 	}
 	cfg.DownloadFolder = req.Download.DownloadFolder
 
-	if len(cfg.Categories) == 0 {
-		cfg.Categories = []string{"sonarr", "radarr"}
-	}
 	if cfg.MaxActiveDownloads == 0 {
 		cfg.MaxActiveDownloads = defaultMaxActiveDownloads
 	}
@@ -206,12 +203,11 @@ func applySetupDebrid(cfg *config.Config, req *SetupCompleteRequest, hasDebrid b
 		return errors.New("invalid debrid provider")
 	}
 	debrid := config.Debrid{
-		Provider:         req.Debrid.Provider,
-		Name:             req.Debrid.Provider,
-		APIKey:           req.Debrid.APIKey,
-		DownloadAPIKeys:  []string{req.Debrid.APIKey},
-		DownloadUncached: false,
-		RateLimit:        config.ProviderRateLimit(req.Debrid.Provider),
+		Provider:        req.Debrid.Provider,
+		Name:            req.Debrid.Provider,
+		APIKey:          req.Debrid.APIKey,
+		DownloadAPIKeys: []string{req.Debrid.APIKey},
+		RateLimit:       config.ProviderRateLimit(req.Debrid.Provider),
 	}
 	if err := restoreSetupDebrid(cfg.Debrids, &debrid); err != nil {
 		return err

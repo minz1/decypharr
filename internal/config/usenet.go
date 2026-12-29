@@ -85,9 +85,6 @@ type Usenet struct {
 	// read in bursts with quiet gaps; closing too early forces a
 	// TCP+TLS+AUTH reconnect storm on every resume. Default: 5m.
 	ConnIdleTimeout string `json:"conn_idle_timeout,omitempty"`
-	// Availability check sampling
-	AvailabilitySamplePercent       int `json:"availability_sample_percent,omitempty"`        // Percentage of segments to check during repair (1-100, default: 10)
-	ImportAvailabilitySamplePercent int `json:"import_availability_sample_percent,omitempty"` // Percentage of segments to check when adding an NZB (1-100, default: 1)
 	// DiskPath enables disk-backed rewind buffering when non-empty. Empty keeps
 	// the bounded streaming window in memory.
 	DiskPath string `json:"disk_path,omitempty"`
@@ -143,30 +140,9 @@ func (c *Config) updateUsenetConfig() {
 
 	// DiskPath intentionally remains empty so memory buffering is the default.
 
-	// Availability sample percent default - clamp to valid range
-	c.Usenet.AvailabilitySamplePercent = samplePercent(
-		c.Usenet.AvailabilitySamplePercent, defaultRepairSamplePercent)
-	c.Usenet.ImportAvailabilitySamplePercent = samplePercent(
-		c.Usenet.ImportAvailabilitySamplePercent, defaultImportSamplePercent)
-
 	for i, provider := range c.Usenet.Providers {
 		c.Usenet.Providers[i] = c.updateUsenetProvider(i, provider)
 	}
-}
-
-// Availability sampling defaults (percent of segments checked).
-const (
-	defaultRepairSamplePercent = 10
-	defaultImportSamplePercent = 1
-	maxSamplePercent           = 100
-)
-
-// samplePercent returns def for unset (<= 0) values and caps the rest at 100.
-func samplePercent(value, def int) int {
-	if value <= 0 {
-		return def
-	}
-	return min(value, maxSamplePercent)
 }
 
 func (c *Config) updateUsenetProvider(index int, u UsenetProvider) UsenetProvider {
@@ -231,8 +207,6 @@ func (c *Config) applyUsenetEnvVars(e env) {
 	e.envString("USENET__SOCKET_READ_BUFFER", &c.Usenet.SocketReadBuffer)
 	e.envString("USENET__SOCKET_WRITE_BUFFER", &c.Usenet.SocketWriteBuffer)
 	e.envString("USENET__PROCESSING_TIMEOUT", &c.Usenet.ProcessingTimeout)
-	e.envInt("USENET__AVAILABILITY_SAMPLE_PERCENT", &c.Usenet.AvailabilitySamplePercent)
-	e.envInt("USENET__IMPORT_AVAILABILITY_SAMPLE_PERCENT", &c.Usenet.ImportAvailabilitySamplePercent)
 	e.envString("USENET__DISK_PATH", &c.Usenet.DiskPath)
 
 	// Usenet providers array. HOST creates a new entry; credentials apply to

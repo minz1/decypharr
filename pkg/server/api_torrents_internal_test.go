@@ -4,54 +4,48 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/rs/zerolog"
+
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/grab"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/internal/core/api"
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/store"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
+	"github.com/sirrobot01/decypharr/pkg/service"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
-func queueGrabAt(t *testing.T, mgr *manager.Manager, key string, st grab.State) {
+const (
+	testHash   = "0123456789abcdef0123456789abcdef01234567"
+	parseError = "the archive is encrypted"
+)
+
+func nzbParams(id string) grab.NewParams {
+	return grab.NewParams{ID: id, LookupKey: id, Protocol: grab.ProtocolNZB, ReleaseName: "Release " + id}
+}
+
+func failedNZB(at time.Time) []grab.Event {
+	return []grab.Event{grab.SubmitStarted{At: at}, grab.UsenetFailed{Reason: parseError, At: at}}
+}
+
+func finishedNZB(at time.Time) []grab.Event {
+	return []grab.Event{
+		grab.SubmitStarted{At: at}, grab.UsenetReady{NZBMetaID: "manifest", At: at}, grab.ActionCompleted{At: at},
+	}
+}
+
+func dashboardServer(t *testing.T, store *config.Store) *Server {
 	t.Helper()
-	e := &storage.Entry{
-		InfoHash: key, Name: key, Category: "sonarr", Protocol: config.ProtocolTorrent, Size: 100, Progress: 0.4,
-	}
-	switch st.Phase {
-	case grab.PhaseProvider, grab.PhaseAwaitingLinks, grab.PhaseActing, grab.PhaseComplete:
-		e.Providers = map[string]*storage.ProviderEntry{"realdebrid": {Provider: "realdebrid"}}
-		e.SetActive("realdebrid", true)
-	case grab.PhaseAbsent, grab.PhaseQueued, grab.PhaseThrottled, grab.PhaseSubmitting, grab.PhaseFailed,
-		grab.PhaseDeleting:
-	}
-	st.Key = key
-	switch st.Phase {
-	case grab.PhaseFailed:
-		if st.Failure.Reason == "" {
-			st.Failure = grab.Failure{Reason: "refused", At: time.Now()}
-		}
-	case grab.PhaseDeleting:
-		st.Cleanup = grab.Cleanup{DeleteFiles: true}
-	case grab.PhaseAbsent, grab.PhaseQueued, grab.PhaseThrottled, grab.PhaseSubmitting, grab.PhaseProvider,
-		grab.PhaseAwaitingLinks, grab.PhaseActing, grab.PhaseComplete:
-	}
-	if err := grab.Encode(grab.Grab{State: st, Entry: e}); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.Queue().Add(e); err != nil {
-		t.Fatal(err)
-	}
+	return &Server{service: servicetest.On(t, store), config: store, logger: zerolog.Nop()}
 }
 
-type dashboardItem struct {
-	InfoHash string `json:"info_hash"`
-	Phase    string `json:"phase"`
-	Label    string `json:"label"`
-}
-
-func listDashboard(t *testing.T, s *Server, query string) []dashboardItem {
+func listDashboard(t *testing.T, s *Server, query string) []torrentView {
 	t.Helper()
 	w := httptest.NewRecorder()
 	s.handleGetTorrents(w, httptest.NewRequest(http.MethodGet, "/api/torrents"+query, nil))
@@ -59,7 +53,7 @@ func listDashboard(t *testing.T, s *Server, query string) []dashboardItem {
 		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
 	}
 	var got struct {
-		Torrents []dashboardItem `json:"torrents"`
+		Torrents []torrentView `json:"torrents"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
@@ -67,177 +61,131 @@ func listDashboard(t *testing.T, s *Server, query string) []dashboardItem {
 	return got.Torrents
 }
 
-func TestTorrentsAPICarriesPhase(t *testing.T) {
+func TestTorrentsAPIListsGrabsWithTheirPhase(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
-	s := &Server{manager: mgr, config: store}
-	queueGrabAt(t, mgr, "busy", grab.State{Phase: grab.PhaseProvider})
-	queueGrabAt(t, mgr, "done", grab.State{Phase: grab.PhaseComplete})
-	queueGrabAt(t, mgr, "wait", grab.State{Phase: grab.PhaseThrottled})
+	store := servicetest.Config(t, nil)
+	now := time.Now()
+	servicetest.SeedGrab(t, store, nzbParams("done"), finishedNZB(now)...)
+	servicetest.SeedGrab(t, store, nzbParams("dead"), failedNZB(now)...)
+	s := dashboardServer(t, store)
 
-	want := map[string][2]string{
-		"busy": {"provider", "Downloading"}, "done": {"complete", "Completed"}, "wait": {"throttled", "Waiting"},
+	want := map[string][3]string{
+		"done": {"complete", "Completed", ""}, "dead": {"failed", "Failed", parseError},
 	}
 	all := listDashboard(t, s, "")
 	if len(all) != len(want) {
 		t.Fatalf("listed %+v, want %d items", all, len(want))
 	}
 	for _, item := range all {
-		if got := [2]string{item.Phase, item.Label}; got != want[item.InfoHash] {
-			t.Errorf("%s lists %v, want %v", item.InfoHash, got, want[item.InfoHash])
+		if got := [3]string{item.Phase, item.Label, item.FailureReason}; got != want[item.ID] {
+			t.Errorf("%s lists %v, want %v", item.ID, got, want[item.ID])
 		}
 	}
-	complete := listDashboard(t, s, "?state=complete")
-	if len(complete) != 1 || complete[0].InfoHash != "done" {
-		t.Fatalf("state=complete listed %+v, want only done", complete)
+	for query, id := range map[string]string{
+		"?state=complete": "done", "?search=RELEASE+dead": "dead", "?state=failed&category=sonarr": "dead",
+	} {
+		if got := listDashboard(t, s, query); len(got) != 1 || got[0].ID != id {
+			t.Errorf("%s listed %+v, want only %s", query, got, id)
+		}
+	}
+	if got := listDashboard(t, s, "?category=radarr"); len(got) != 0 {
+		t.Errorf("another category listed %+v", got)
 	}
 }
 
-func TestDeletingGrabOnDashboard(t *testing.T) {
+func TestEveryPhaseHasALabel(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
-	s := &Server{manager: mgr, config: store}
-	queueGrabAt(t, mgr, "going", grab.State{Phase: grab.PhaseDeleting})
-	got := listDashboard(t, s, "")
-	if len(got) != 1 || got[0].Phase != "deleting" || got[0].Label != "Deleting" {
-		t.Fatalf("listed %+v, want the deleting grab with its label", got)
+	seen := map[string]grab.Phase{}
+	for _, phase := range grab.Phases() {
+		label := phaseLabel(phase)
+		if other, taken := seen[label]; taken || label == phaseLabel(grab.PhaseInvalid) {
+			t.Errorf("phase %s has the label %q, like %s", phase, label, other)
+		}
+		seen[label] = phase
 	}
 }
 
-func TestGetTorrentsFailureCauseOnlyWhileFailed(t *testing.T) {
+func TestTorrentViewSaysHowTheArrWasTold(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
-	s := &Server{manager: mgr, config: store}
-	failure := grab.Failure{Reason: "r", Cause: grab.CauseSegmentsMissing, At: time.Now()}
-	queueGrabAt(t, mgr, "dead", grab.State{Phase: grab.PhaseFailed, Failure: failure})
-	queueGrabAt(t, mgr, "done", grab.State{Phase: grab.PhaseComplete, Failure: failure})
-
-	w := httptest.NewRecorder()
-	s.handleGetTorrents(w, httptest.NewRequest(http.MethodGet, "/api/torrents", nil))
-	var got struct {
-		Torrents []map[string]any `json:"torrents"`
+	due := time.Now().Add(time.Minute)
+	failed := store.GrabSnapshot{State: grab.State{ID: "g", Phase: grab.PhaseFailed, FailureSeq: 2}}
+	owed := store.OutboxIntent{
+		Intent: grab.Intent{GrabID: "g", Arr: "sonarr", FailureSeq: 2}, State: store.IntentPending,
+		Attempts: 3, LastError: "refused", NextAttemptAt: due,
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
+	view := newTorrentView(failed, nil, map[string]store.OutboxIntent{"g": owed})
+	want := arrFailView{Arr: "sonarr", State: store.IntentPending, Attempts: 3, LastError: "refused", NextRetry: due}
+	if view.ArrFail == nil || *view.ArrFail != want {
+		t.Fatalf("arr_fail = %+v, want %+v", view.ArrFail, want)
 	}
-	causes := map[string]any{}
-	for _, item := range got.Torrents {
-		causes[item["info_hash"].(string)] = item["failure_cause"]
+	owed.Intent.FailureSeq = 1
+	if view = newTorrentView(failed, nil, map[string]store.OutboxIntent{"g": owed}); view.ArrFail != nil {
+		t.Fatalf("an earlier failure is still shown: %+v", view.ArrFail)
 	}
-	if len(causes) != 2 || causes["dead"] != grab.CauseSegmentsMissing || causes["done"] != nil {
-		t.Fatalf("failure_cause by torrent = %v, want only dead to carry it", causes)
+	view = newTorrentView(failed, &library.Entry{Bad: true}, nil)
+	if !view.Bad || view.ArrFail != nil {
+		t.Fatalf("view = %+v, want a bad item nobody was told about", view)
 	}
 }
 
-func TestGetTorrentsSaysWhyANZBWaitsToBeRetried(t *testing.T) {
-	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
-	s := &Server{manager: mgr, config: store}
-	const reason = "usenet parse failed: connection reset"
-	st := grab.State{Key: "wait", Phase: grab.PhaseSubmitting, NZB: true}
-	st, _, err := grab.Transition(st, grab.Event{
-		Kind: grab.EvParseResult, Outcome: grab.OutcomeThrottled, Reason: reason, At: time.Now(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := &storage.Entry{InfoHash: "wait", Name: "wait", Protocol: config.ProtocolNZB, LastError: reason}
-	if err = grab.Encode(grab.Grab{State: st, Entry: e}); err != nil {
-		t.Fatal(err)
-	}
-	if err = mgr.Queue().Add(e); err != nil {
-		t.Fatal(err)
-	}
-
-	w := httptest.NewRecorder()
-	s.handleGetTorrents(w, httptest.NewRequest(http.MethodGet, "/api/torrents", nil))
-	var got struct {
-		Torrents []map[string]any `json:"torrents"`
-	}
-	if err = json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Torrents) != 1 || got.Torrents[0]["phase"] != "throttled" || got.Torrents[0]["last_error"] != reason {
-		t.Fatalf("listed %v, want the waiting NZB with its reason", got.Torrents)
-	}
+func deleteRouter(s *Server) http.Handler {
+	router := chi.NewRouter()
+	router.Delete("/torrents/{id}", s.handleDeleteTorrent)
+	router.Delete("/torrents", s.handleDeleteTorrents)
+	return router
 }
 
-func TestGetTorrentsArrFailOnlyWhileTold(t *testing.T) {
+func TestDashboardDelete(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
-	s := &Server{manager: mgr, config: store}
-	failure := grab.Failure{Reason: "r", At: time.Now()}
-	queueGrabAt(t, mgr, "told", grab.State{
-		Phase: grab.PhaseFailed, Failure: failure, ArrFail: grab.ArrFail{State: grab.ArrFailSkipped, Arr: "sonarr"},
-	})
-	queueGrabAt(t, mgr, "plain", grab.State{Phase: grab.PhaseFailed, Failure: failure})
-
-	w := httptest.NewRecorder()
-	s.handleGetTorrents(w, httptest.NewRequest(http.MethodGet, "/api/torrents", nil))
-	var got struct {
-		Torrents []map[string]any `json:"torrents"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	byHash := map[string]map[string]any{}
-	for _, item := range got.Torrents {
-		byHash[item["info_hash"].(string)] = item
-	}
-	fail, ok := byHash["told"]["arr_fail"].(map[string]any)
-	if !ok || fail["state"] != "skipped" || fail["arr"] != "sonarr" {
-		t.Fatalf("told arr_fail = %v, want skipped for sonarr", byHash["told"]["arr_fail"])
-	}
-	if _, present := byHash["plain"]["arr_fail"]; present {
-		t.Fatalf("plain carries arr_fail: %v", byHash["plain"])
-	}
-}
-
-func TestTheDeadlineViewNamesWhatTheGrabWaitsFor(t *testing.T) {
-	t.Parallel()
-	due := time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)
-	cases := []struct {
-		name string
-		g    *grab.Gated
-		want string
+	for name, tc := range map[string]struct {
+		path     string
+		code     int
+		keepItem bool
 	}{
-		{"none", nil, "null"},
-		{
-			"plain",
-			&grab.Gated{Event: grab.Event{Kind: grab.EvPendingDeadline}, Due: due},
-			`{"event":"` + grab.EvPendingDeadline.String() + `","due":"2026-11-20T10:00:00Z"}`,
-		},
-		{
-			"links",
-			&grab.Gated{Event: grab.Event{Kind: grab.EvLinkWaitExpired}, Due: due, WaitingForLinks: true},
-			`{"event":"` + grab.EvLinkWaitExpired.String() + `","due":"2026-11-20T10:00:00Z","waiting_for":"links"}`,
-		},
-	}
-	for _, c := range cases {
-		got, err := json.Marshal(newDeadlineView(c.g))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(got) != c.want {
-			t.Errorf("%s: %s, want %s", c.name, got, c.want)
-		}
+		"grab only":          {path: "/torrents/one", code: http.StatusOK, keepItem: true},
+		"grab and item":      {path: "/torrents/one?removeFromLibrary=true", code: http.StatusOK},
+		"several":            {path: "/torrents?ids=one&removeFromLibrary=true", code: http.StatusOK},
+		"unknown":            {path: "/torrents/none", code: http.StatusNotFound, keepItem: true},
+		"no selection":       {path: "/torrents", code: http.StatusBadRequest, keepItem: true},
+		"one of two unknown": {path: "/torrents?ids=one,none", code: http.StatusNotFound, keepItem: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			store := servicetest.Config(t, nil)
+			servicetest.Seed(t, store, librarytest.NZB("one", "Release one", librarytest.File("book.epub", 5)))
+			servicetest.SeedGrab(t, store, nzbParams("one"), finishedNZB(time.Now())...)
+			s := dashboardServer(t, store)
+			w := httptest.NewRecorder()
+			deleteRouter(s).ServeHTTP(w, httptest.NewRequest(http.MethodDelete, tc.path, nil))
+			if w.Code != tc.code {
+				t.Fatalf("delete status = %d: %s", w.Code, w.Body.String())
+			}
+			items, err := s.service.Store.ListLibraryItems(t.Context())
+			if err != nil || (len(items) == 1) != tc.keepItem {
+				t.Fatalf("library after the delete = %+v, %v; want the item kept: %t", items, err, tc.keepItem)
+			}
+		})
 	}
 }
 
-func TestGetTorrentsOmitsTheDeadlineWhenTheGrabHasNone(t *testing.T) {
+func queued(t *testing.T, svc *service.Service, release string) grab.State {
+	t.Helper()
+	added, err := svc.Runtime.Commander().Add(t.Context(), api.AddRequest{
+		Protocol: grab.ProtocolTorrent, Category: "sonarr", ReleaseName: release, InfoHash: testHash,
+		Magnet: "magnet:?xt=urn:btih:" + testHash + "&dn=" + release,
+	})
+	if err != nil || added.Status != api.AddAccepted {
+		t.Fatalf("Add = %+v, %v", added, err)
+	}
+	return added.Grab.State
+}
+
+func TestTorrentsSearchFindsAnInfoHash(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.UseAuth = false })
-	s := &Server{manager: mgr, config: store}
-	queueGrabAt(t, mgr, "done", grab.State{Phase: grab.PhaseComplete})
-	w := httptest.NewRecorder()
-	s.handleGetTorrents(w, httptest.NewRequest(http.MethodGet, "/api/torrents", nil))
-	var got struct {
-		Torrents []map[string]any `json:"torrents"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if _, present := got.Torrents[0]["deadline"]; present || len(got.Torrents) != 1 {
-		t.Fatalf("listed %v, want one item with no deadline", got.Torrents)
+	s := dashboardServer(t, servicetest.Config(t, nil))
+	st := queued(t, s.service, "Show")
+	got := listDashboard(t, s, "?search="+strings.ToUpper(testHash))
+	if len(got) != 1 || got[0].ID != st.ID || got[0].InfoHash != testHash || got[0].Category != "sonarr" {
+		t.Fatalf("search by hash = %+v", got)
 	}
 }

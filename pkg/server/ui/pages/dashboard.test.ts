@@ -1,45 +1,41 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { bootDashboard, cellText, page, torrent, twoTorrents, waitForRows } from "#ui/lib/testing/dashboard";
+import {
+  bootDashboard,
+  cellText,
+  page,
+  rowControl,
+  torrent,
+  twoTorrents,
+  waitForRows,
+} from "#ui/lib/testing/dashboard";
 import { element } from "#ui/lib/testing/dom";
 import { toasts, waitForAnyToast } from "#ui/lib/testing/toast";
 import { XSS } from "#ui/lib/testing/xss";
 
 const hangs = async (): Promise<Response> => Promise.withResolvers<Response>().promise;
 
-describe("the dashboard's deadlines", () => {
-  it("show what a waiting grab waits for, the ordinary deadline, and nothing for none", async () => {
-    const due = "2026-11-20T10:00:00Z";
+describe("the dashboard's notes", () => {
+  it("say why a grab failed, since when one stalls, and that files are broken", async () => {
+    const since = "2026-11-20T10:00:00Z";
     await bootDashboard(() =>
       page([
-        { ...torrent("aaaaaaaaaaaa", "Waiting"), deadline: { event: "link_wait_expired", due, waiting_for: "links" } },
-        { ...torrent("cccccccccccc", "Pending"), deadline: { event: "pending_deadline", due } },
-        torrent("bbbbbbbbbbbb", "Plain"),
+        { ...torrent("aaaaaaaaaaaa", "Dead"), phase: "failed", failure_reason: "the release is gone" },
+        { ...torrent("cccccccccccc", "Stuck"), stalled_since: since },
+        { ...torrent("bbbbbbbbbbbb", "Broken"), bad: true },
       ]),
     );
     await waitForRows(3);
+    const hidden = [0, 1, 2].map((index) =>
+      rowControl(index, '[data-field="bad"]', HTMLElement).classList.contains("hidden"),
+    );
 
-    expect([cellText(0, "deadline"), cellText(1, "deadline"), cellText(2, "deadline")]).toStrictEqual([
-      `waiting for a fresh answer from realdebrid (gives up ${new Date(due).toLocaleString()})`,
-      `pending_deadline at ${new Date(due).toLocaleString()}`,
+    expect([cellText(0, "failure"), cellText(1, "failure"), cellText(1, "stalled"), hidden]).toStrictEqual([
+      "the release is gone",
       "",
+      `no progress since ${new Date(since).toLocaleString()}`,
+      [true, true, false],
     ]);
-  });
-});
-
-describe("the dashboard's retry reason", () => {
-  it("shows while a grab waits to be tried again, and not once it moves on", async () => {
-    const error = "usenet parse failed: connection reset";
-    await bootDashboard(() =>
-      page([
-        { ...torrent("aaaaaaaaaaaa", "Waiting"), phase: "throttled", last_error: error },
-        { ...torrent("bbbbbbbbbbbb", "Moving"), last_error: error },
-        { ...torrent("cccccccccccc", "Full"), phase: "throttled" },
-      ]),
-    );
-    await waitForRows(3);
-
-    expect([cellText(0, "retry"), cellText(1, "retry"), cellText(2, "retry")]).toStrictEqual([error, "", ""]);
   });
 });
 
@@ -50,13 +46,11 @@ describe("the dashboard's rows", () => {
 
     expect({
       img: document.querySelectorAll("#torrentsList img").length,
-      cells: ["name", "hash", "size", "percent", "speed", "state", "protocol", "seeds"].map((name) =>
-        cellText(0, name),
-      ),
+      cells: ["name", "hash", "size", "percent", "state", "protocol"].map((name) => cellText(0, name)),
       category: cellText(1, "category"),
     }).toStrictEqual({
       img: 0,
-      cells: [XSS, "aaaaaaaa...", "1 GB", "50%", "2 KB/s", "Downloading", "Torrent", "0"],
+      cells: [XSS, "aaaaaaaa...", "1 GB", "50%", "Downloading", "Torrent"],
       category: "radarr",
     });
   });

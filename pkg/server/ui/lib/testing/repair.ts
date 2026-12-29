@@ -3,17 +3,14 @@ import { expect, onTestFinished, vi } from "vitest";
 import { stubAPI } from "#ui/lib/testing/api";
 import { settle } from "#ui/lib/testing/dom";
 import { loadFixture } from "#ui/lib/testing/fixture";
-import { XSS } from "#ui/lib/testing/xss";
 
-const IDLE_STATUS = { enabled: true, next_run_at: "2026-01-02T03:04:05Z", health_counts: { broken: 1, healthy: 4 } };
+const IDLE_STATUS = { enabled: true, interval: "24h", health_counts: { broken: 1, healthy: 4 } };
 
 type Routes = Parameters<typeof stubAPI>[0];
 
 const REPAIR_ROUTES: Routes = {
-  "GET /api/repair/config": () => Response.json({ auto_repair: true, verify_content: false }),
   "GET /api/repair/status": () => Response.json(IDLE_STATUS),
   "GET /api/repair/runs": () => Response.json([]),
-  "GET /api/arrs": () => Response.json([{ name: "sonarr" }, { name: XSS }]),
 };
 
 const LOAD_REQUESTS = Object.keys(REPAIR_ROUTES).length;
@@ -37,14 +34,19 @@ const bootRepair = async (routes: Routes = {}, fixture = "repair"): Promise<Retu
   return requests;
 };
 
-const brokenEntry = (name: string, failedAt = ""): Record<string, unknown> => ({
+const brokenEntry = (name: string, updatedAt = ""): Record<string, unknown> => ({
   entry_name: name,
+  item_id: `id/${name}`,
   protocol: "torrent",
+  provider: "torbox",
+  status: "broken",
   file_count: 3,
   broken_count: 1,
   failure_reason: "missing",
-  last_failed_at: failedAt,
-  broken_files: [{ file_name: `${name}.mkv`, reason: "404", size: 1536, arr_name: "sonarr", media_id: 4 }],
+  updated_at: updatedAt,
+  broken_files: [
+    { file_name: `${name}.mkv`, reason: "404", size: 1536, arr: "sonarr", delivery: "pending", last_error: "refused" },
+  ],
 });
 
 export { IDLE_STATUS, bootRepair, brokenEntry };

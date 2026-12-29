@@ -11,10 +11,10 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/testutil/nntpd"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
@@ -36,12 +36,12 @@ func TestDownloadDecryptsEncryptedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
-	file := storage.NZBFile{
+	file := meta.File{
 		Name:          "movie.mkv",
 		Size:          int64(len(plain)),
-		FileType:      storage.NZBFileTypeRar,
-		IsStored:      true,
-		IsEncrypted:   true,
+		Type:          meta.TypeRAR,
+		Stored:        true,
+		Encrypted:     true,
 		EncryptionKey: key,
 		EncryptionIV:  iv,
 	}
@@ -49,7 +49,7 @@ func TestDownloadDecryptsEncryptedFiles(t *testing.T) {
 		off := int64(i * segSize)
 		id := fmt.Sprintf("<enc-%d@nntpd>", i)
 		srv.AddArticle(id, nntpd.Encode(encrypted[off:off+segSize], "movie.rar", i+1, int64(len(plain)), off))
-		file.Segments = append(file.Segments, storage.NZBSegment{
+		file.Segments = append(file.Segments, meta.Segment{
 			Number: i + 1, MessageID: id, Bytes: segSize, StartOffset: off, EndOffset: off + segSize - 1,
 		})
 	}
@@ -68,10 +68,8 @@ func TestDownloadDecryptsEncryptedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	metaStore := &NZBStorage{metaDir: t.TempDir(), codec: testCodec(t), logger: zerolog.Nop()}
-	if addErr := metaStore.AddNZB(&storage.NZB{ID: "nzb", Files: []storage.NZBFile{file}}); addErr != nil {
-		t.Fatal(addErr)
-	}
+	manifests := testManifests(t)
+	source := addManifest(t, manifests, "nzb", file)
 	bufferPools, poolsErr := reader.NewPools(g, 64<<20)
 	if poolsErr != nil {
 		t.Fatal(poolsErr)
@@ -85,7 +83,7 @@ func TestDownloadDecryptsEncryptedFiles(t *testing.T) {
 		bufferPools:              bufferPools,
 		fetchScheduler:           scheduler,
 		nntp:                     client,
-		nzbStorage:               metaStore,
+		manifests:                manifests,
 		logger:                   zerolog.Nop(),
 		processingMaxConnections: 4,
 		prefetchSize:             1 << 20,
@@ -93,7 +91,7 @@ func TestDownloadDecryptsEncryptedFiles(t *testing.T) {
 
 	var out bytes.Buffer
 	var reported int64
-	if downloadErr := u.Download(t.Context(), "nzb", "movie.mkv", &out, func(done, _ int64) {
+	if downloadErr := u.Download(t.Context(), source, &out, func(done, _ int64) {
 		reported = done
 	}); downloadErr != nil {
 		t.Fatal(downloadErr)

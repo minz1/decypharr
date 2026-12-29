@@ -7,8 +7,8 @@ import (
 	"github.com/sirrobot01/decypharr/internal/task"
 )
 
-// repairDefaultPercent is used when cfg.Repair.NNTPConnectionPercent is unset.
-const repairDefaultPercent = 20
+// repairConnectionPercent is the share of the provider connections BatchStat may use.
+const repairConnectionPercent = 20
 
 // repairPoolMinWorkers is the floor for the chunk capacity. Even with no
 // repair-mode budget configured (BatchStat called by non-repair paths) a
@@ -40,9 +40,6 @@ var errRepairChunkPanicked = errors.New("repair chunk panicked")
 func (c *Client) newRepairPool(g *task.Group, percent int) *RepairPool {
 	if c == nil {
 		return nil
-	}
-	if percent <= 0 {
-		percent = repairDefaultPercent
 	}
 	const fullPercent = 100
 	percent = min(percent, fullPercent)

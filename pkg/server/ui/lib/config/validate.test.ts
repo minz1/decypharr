@@ -4,10 +4,12 @@ import { validateSettings } from "#ui/lib/config/validate";
 
 const valid = {
   debrids: [{ name: "rd", api_key: "k", provider: "realdebrid" }],
-  arrs: [{ name: "sonarr", host: "http://sonarr:8989" }],
+  profiles: [
+    { name: "sonarr", arr: { type: "sonarr", host: "http://sonarr:8989", api_key_env: "SONARR_API_KEY" } },
+    { name: "manual" },
+  ],
   virtual_folders: [],
   mount: { type: "dfs", mount_path: "/mnt" },
-  repair: { enabled: false, schedule: "" },
   smb: { enabled: false },
 };
 
@@ -16,14 +18,17 @@ describe("validating settings before a save", () => {
     expect(validateSettings(valid)).toStrictEqual([]);
   });
 
-  it("reports each problem with config.js's message", () => {
+  it("reports each problem", () => {
     expect(
       validateSettings({
         debrids: [
           { name: "", api_key: "k", provider: "realdebrid" },
           { name: "Movies", api_key: "k", provider: "x" },
         ],
-        arrs: [{ name: "", host: "not a url" }],
+        profiles: [
+          { name: "", arr: { type: "sonarr", host: "not a url", api_key: "k" } },
+          { name: "tv", arr: { type: "sonarr", host: "http://sonarr:8989", api_key: "" } },
+        ],
         virtual_folders: [
           { name: "torrents", match: "all", conditions: [] },
           { name: "movies", match: "all", conditions: [] },
@@ -31,18 +36,17 @@ describe("validating settings before a save", () => {
           { name: "dup", match: "all", conditions: [] },
         ],
         mount: { type: "dfs", mount_path: "" },
-        repair: { enabled: true, schedule: "" },
         smb: { enabled: true, username: "", password: "" },
       }),
     ).toStrictEqual([
       "Debrid service #1: Name, API key are required",
-      "Arr service #1: Name and host are required",
-      "Arr service #1: Invalid host URL format",
+      "Client profile #1: Name is required",
+      "Client profile #1: Invalid Arr host URL format",
+      'Client profile "tv": the Arr needs a host URL and an API key',
       'Virtual folder "torrents": the name conflicts with a built-in or provider folder.',
       'Virtual folder "movies": the name conflicts with a built-in or provider folder.',
       'Virtual folder "dup" is defined more than once.',
       'Mounts: mount path is required unless the mount type is "No Mount"',
-      "Repair: schedule is required when Repair is enabled",
       "Shares > SMB: username and password are required when SMB is enabled",
     ]);
   });

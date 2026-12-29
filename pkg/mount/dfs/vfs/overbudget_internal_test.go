@@ -8,37 +8,37 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	dfsconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 // bytesBackend serves one in-memory file as the debrid origin.
 type bytesBackend struct {
-	entry   *storage.Entry
+	entry   *library.Entry
 	content []byte
 }
 
-func (b *bytesBackend) GetEntryByName(string, string) (*storage.Entry, error) { return b.entry, nil }
-func (b *bytesBackend) TrackStream(*storage.Entry, string, string) string     { return "stream" }
-func (b *bytesBackend) UntrackStream(string)                                  {}
+func (b *bytesBackend) EntryWithFile(string, string) (*library.Entry, error) { return b.entry, nil }
+func (b *bytesBackend) TrackStream(*library.Entry, string, string) string    { return "stream" }
+func (b *bytesBackend) UntrackStream(string)                                 {}
 
 func (b *bytesBackend) OpenStream(
 	ctx context.Context,
-	entry *storage.Entry,
+	entry *library.Entry,
 	filename string,
 	offset int64,
 	_ string,
-) (manager.StreamReader, error) {
+) (library.StreamReader, error) {
 	return b.OpenStreamUntrackedForCache(ctx, entry, filename, offset)
 }
 
 func (b *bytesBackend) OpenStreamUntrackedForCache(
 	_ context.Context,
-	_ *storage.Entry,
+	_ *library.Entry,
 	_ string,
 	offset int64,
-) (manager.StreamReader, error) {
+) (library.StreamReader, error) {
 	return &bytesStreamReader{Reader: bytes.NewReader(b.content[offset:])}, nil
 }
 
@@ -62,11 +62,7 @@ func TestOpenHandleSurvivesCacheCrossingBudget(t *testing.T) {
 		content[i] = byte(i*31 + 7)
 	}
 	backend := &bytesBackend{
-		entry: &storage.Entry{
-			InfoHash: "hash",
-			Name:     entryName,
-			Files:    map[string]*storage.File{filename: {Name: filename, Size: fileSize}},
-		},
+		entry:   librarytest.Entry("hash", entryName, librarytest.File(filename, fileSize)),
 		content: content,
 	}
 	cfg := dfsconfig.DefaultFuseConfig()

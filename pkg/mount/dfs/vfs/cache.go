@@ -27,9 +27,9 @@ import (
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
 	"github.com/sirrobot01/decypharr/internal/utils"
+	"github.com/sirrobot01/decypharr/pkg/library"
 	dfsconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs/ranges"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 const (
@@ -81,7 +81,7 @@ type Cache struct {
 	// for a single huge open stream, by punching holes behind the read head.
 	pool *buffer.Pool
 
-	manager Backend
+	backend Backend
 
 	// ctx is the cache's group context: it ends when the group stops.
 	ctx context.Context
@@ -195,7 +195,7 @@ func NewCache(g *task.Group, mgr Backend, config *dfsconfig.FuseConfig, log zero
 		streamMemory: max(streamMemoryReadAheads*config.ReadAheadSize, minStreamWindow),
 		logger:       log,
 		items:        xsync.NewMap[string, *CacheItem](),
-		manager:      mgr,
+		backend:      mgr,
 		ctx:          g.Context(),
 		buffersGroup: buffersGroup,
 		itemsGroup:   g.Child("items"),
@@ -258,11 +258,11 @@ func (c *Cache) stopBuffers(ctx context.Context) {
 // are keyed by the entry's infohash, not its name: a release grabbed again
 // under the same name (and often the same size) is a different entry with
 // different bytes, and must not be served from its predecessor's cache.
-func (c *Cache) GetItem(entry *storage.Entry, filename string, fileSize int64) (*CacheItem, error) {
-	if entry == nil || entry.InfoHash == "" {
+func (c *Cache) GetItem(entry *library.Entry, filename string, fileSize int64) (*CacheItem, error) {
+	if entry == nil || entry.ID == "" {
 		return nil, fmt.Errorf("cache item %s: entry has no infohash", filename)
 	}
-	key := buildCacheKey(entry.InfoHash, filename)
+	key := buildCacheKey(entry.ID, filename)
 
 	// Fast path: already exists and isn't being torn down by the janitor.
 	if item, ok := c.items.Load(key); ok && !item.isClaimed() {
@@ -571,14 +571,14 @@ func (c *Cache) storeDiskStats(candidates []candidateEntry, removed map[string]s
 // the buffer is seeded with any ranges from previously-persisted metadata
 // so a re-opened item can serve its cached bytes immediately without
 // re-downloading.
-func (c *Cache) newItem(key string, entry *storage.Entry, filename string, fileSize int64) (*CacheItem, error) {
+func (c *Cache) newItem(key string, entry *library.Entry, filename string, fileSize int64) (*CacheItem, error) {
 	if c.itemsGroup.State() != task.Running {
 		return nil, fmt.Errorf("cache item %s: %w", key, task.ErrStopped)
 	}
-	_logger := c.logger.With().Str("entry", entry.Name).Str("filename", filename).Logger()
+	_logger := c.logger.With().Str("entry", entry.Folder).Str("filename", filename).Logger()
 	log := logger.NewRateLimitedLogger(logger.WithLogger(_logger))
 
-	itemDir, err := fsutil.JoinName(c.config.CacheDir, entry.InfoHash)
+	itemDir, err := fsutil.JoinName(c.config.CacheDir, entry.ID)
 	if err != nil {
 		return nil, fmt.Errorf("cache dir: %w", err)
 	}
@@ -670,7 +670,7 @@ func (c *Cache) newItem(key string, entry *storage.Entry, filename string, fileS
 
 	// The writer reads item.buf, so the buffer and the downloaders exist
 	// before it starts.
-	dls := NewDownloaders(group, c.manager, item, c.config)
+	dls := NewDownloaders(group, c.backend, item, c.config)
 	item.downloaders.Store(dls)
 	if goErr := group.Go("meta", item.metaWriter); goErr != nil {
 		item.downloaders.Store(nil)
@@ -1139,7 +1139,7 @@ func (c *Cache) IsOverBudget() bool {
 type CacheItem struct {
 	cache    *Cache
 	key      string
-	entry    *storage.Entry
+	entry    *library.Entry
 	filename string
 
 	buf      *buffer.Buffer

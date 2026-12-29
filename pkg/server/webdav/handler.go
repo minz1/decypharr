@@ -11,7 +11,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 const (
@@ -21,7 +21,7 @@ const (
 type Handler struct {
 	config  *config.Store
 	logger  *logger.RateLimitedLogger
-	manager *manager.Manager
+	library *library.Library
 
 	// copyBufs holds the streamCopyBufSize buffers StreamResponse pipes
 	// sessions through; every session.Read costs a lock pass and watchdog
@@ -32,27 +32,13 @@ type Handler struct {
 
 // NewHandler builds the WebDAV and stream handlers. Auth settings are read
 // live from cfg.
-func NewHandler(mgr *manager.Manager, cfg *config.Store, log zerolog.Logger) *Handler {
+func NewHandler(catalog *library.Library, cfg *config.Store, log zerolog.Logger) *Handler {
 	h := &Handler{
 		config:  cfg,
 		logger:  logger.NewRateLimitedLogger(logger.WithLogger(log)),
-		manager: mgr,
+		library: catalog,
 	}
 	return h
-}
-
-func (h *Handler) readinessMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-h.manager.IsReady():
-			// WebDAV is ready, proceed
-			next.ServeHTTP(w, r)
-		default:
-			// WebDAV is still initializing
-			w.Header().Set("Retry-After", "5")
-			http.Error(w, "WebDAV service is initializing, please try again shortly", http.StatusServiceUnavailable)
-		}
-	})
 }
 
 // RegisterMethods teaches chi the WebDAV verbs; chi answers 405 to methods
@@ -68,7 +54,6 @@ func RegisterMethods() {
 // Routes returns the WebDAV router. RegisterMethods must have run.
 func (h *Handler) Routes() chi.Router {
 	r := chi.NewRouter()
-	r.Use(h.readinessMiddleware)
 	r.Use(h.commonMiddleware)
 	r.Use(middleware.AllowContentEncoding("gzip"))
 	// Always install the auth middleware; whether it actually enforces auth is
@@ -90,8 +75,8 @@ func (h *Handler) IsDisabled() bool {
 }
 
 func (h *Handler) handler(
-	current *manager.FileInfo,
-	children []manager.FileInfo,
+	current *library.FileInfo,
+	children []library.FileInfo,
 	w http.ResponseWriter,
 	r *http.Request,
 ) {
@@ -107,7 +92,7 @@ func (h *Handler) handler(
 	case http.MethodGet:
 		h.handleGet(current, w, r)
 	case http.MethodDelete:
-		h.handleDelete(current, w)
+		h.handleDelete(current, w, r)
 	case PROPFIND:
 		h.handlePropfind(current, children, w, r)
 	case http.MethodOptions:
@@ -123,14 +108,14 @@ func (h *Handler) handler(
 }
 
 func (h *Handler) handleRoot(w http.ResponseWriter, r *http.Request) {
-	current := h.manager.RootInfo()
-	children := h.manager.GetEntries()
+	current := h.library.RootInfo()
+	children := h.library.GetEntries()
 	h.handler(current, children, w, r)
 }
 
 func (h *Handler) handleGroup(w http.ResponseWriter, r *http.Request) {
 	group := utils.PathUnescape(chi.URLParam(r, "group"))
-	currentInfo, rawEntries := h.manager.GetEntryChildren(group)
+	currentInfo, rawEntries := h.library.GetEntryChildren(group)
 	if currentInfo == nil {
 		http.Error(w, "Not Found", http.StatusNotFound)
 		return
@@ -141,14 +126,14 @@ func (h *Handler) handleGroup(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleTorrentFolder(w http.ResponseWriter, r *http.Request) {
 	torrent := utils.PathUnescape(chi.URLParam(r, "torrent"))
 
-	currentInfo, children := h.manager.GetTorrentChildren(torrent)
+	currentInfo, children := h.library.GetTorrentChildren(torrent)
 	h.handler(currentInfo, children, w, r)
 }
 
 func (h *Handler) handleTorrentFile(w http.ResponseWriter, r *http.Request) {
 	torrent := utils.PathUnescape(chi.URLParam(r, "torrent"))
 	file := utils.PathUnescape(chi.URLParam(r, "file"))
-	currentInfo, err := h.manager.GetTorrentFile(torrent, file)
+	currentInfo, err := h.library.GetTorrentFile(torrent, file)
 	if err != nil || currentInfo == nil {
 		http.Error(w, "File not found", http.StatusNotFound)
 		return

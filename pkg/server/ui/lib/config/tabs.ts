@@ -9,7 +9,7 @@ const MOVED_TABS: Readonly<Record<string, readonly [string, string]>> = {
   webdav: ["shares", "webdav"],
 };
 
-const TAB_ALIASES: Readonly<Record<string, string>> = { providers: "debrid" };
+const TAB_ALIASES: Readonly<Record<string, string>> = { providers: "debrid", arrs: "profiles" };
 
 const HASH_PREFIX = "#tab-";
 const HALF = 2;

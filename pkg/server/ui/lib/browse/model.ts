@@ -23,10 +23,6 @@ const FOLDER_AND_FILE = 2;
 const HEALTH_CLASSES: Readonly<Record<string, string>> = {
   healthy: "badge-success",
   broken: "badge-error",
-  repairing: "badge-info",
-  stale: "badge-warning",
-  unsupported: "badge-ghost",
-  unknown: "badge-ghost",
 };
 
 const ENTRY_ICONS: Readonly<Record<string, readonly string[]>> = {
@@ -70,7 +66,7 @@ const parseBrowsePage = (value: unknown): BrowsePage => {
 
 const parseHealth = (value: unknown): Health => {
   const record = asRecord(value, "health response");
-  return { status: optStr(record, "status") ?? "", lastCheckedAt: optStr(record, "last_checked_at") ?? "" };
+  return { status: optStr(record, "status") ?? "", updatedAt: optStr(record, "updated_at") ?? "" };
 };
 
 const isSortKey = (value: string | null): value is SortKey => SORT_KEYS.some((key) => key === value);
@@ -181,9 +177,9 @@ const healthBadge = (health?: Health): HealthBadge => {
     className: HEALTH_CLASSES[health.status] ?? "badge-ghost",
     text: health.status === "" ? "unknown" : health.status,
     title:
-      health.lastCheckedAt === "" || health.lastCheckedAt === GO_ZERO_TIME
-        ? "never checked"
-        : `last checked ${new Date(health.lastCheckedAt).toLocaleString()}`,
+      health.updatedAt === "" || health.updatedAt === GO_ZERO_TIME
+        ? undefined
+        : `last updated ${new Date(health.updatedAt).toLocaleString()}`,
   };
 };
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime"
 	"net/http"
@@ -13,11 +14,11 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/usenet"
 )
 
 // BrowseEntry represents a file or folder in the browse view.
@@ -150,7 +151,7 @@ func (s *Server) handleBrowseMount(w http.ResponseWriter, r *http.Request) {
 	page, limit := pageParams(r.URL.Query(), defaultBrowsePageLimit)
 	sortBy, sortOrder := getBrowseSortParams(r)
 
-	children := s.manager.GetEntries()
+	children := s.service.Library.GetEntries()
 
 	// Convert to browse entries
 	entries := make([]BrowseEntry, 0, len(children))
@@ -161,7 +162,7 @@ func (s *Server) handleBrowseMount(w http.ResponseWriter, r *http.Request) {
 			Size:         child.Size(),
 			ModTime:      child.ModTime().Format("2006-01-02 15:04:05"),
 			IsDir:        child.IsDir(),
-			ActiveDebrid: child.ActiveDebrid(),
+			ActiveDebrid: child.Provider(),
 			Kind:         child.Kind(),
 		})
 	}
@@ -178,7 +179,7 @@ func (s *Server) handleBrowseMount(w http.ResponseWriter, r *http.Request) {
 		Limit:       limit,
 		TotalPages:  totalPages,
 		CurrentDir:  "/",
-		CurrentKind: manager.EntryKindSystem,
+		CurrentKind: library.EntryKindSystem,
 	}, http.StatusOK)
 }
 
@@ -191,7 +192,7 @@ func (s *Server) handleBrowseGroup(w http.ResponseWriter, r *http.Request) {
 
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
 
-	currentInfo, children := s.manager.GetEntryChildren(group)
+	currentInfo, children := s.service.Library.GetEntryChildren(group)
 	if currentInfo == nil {
 		http.Error(w, "Group not found", http.StatusNotFound)
 		return
@@ -217,9 +218,9 @@ func (s *Server) handleBrowseGroup(w http.ResponseWriter, r *http.Request) {
 			Size:         child.Size(),
 			ModTime:      child.ModTime().Format("2006-01-02 15:04:05"),
 			IsDir:        child.IsDir(),
-			InfoHash:     child.InfoHash(),
+			InfoHash:     child.ItemID(),
 			CanDelete:    canDelete,
-			ActiveDebrid: child.ActiveDebrid(),
+			ActiveDebrid: child.Provider(),
 			Kind:         child.Kind(),
 		})
 	}
@@ -251,7 +252,7 @@ func (s *Server) handleBrowseTorrentFiles(w http.ResponseWriter, r *http.Request
 
 	search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("search")))
 
-	currentInfo, children := s.manager.GetTorrentChildren(torrent)
+	currentInfo, children := s.service.Library.GetTorrentChildren(torrent)
 	if currentInfo == nil {
 		http.Error(w, "Torrent not found", http.StatusNotFound)
 		return
@@ -274,8 +275,8 @@ func (s *Server) handleBrowseTorrentFiles(w http.ResponseWriter, r *http.Request
 			Size:         child.Size(),
 			ModTime:      child.ModTime().Format("2006-01-02 15:04:05"),
 			IsDir:        child.IsDir(),
-			InfoHash:     child.InfoHash(),
-			ActiveDebrid: child.ActiveDebrid(),
+			InfoHash:     child.ItemID(),
+			ActiveDebrid: child.Provider(),
 			Kind:         child.Kind(),
 		})
 	}
@@ -303,24 +304,21 @@ func (s *Server) handleBrowseTorrentFiles(w http.ResponseWriter, r *http.Request
 	utils.JSONResponse(w, response, http.StatusOK)
 }
 
-// handleDeleteBrowseTorrent deletes a torrent by info hash.
+// handleDeleteBrowseTorrent deletes a library item by ID.
 func (s *Server) handleDeleteBrowseTorrent(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if id == "" {
-		http.Error(w, "Torrent ID is required", http.StatusBadRequest)
+	if err := s.service.DeleteItem(r.Context(), chi.URLParam(r, "id"), reasonUserDelete); err != nil {
+		s.sendDeleteError(w, err)
 		return
 	}
-
-	if err := s.manager.DeleteEntry(id, true); err != nil {
-		s.logger.Error().Err(err).Str("id", id).Msg("Failed to delete entry")
-		http.Error(w, "Failed to delete entry", http.StatusInternalServerError)
-		return
-	}
-
 	utils.JSONResponse(w, map[string]any{
 		keySuccess: true,
 		keyMessage: "Item deleted successfully",
 	}, http.StatusOK)
+}
+
+func (s *Server) sendDeleteError(w http.ResponseWriter, err error) {
+	s.logger.Error().Err(err).Msg("Failed to delete from the library")
+	http.Error(w, "Failed to delete from the library: "+err.Error(), deleteStatus(err))
 }
 
 // handleBatchDeleteBrowseTorrents deletes multiple torrents.
@@ -339,9 +337,12 @@ func (s *Server) handleBatchDeleteBrowseTorrents(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if err := s.manager.DeleteTorrents(req.IDs, true); err != nil {
-		s.logger.Error().Err(err).Msg("Failed to delete torrents")
-		http.Error(w, "Failed to delete torrents", http.StatusInternalServerError)
+	var errs []error
+	for _, id := range req.IDs {
+		errs = append(errs, s.service.DeleteItem(r.Context(), id, reasonUserDelete))
+	}
+	if err := errors.Join(errs...); err != nil {
+		s.sendDeleteError(w, err)
 		return
 	}
 
@@ -357,39 +358,24 @@ func (s *Server) handleDownloadFile(w http.ResponseWriter, r *http.Request) {
 	torrentName := utils.PathUnescape(chi.URLParam(r, "torrent"))
 	fileName := utils.PathUnescape(chi.URLParam(r, "file"))
 
-	entry, err := s.manager.GetEntryByName(torrentName, fileName)
-	if err != nil || entry == nil {
-		http.Error(w, "Torrent not found", http.StatusNotFound)
-		return
-	}
-
-	file, err := entry.GetFile(fileName)
+	entry, err := s.service.Library.EntryWithFile(torrentName, fileName)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		http.Error(w, "File not found", http.StatusNotFound)
 		return
 	}
+	file, _ := entry.File(fileName)
+	if entry.IsNZB() {
+		s.handleUsenetDownload(w, r, entry, file)
+		return
+	}
+	s.handleTorrentDownload(w, r, entry, file)
+}
 
-	etag := fmt.Sprintf("\"%x-%x\"", entry.AddedOn.Unix(), file.Size)
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Last-Modified", entry.AddedOn.UTC().Format(http.TimeFormat))
-
+func describeDownload(w http.ResponseWriter, entry *library.Entry, file store.LibraryFileSnapshot) {
+	w.Header().Set("ETag", fmt.Sprintf("\"%x-%x\"", entry.AddedOn().Unix(), file.SizeBytes))
+	w.Header().Set("Last-Modified", entry.AddedOn().UTC().Format(http.TimeFormat))
 	w.Header().Set("Content-Type", utils.GetContentType(file.Name))
 	w.Header().Set("Content-Disposition", attachmentDisposition(file.Name))
-
-	switch entry.Protocol {
-	case config.ProtocolTorrent:
-		s.handleTorrentDownload(w, r, entry, file)
-		return
-	case config.ProtocolNZB:
-		s.handleUsenetDownload(w, r, file)
-		return
-	case config.ProtocolAll:
-		fallthrough // not an entry protocol
-	default:
-		s.logger.Error().Msgf("Unsupported protocol: %s for %s/%s", entry.Protocol, entry.Name, fileName)
-		http.Error(w, "Unsupported protocol", http.StatusPreconditionFailed)
-		return
-	}
 }
 
 // attachmentDisposition quotes name properly; a bare %q-style quote broke on
@@ -399,32 +385,33 @@ func attachmentDisposition(name string) string {
 }
 
 func (s *Server) handleTorrentDownload(
-	w http.ResponseWriter,
-	r *http.Request,
-	entry *storage.Entry,
-	file *storage.File,
+	w http.ResponseWriter, r *http.Request, entry *library.Entry, file store.LibraryFileSnapshot,
 ) {
-	// For torrents, get debrid download link and redirect
-	link, err := s.manager.GetDownloadLink(r.Context(), entry, file.Name)
-	if err != nil || link.Empty() {
-		s.logger.Error().Err(err).Str("torrent", entry.Name).Str("file", file.Name).Msg("Failed to get download link")
+	link, err := s.service.Library.DownloadURL(r.Context(), entry, file.Name)
+	if err != nil || link == "" {
+		s.logger.Error().Err(err).Str("torrent", entry.Folder).Str("file", file.Name).
+			Msg("Failed to get download link")
 		http.Error(w, "Could not fetch download link", http.StatusPreconditionFailed)
 		return
 	}
-
-	w.Header().Set("X-Accel-Redirect", link.DownloadLink)
+	describeDownload(w, entry, file)
+	w.Header().Set("X-Accel-Redirect", link)
 	w.Header().Set("X-Accel-Buffering", "no")
-	http.Redirect(w, r, link.DownloadLink, http.StatusFound)
+	http.Redirect(w, r, link, http.StatusFound)
 }
 
-func (s *Server) handleUsenetDownload(w http.ResponseWriter, r *http.Request, file *storage.File) {
-	w.Header().Set("Content-Type", utils.GetContentType(file.Name))
-	w.Header().Set("Content-Disposition", attachmentDisposition(file.Name))
-	w.Header().Set("Content-Length", strconv.FormatInt(file.Size, 10))
-
-	err := s.manager.Usenet().Download(r.Context(), file.InfoHash, file.Name, w, nil)
+func (s *Server) handleUsenetDownload(
+	w http.ResponseWriter, r *http.Request, entry *library.Entry, file store.LibraryFileSnapshot,
+) {
+	if s.service.Usenet == nil {
+		http.Error(w, "Usenet is not configured", http.StatusPreconditionFailed)
+		return
+	}
+	describeDownload(w, entry, file)
+	w.Header().Set("Content-Length", strconv.FormatInt(file.SizeBytes, 10))
+	source := usenet.Source{MetaID: entry.NZBMetaID, FileID: file.ID, Files: entry.Files}
+	err := s.service.Usenet.Download(r.Context(), source, w, nil)
 	if err != nil && !customerror.IsSilentError(err) {
 		s.logger.Error().Err(err).Msg("Download failed")
-		// Can't send HTTP error after headers are sent
 	}
 }

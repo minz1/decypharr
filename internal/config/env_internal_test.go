@@ -3,8 +3,11 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
 // loadFresh performs a first-run Load in an empty directory with vars as the
@@ -94,29 +97,29 @@ func TestRcloneMountSettingsSurviveDefaults(t *testing.T) {
 func TestIndexedEnvOverrides(t *testing.T) {
 	t.Parallel()
 	e := env{lookup: MapEnv(map[string]string{
-		"DECYPHARR_CATEGORIES__0":                    "tv",
-		"DECYPHARR_CATEGORIES__1":                    "movies",
-		"DECYPHARR_CATEGORIES__3":                    "ignored after a gap",
+		"DECYPHARR_ALLOWED_FILE_TYPES__0":            "mkv",
+		"DECYPHARR_ALLOWED_FILE_TYPES__1":            "mp4",
+		"DECYPHARR_ALLOWED_FILE_TYPES__3":            "ignored after a gap",
 		"DECYPHARR_DEBRIDS__0__API_KEY":              "dropped: no entry 0 exists yet",
 		"DECYPHARR_DEBRIDS__1__NAME":                 "torbox",
 		"DECYPHARR_DEBRIDS__1__DOWNLOAD_API_KEYS__0": "dl0",
 		"DECYPHARR_DEBRIDS__1__DOWNLOAD_API_KEYS__1": "dl1",
-		"DECYPHARR_ARRS__0__TOKEN":                   "no entry to attach to",
+		"DECYPHARR_PROFILES__SONARR__API_KEY":        "no arr to attach to",
 		"DECYPHARR_NFS__PORT":                        "70000", // out of range: ignored
 	})}
 
-	c := &Config{Categories: []string{"old"}, NFS: NFS{Port: 1}}
+	c := &Config{AllowedExt: []string{"old"}, Profiles: []profile.Profile{{Name: "sonarr"}}, NFS: NFS{Port: 1}}
 	c.applyEnvOverrides(e)
 
-	if len(c.Categories) != 2 || c.Categories[0] != "tv" || c.Categories[1] != "movies" {
-		t.Errorf("Categories = %q", c.Categories)
+	if !slices.Equal(c.AllowedExt, []string{"mkv", "mp4"}) {
+		t.Errorf("AllowedExt = %q", c.AllowedExt)
 	}
 	if len(c.Debrids) != 2 || c.Debrids[0].APIKey != "" || c.Debrids[1].Name != "torbox" ||
 		len(c.Debrids[1].DownloadAPIKeys) != 2 || c.Debrids[1].DownloadAPIKeys[1] != "dl1" {
 		t.Errorf("Debrids = %+v", c.Debrids)
 	}
-	if len(c.Arrs) != 0 {
-		t.Errorf("TOKEN without NAME created an arr: %+v", c.Arrs)
+	if c.Profiles[0].Arr != nil {
+		t.Errorf("a key created an arr: %+v", c.Profiles)
 	}
 	if c.NFS.Port != 1 {
 		t.Errorf("NFS.Port = %d, want unchanged for an out-of-range value", c.NFS.Port)
@@ -187,16 +190,16 @@ func TestSharedModesFromEnvironment(t *testing.T) {
 func TestSaveNeverWritesEnvOverrides(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	file := `{"arrs":[{"name":"sonarr","host":"http://sonarr:8989","token":"file-arr-token"}],` +
+	file := `{"profiles":[{"name":"sonarr","arr":{"type":"sonarr","host":"http://sonarr:8989","api_key":"file-arr-token"}},` +
+		`{"name":"Radarr 4K","arr":{"type":"radarr","host":"http://radarr:7878"}}],` +
 		`"debrids":[{"name":"realdebrid","provider":"realdebrid"}],` +
 		`"usenet":{"providers":[{"host":"news.example","username":"user","password":"file-usenet-pass"}]}}`
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(file), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	vars := map[string]string{
-		"DECYPHARR_ARRS__0__TOKEN":                 "env-arr-token",
-		"DECYPHARR_ARRS__1__NAME":                  "radarr",
-		"DECYPHARR_ARRS__1__TOKEN":                 "env-radarr-token",
+		"DECYPHARR_PROFILES__SONARR__API_KEY":      "env-arr-token",
+		"DECYPHARR_PROFILES__RADARR_4K__API_KEY":   "env-radarr-token",
 		"DECYPHARR_DEBRIDS__0__API_KEY":            "env-debrid-key",
 		"DECYPHARR_USENET__PROVIDERS__0__PASSWORD": "env-usenet-pass",
 	}
@@ -204,14 +207,14 @@ func TestSaveNeverWritesEnvOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Arrs[0].Token != "env-arr-token" || c.Arrs[1].Token != "env-radarr-token" ||
+	if c.Profiles[0].Arr.APIKey != "env-arr-token" || c.Profiles[1].Arr.APIKey != "env-radarr-token" ||
 		c.Debrids[0].APIKey != "env-debrid-key" || c.Usenet.Providers[0].Password != "env-usenet-pass" {
-		t.Fatalf("env overrides not in effect: %+v %+v %+v", c.Arrs, c.Debrids, c.Usenet.Providers)
+		t.Fatalf("env overrides not in effect: %+v %+v %+v", c.Profiles, c.Debrids, c.Usenet.Providers)
 	}
 	if saveErr := c.Save(); saveErr != nil {
 		t.Fatal(saveErr)
 	}
-	if c.Arrs[0].Token != "env-arr-token" || c.Debrids[0].APIKey != "env-debrid-key" {
+	if c.Profiles[0].Arr.APIKey != "env-arr-token" || c.Debrids[0].APIKey != "env-debrid-key" {
 		t.Fatal("Save changed the running configuration")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "config.json"))
@@ -232,9 +235,9 @@ func TestSaveNeverWritesEnvOverrides(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reloaded.Arrs[1].Name != "radarr" || reloaded.Arrs[1].Token != "env-radarr-token" ||
+	if reloaded.Profiles[1].Name != "Radarr 4K" || reloaded.Profiles[1].Arr.APIKey != "env-radarr-token" ||
 		reloaded.Debrids[0].APIKey != "env-debrid-key" {
-		t.Fatalf("reload lost the env overrides: %+v %+v", reloaded.Arrs, reloaded.Debrids)
+		t.Fatalf("reload lost the env overrides: %+v %+v", reloaded.Profiles, reloaded.Debrids)
 	}
 }
 

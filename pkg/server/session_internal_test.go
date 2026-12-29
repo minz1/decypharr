@@ -9,7 +9,7 @@ import (
 	"github.com/gorilla/sessions"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 func TestCredentialChangesInvalidateBrowserSessions(t *testing.T) {
@@ -17,7 +17,7 @@ func TestCredentialChangesInvalidateBrowserSessions(t *testing.T) {
 	for _, change := range []string{"password", "token", "mode"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
-			store := managertest.Store(t, func(cfg *config.Config) { cfg.UseAuth = true })
+			store := servicetest.Config(t, func(cfg *config.Config) { cfg.UseAuth = true })
 			cfg := store.Get()
 			body := storeInitialCredentials(t, cfg, change)
 			s := &Server{config: store, cookie: sessions.NewCookieStore([]byte(cfg.SecretKey()))}
@@ -89,7 +89,7 @@ func changeCredentials(t *testing.T, s *Server, cfg *config.Config, change strin
 
 func TestLogoutClearsSession(t *testing.T) {
 	t.Parallel()
-	store := managertest.Store(t, func(cfg *config.Config) { cfg.UseAuth = true })
+	store := servicetest.Config(t, func(cfg *config.Config) { cfg.UseAuth = true })
 	cfg := store.Get()
 	body := storeInitialCredentials(t, cfg, "password")
 	s := &Server{config: store, cookie: sessions.NewCookieStore([]byte(cfg.SecretKey()))}

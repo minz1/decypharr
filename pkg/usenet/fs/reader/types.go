@@ -6,7 +6,7 @@ import (
 	"time"
 
 	appconfig "github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 )
 
 // SegmentMeta holds metadata for a single Usenet segment.
@@ -24,8 +24,8 @@ type SegmentMeta struct {
 	SegmentDataStart int64 // Offset within decoded data where actual file data begins
 }
 
-// NewSegmentMeta creates a SegmentMeta from a storage.NZBSegment.
-func NewSegmentMeta(seg storage.NZBSegment) SegmentMeta {
+// NewSegmentMeta creates a SegmentMeta from a meta.Segment.
+func NewSegmentMeta(seg meta.Segment) SegmentMeta {
 	return SegmentMeta{
 		MessageID:        seg.MessageID,
 		Number:           seg.Number,
@@ -36,8 +36,8 @@ func NewSegmentMeta(seg storage.NZBSegment) SegmentMeta {
 	}
 }
 
-// NewSegmentMetaSlice converts a slice of storage.NZBSegment to []SegmentMeta.
-func NewSegmentMetaSlice(segments []storage.NZBSegment) []SegmentMeta {
+// NewSegmentMetaSlice converts a slice of meta.Segment to []SegmentMeta.
+func NewSegmentMetaSlice(segments []meta.Segment) []SegmentMeta {
 	result := make([]SegmentMeta, len(segments))
 	for i, seg := range segments {
 		result[i] = NewSegmentMeta(seg)

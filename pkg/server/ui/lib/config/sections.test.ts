@@ -10,7 +10,7 @@ describe("the settings sections", () => {
     expect([...BODY_ORDER].toSorted()).toStrictEqual(sections.map((section) => section.prefix).toSorted());
   });
 
-  it("assembles nested sections in config.js's key order", () => {
+  it("assembles nested sections in the body order", () => {
     const body = assembleSettings(
       collectedFor({ "": { log_level: "info" }, mount: { type: "dfs", mount_path: "/mnt" } }),
     );
@@ -20,8 +20,7 @@ describe("the settings sections", () => {
         "log_level",
         "virtual_folders",
         "debrids",
-        "arrs",
-        "queue_cleanup",
+        "profiles",
         "mount",
         "nfs",
         "smb",
@@ -31,7 +30,6 @@ describe("the settings sections", () => {
         "repair",
         "prune",
         "strm",
-        "hearsay",
       ],
       mount: {
         type: "dfs",

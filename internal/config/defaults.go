@@ -11,10 +11,8 @@ const (
 	DefaultPort     = "8282"
 	DefaultLogLevel = "info"
 
-	DefaultRateLimit                = "250/minute"
-	DefaultTorrentsRefreshInterval  = "10m"
-	DefaultDownloadsRefreshInterval = "5m"
-	DefaultAutoExpireLinksAfter     = "3d"
+	DefaultRateLimit            = "250/minute"
+	DefaultAutoExpireLinksAfter = "3d"
 
 	DefaultRclonePort = "5572"
 
@@ -39,11 +37,4 @@ func ProviderRateLimit(provider string) string {
 	default:
 		return DefaultRateLimit
 	}
-}
-
-func ProviderRefreshInterval(provider string) string {
-	if provider == "torbox" {
-		return "30m"
-	}
-	return DefaultTorrentsRefreshInterval
 }

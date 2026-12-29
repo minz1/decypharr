@@ -56,7 +56,7 @@
                             </li>
                             <li>
                                 <a href="{{.URLBase}}repair"
-                                   class="{{if or (eq .Page "repair") (eq .Page "reacquire")}}menu-active{{end}}">
+                                   class="{{if eq .Page "repair"}}menu-active{{end}}">
                                     <i class="bi bi-wrench-adjustable text-accent"></i>Repair
                                 </a>
                             </li>
@@ -109,7 +109,7 @@
                         </li>
                         <li>
                             <a href="{{.URLBase}}repair"
-                               class="{{if or (eq .Page "repair") (eq .Page "reacquire")}}menu-active{{end}} tooltip tooltip-bottom"
+                               class="{{if eq .Page "repair"}}menu-active{{end}} tooltip tooltip-bottom"
                                data-tip="Repair Media">
                                 <i class="bi bi-wrench-adjustable"></i>
                                 <span class="hidden xl:inline">Repair</span>
@@ -172,8 +172,6 @@
                     {{ template "download" . }}
                 {{ else if eq .Page "repair" }}
                     {{ template "repair" . }}
-                {{ else if eq .Page "reacquire" }}
-                    {{ template "reacquire" . }}
                 {{ else if eq .Page "stats" }}
                     {{ template "stats" . }}
                 {{ else if eq .Page "config" }}

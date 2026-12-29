@@ -7,7 +7,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 )
 
 // A slow segment holds back writing, not fetching: without a bound every
@@ -18,10 +18,10 @@ func TestDownloadSegmentsBoundsReadAhead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const workers, total = 2, 200
 		window := workers * downloadWindowPerWorker
-		segments := make([]storage.NZBSegment, total)
+		segments := make([]meta.Segment, total)
 		release := make(chan struct{})
 		var fetched atomic.Int64
-		fetch := func(_ context.Context, idx int, _ storage.NZBSegment) segmentResult {
+		fetch := func(_ context.Context, idx int, _ meta.Segment) segmentResult {
 			fetched.Add(1)
 			if idx == 0 {
 				<-release

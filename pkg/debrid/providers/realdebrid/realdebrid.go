@@ -1155,7 +1155,7 @@ func (r *RealDebrid) GetAvailableSlots(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("realdebrid API error: Status: %d", status)
 	}
 
-	return data.TotalSlots - data.ActiveSlots - r.config.MinimumFreeSlot, nil
+	return data.TotalSlots - data.ActiveSlots, nil
 }
 
 func (r *RealDebrid) AccountManager() *account.Manager {

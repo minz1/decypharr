@@ -18,7 +18,7 @@ func TestDecryptedDownloadWaitsForTheSpeedCap(t *testing.T) {
 	r := newRetryRig(t, nntp.WithBandwidth(limiter))
 	r.addArticle()
 	r.u.prefetchSize = 0
-	file, err := r.u.getFile("nzb", retryFile)
+	file, err := r.u.resolve(r.source)
 	if err != nil {
 		t.Fatal(err)
 	}

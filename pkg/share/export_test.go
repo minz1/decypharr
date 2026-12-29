@@ -14,14 +14,13 @@ import (
 
 func TestExportServesThroughCache(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
-	addEntry(t, mgr, "Example Show", map[string]int64{"Season 01/Episode 01.mkv": 100})
+	shown := testLibrary(t, "Example Show", map[string]int64{"Season 01/Episode 01.mkv": 100})
 
 	enabled := true
 	dir := filepath.Join(t.TempDir(), "share-cache")
 	export, err := NewExport(
 		task.NewRoot(t.Context(), "test", zerolog.Nop()),
-		mgr,
+		shown,
 		config.ShareCache{Enabled: &enabled, Dir: dir, MaxSize: "1GB"},
 		zerolog.Nop(),
 	)
@@ -58,12 +57,11 @@ func TestExportServesThroughCache(t *testing.T) {
 // The cache is opt-in, so an unset config must not touch the disk.
 func TestExportWithoutCache(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
-	addEntry(t, mgr, "Example Show", map[string]int64{"a.mkv": 1})
+	shown := testLibrary(t, "Example Show", map[string]int64{"a.mkv": 1})
 
 	dir := filepath.Join(t.TempDir(), "share-cache")
 	group := task.NewRoot(t.Context(), "test", zerolog.Nop())
-	export, err := NewExport(group, mgr, config.ShareCache{Dir: dir}, zerolog.Nop())
+	export, err := NewExport(group, shown, config.ShareCache{Dir: dir}, zerolog.Nop())
 	if err != nil {
 		t.Fatal(err)
 	}

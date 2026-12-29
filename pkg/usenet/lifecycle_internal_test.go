@@ -14,9 +14,9 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/meta"
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 const lifecycleStopBudget = 30 * time.Second
@@ -92,11 +92,6 @@ func (s *stallingServer) serve(conn net.Conn) {
 // one provider on port and maxConns scheduler workers.
 func newLifecycleUsenet(t *testing.T, port, maxConns int) (*Usenet, *task.Group) {
 	t.Helper()
-	return newLifecycleUsenetLogged(t, port, maxConns, logger.Discard())
-}
-
-func newLifecycleUsenetLogged(t *testing.T, port, maxConns int, logs *logger.Factory) (*Usenet, *task.Group) {
-	t.Helper()
 	loaded, err := config.Load(t.TempDir(), config.MapEnv(nil))
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +105,7 @@ func newLifecycleUsenetLogged(t *testing.T, port, maxConns int, logs *logger.Fac
 	}
 	root := task.NewRoot(t.Context(), "test", zerolog.Nop())
 	t.Cleanup(func() { stopLifecycleGroup(t, root) })
-	u, newErr := New(root, store, logs)
+	u, newErr := New(root, store.Get(), testManifests(t), logger.Discard())
 	if newErr != nil {
 		t.Fatal(newErr)
 	}
@@ -127,45 +122,39 @@ func stopLifecycleGroup(t *testing.T, g *task.Group) {
 }
 
 // addLifecycleFile stores an NZB with one plain file of segs 1000-byte segments.
-func addLifecycleFile(t *testing.T, u *Usenet, id, name string, segs int) {
+func addLifecycleFile(t *testing.T, u *Usenet, id, name string, segs int) Source {
 	t.Helper()
-	file := storage.NZBFile{NzbID: id, Name: name, Size: int64(segs) * 1000}
+	file := meta.File{Name: name, Size: int64(segs) * 1000}
 	for i := range segs {
 		off := int64(i) * 1000
-		file.Segments = append(file.Segments, storage.NZBSegment{
+		file.Segments = append(file.Segments, meta.Segment{
 			Number: i + 1, MessageID: fmt.Sprintf("<%s-%d@stall>", id, i), Bytes: 1000,
 			StartOffset: off, EndOffset: off + 999,
 		})
 	}
-	if err := u.nzbStorage.AddNZB(&storage.NZB{ID: id, Name: id, Files: []storage.NZBFile{file}}); err != nil {
-		t.Fatal(err)
-	}
+	return addManifest(t, u.manifests, id, file)
 }
 
-func TestStreamAfterStopReturnsErrStopped(t *testing.T) {
+func TestOpenAfterStopReturnsErrStopped(t *testing.T) {
 	t.Parallel()
 	srv := startStallingServer(t)
 	u, root := newLifecycleUsenet(t, srv.port, 1)
-	addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
-	u.analyzer = nil // VerifyFileHead then goes through createEntry, the fence under test
+	source := addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
 	stopLifecycleGroup(t, root)
 
 	ctx := t.Context()
-	if err := u.Stream(ctx, "nzb", "movie.mkv", 0, 99, io.Discard); !errors.Is(err, task.ErrStopped) {
-		t.Fatalf("Stream after stop = %v, want task.ErrStopped", err)
-	}
-	if h, err := u.OpenFile(ctx, "nzb", "movie.mkv"); !errors.Is(err, task.ErrStopped) {
+	if h, err := u.OpenFile(ctx, source, RetentionWindow); !errors.Is(err, task.ErrStopped) {
 		if h != nil {
 			_ = h.Close()
 		}
 		t.Fatalf("OpenFile after stop = %v, want task.ErrStopped", err)
 	}
-	file := storage.NZBFile{
+	file := meta.File{
 		Name: "movie.mkv", Size: 2000,
-		Segments: []storage.NZBSegment{{Number: 1, MessageID: "<v@stall>", Bytes: 2000, EndOffset: 1999}},
+		Segments: []meta.Segment{{Number: 1, MessageID: "<v@stall>", Bytes: 2000, EndOffset: 1999}},
 	}
-	if err := u.VerifyFileHead(ctx, &file); !errors.Is(err, task.ErrStopped) {
-		t.Fatalf("VerifyFileHead after stop = %v, want task.ErrStopped", err)
+	if _, err := u.createEntry(&file, 0, RetentionWindow); !errors.Is(err, task.ErrStopped) {
+		t.Fatalf("createEntry after stop = %v, want task.ErrStopped", err)
 	}
 	if n := u.fs.Size(); n != 0 {
 		t.Fatalf("%d entries in the map after stop", n)
@@ -181,15 +170,15 @@ func TestExistingEntryAfterWorkStopReturnsErrStopped(t *testing.T) {
 	t.Parallel()
 	srv := startStallingServer(t)
 	u, _ := newLifecycleUsenet(t, srv.port, 1)
-	addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
+	source := addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
 
-	h, err := u.OpenFile(t.Context(), "nzb", "movie.mkv")
+	h, err := u.OpenFile(t.Context(), source, RetentionWindow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stopLifecycleGroup(t, u.work)
 
-	entry, err := u.getOrCreateEntry(t.Context(), "nzb", "movie.mkv", configuredRetention(u.streamSettings))
+	entry, err := u.getOrCreateEntry(t.Context(), source, RetentionWindow)
 	if entry != nil {
 		entry.releaseUsed()
 	}
@@ -228,14 +217,14 @@ func TestReleaseAfterRecreateKeepsReplacementRefcount(t *testing.T) {
 	t.Parallel()
 	srv := startStallingServer(t)
 	u, _ := newLifecycleUsenet(t, srv.port, 1)
-	addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
+	source := addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
 
-	a, err := u.OpenFile(t.Context(), "nzb", "movie.mkv")
+	a, err := u.OpenFile(t.Context(), source, RetentionWindow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	u.fs.Clear()
-	b, err := u.OpenFile(t.Context(), "nzb", "movie.mkv")
+	b, err := u.OpenFile(t.Context(), source, RetentionWindow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -265,8 +254,8 @@ func TestUsenetStopUnderLoad(t *testing.T) {
 	var reading sync.WaitGroup
 	for i := range readers {
 		name := fmt.Sprintf("movie-%d.mkv", i)
-		addLifecycleFile(t, u, name, name, 32)
-		h, err := u.OpenFile(t.Context(), name, name)
+		source := addLifecycleFile(t, u, name, name, 32)
+		h, err := u.OpenFile(t.Context(), source, RetentionWindow)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,8 +283,8 @@ func TestUsenetStopLeavesNoTasks(t *testing.T) {
 	t.Parallel()
 	srv := startStallingServer(t)
 	u, root := newLifecycleUsenet(t, srv.port, 2)
-	addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
-	h, err := u.OpenFile(t.Context(), "nzb", "movie.mkv")
+	source := addLifecycleFile(t, u, "nzb", "movie.mkv", 2)
+	h, err := u.OpenFile(t.Context(), source, RetentionWindow)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,5 +1,4 @@
 import { byId, onAction } from "#ui/lib/common/dom";
-import { addArr } from "#ui/lib/config/arrs";
 import {
   copyAPIToken,
   refreshAPIToken,
@@ -7,8 +6,8 @@ import {
   toggleTokenOnly,
   updateAuthSettings,
 } from "#ui/lib/config/auth";
-import { addDebrid, updateArrDebridDropdowns } from "#ui/lib/config/debrids";
-import { addQueueCleanupRow } from "#ui/lib/config/queue-cleanup";
+import { addDebrid } from "#ui/lib/config/debrids";
+import { addProfile, showArrFields } from "#ui/lib/config/profiles";
 import { addUsenetProvider } from "#ui/lib/config/usenet";
 import { previewFolder } from "#ui/lib/config/vf-preview";
 import {
@@ -29,26 +28,23 @@ const onClick = (doc: Document, id: string, action: () => unknown): void => {
 };
 
 const bindCards = (doc: Document): void => {
-  const debrids = byId("debridConfigs", HTMLElement, doc);
-  onAction(debrids, "click", {
-    "remove-debrid": (target) => {
-      target.closest(".debrid-config")?.remove();
-      updateArrDebridDropdowns(doc);
-    },
+  onAction(byId("debridConfigs", HTMLElement, doc), "click", {
+    "remove-debrid": (target) => target.closest(".debrid-config")?.remove(),
   });
-  onAction(debrids, "focusout", {
-    "debrid-name": () => {
-      updateArrDebridDropdowns(doc);
-    },
+  const profiles = byId("profileConfigs", HTMLElement, doc);
+  onAction(profiles, "click", {
+    "remove-profile": (target) => target.closest(".profile-config")?.remove(),
   });
-  onAction(byId("arrConfigs", HTMLElement, doc), "click", {
-    "remove-arr": (target) => target.closest(".arr-config")?.remove(),
+  onAction(profiles, "change", {
+    "arr-type": (target) => {
+      const card = target.closest(".profile-config");
+      if (card !== null) {
+        showArrFields(card);
+      }
+    },
   });
   onAction(byId("usenetProviders", HTMLElement, doc), "click", {
     "remove-provider": (target) => target.closest(".usenet-provider")?.remove(),
-  });
-  onAction(byId("queueCleanupCustom", HTMLElement, doc), "click", {
-    "remove-rule": (target) => target.closest(".queue-cleanup-custom-row")?.remove(),
   });
 };
 
@@ -94,17 +90,14 @@ const bindAddButtons = (doc: Document): void => {
   onClick(doc, "addDebridBtn", () => {
     addDebrid(doc, {}, true);
   });
-  onClick(doc, "addArrBtn", () => {
-    addArr(doc, {}, true);
+  onClick(doc, "addProfileBtn", () => {
+    addProfile(doc, {}, true);
   });
   onClick(doc, "addVirtualFolderBtn", () => {
     addVirtualFolder(doc);
   });
   onClick(doc, "addUsenetProviderBtn", () => {
     addUsenetProvider(doc, {}, true);
-  });
-  onClick(doc, "addQueueCleanupRuleBtn", () => {
-    addQueueCleanupRow(doc);
   });
 };
 

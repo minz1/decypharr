@@ -9,16 +9,28 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/runtime"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 )
+
+func testConfig(t *testing.T) *config.Store {
+	t.Helper()
+	loaded, err := config.Load(t.TempDir(), config.MapEnv(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config.NewStore(loaded)
+}
 
 // Generated files (version.txt) are served as nosniff attachments, with
 // range and conditional-request support.
 func TestHandleDownloadServesGeneratedContent(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
-	h := NewHandler(mgr, store, zerolog.Nop())
-	info, _ := mgr.GetEntryChildren("version.txt")
+	shown := librarytest.New(t)
+	h := NewHandler(shown, testConfig(t), zerolog.Nop())
+	info, _ := shown.GetEntryChildren("version.txt")
 	if info == nil || info.IsRemote() {
 		t.Fatalf("version.txt = %+v, want generated content", info)
 	}
@@ -51,5 +63,38 @@ func TestHandleDownloadServesGeneratedContent(t *testing.T) {
 	h.handleDownload(info, w, conditional)
 	if w.Code != http.StatusNotModified {
 		t.Fatalf("conditional GET = %d, want 304", w.Code)
+	}
+}
+
+func TestDeleteAnswersWhatTheLibrarySaid(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		refusal error
+		want    int
+	}{
+		"removed": {want: http.StatusNoContent},
+		"in use":  {refusal: runtime.ErrItemInUse, want: http.StatusConflict},
+		"gone":    {refusal: runtime.ErrNoLibraryItem, want: http.StatusNotFound},
+		"broken":  {refusal: io.ErrUnexpectedEOF, want: http.StatusInternalServerError},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			shown, shelf := librarytest.Open(
+				t,
+				library.Config{},
+				librarytest.Item("hash", "Movie", librarytest.File("a.mkv", 1)),
+			)
+			shelf.Refuse(tc.refusal)
+			info, err := shown.GetTorrentEntry("Movie")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			h := NewHandler(shown, testConfig(t), zerolog.Nop())
+			h.handler(info, nil, w, httptest.NewRequest(http.MethodDelete, "/__all__/Movie", nil))
+			if w.Code != tc.want {
+				t.Errorf("DELETE = %d, want %d", w.Code, tc.want)
+			}
+		})
 	}
 }

@@ -10,20 +10,18 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
 )
 
 // The server's whole drain has a slice of the stop budget of its own. A handler that ignores the forced close
-// cannot hold the shutdown to the generation's stop deadline, which would leave the manager no time to stop.
+// cannot hold the shutdown to the generation's stop deadline, which would leave the service no time to stop.
 func TestShutdownFitsItsSliceOfTheStopBudget(t *testing.T) {
 	t.Parallel()
 	addr, port := freeAddr(t)
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	svc, _ := testService(t, func(cfg *config.Config) {
 		cfg.BindAddress = "127.0.0.1"
 		cfg.Port = port
 	})
-	srv := New(t.Context(), mgr, store, logger.Discard(), nil)
+	srv := testServer(t, svc)
 	srv.shutdownGrace = 50 * time.Millisecond
 	srv.drainSlice = 300 * time.Millisecond
 	// The stop deadline is far away: only the server's own slice can end the wait.

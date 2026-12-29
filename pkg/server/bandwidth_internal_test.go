@@ -12,38 +12,38 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 func TestSavedSpeedCapAppliesWithoutARestart(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	svc, store := testService(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	want := store.Get().GetMaxDownloadSpeed()
-	if got := mgr.Bandwidth().Limit(); want == 0 || got != want {
+	if got := svc.Bandwidth.Limit(); want == 0 || got != want {
 		t.Fatalf("cap at start = %d, want %d", got, want)
 	}
 
 	if postConfig(t, server, []byte(`{"max_download_speed":"20MB"}`)) {
 		t.Fatal("changing the speed cap restarted services")
 	}
-	if got := mgr.Bandwidth().Limit(); got != 2*want {
+	if got := svc.Bandwidth.Limit(); got != 2*want {
 		t.Fatalf("cap after the save = %d, want %d", got, 2*want)
 	}
 
 	if postConfig(t, server, []byte(`{"max_download_speed":""}`)) {
 		t.Fatal("removing the speed cap restarted services")
 	}
-	if got := mgr.Bandwidth().Limit(); got != 0 {
+	if got := svc.Bandwidth.Limit(); got != 0 {
 		t.Fatalf("cap after it was removed = %d, want 0", got)
 	}
 }
 
 func TestInvalidSpeedCapIsRefused(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
-	before := mgr.Bandwidth().Limit()
+	svc, store := testService(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
+	before := svc.Bandwidth.Limit()
 	response := httptest.NewRecorder()
 	server.handleUpdateConfig(
 		response,
@@ -52,15 +52,15 @@ func TestInvalidSpeedCapIsRefused(t *testing.T) {
 	if response.Code != http.StatusBadRequest {
 		t.Fatalf("POST status = %d, want 400", response.Code)
 	}
-	if got := mgr.Bandwidth().Limit(); got != before || store.Get().MaxDownloadSpeed != "10MB" {
+	if got := svc.Bandwidth.Limit(); got != before || store.Get().MaxDownloadSpeed != "10MB" {
 		t.Fatalf("cap = %d (%q), want it unchanged", got, store.Get().MaxDownloadSpeed)
 	}
 }
 
 func TestOldConnectionSettingSavesWithoutARestart(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	svc, store := testService(t, nil)
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	processing := store.Get().Usenet.ProcessingMaxConnections
 	if postConfig(t, server, []byte(`{"usenet":{"max_connections":40}}`)) {
 		t.Fatal("the retired usenet.max_connections restarted services")
@@ -72,7 +72,7 @@ func TestOldConnectionSettingSavesWithoutARestart(t *testing.T) {
 
 func TestSetupAcceptsTheRetiredReaderConnections(t *testing.T) {
 	t.Parallel()
-	store := managertest.Store(t, nil)
+	store := servicetest.Config(t, nil)
 	server := newTestServer(t, store)
 	server.SetRestartFunc(func() {})
 	body := `{"auth":{"username":"admin","password":"secret"},` +
@@ -98,8 +98,8 @@ func TestSetupAcceptsTheRetiredReaderConnections(t *testing.T) {
 
 func TestOlderSaveDoesNotRestoreItsSpeedCap(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	svc, store := testService(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	save := func(speed string) (config.Config, *config.Config) {
 		t.Helper()
 		before := *store.Get()
@@ -120,15 +120,15 @@ func TestOlderSaveDoesNotRestoreItsSpeedCap(t *testing.T) {
 	if err := server.applyLiveConfig(&olderBefore, older); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mgr.Bandwidth().Limit(), newer.GetMaxDownloadSpeed(); got != want {
+	if got, want := svc.Bandwidth.Limit(), newer.GetMaxDownloadSpeed(); got != want {
 		t.Fatalf("cap after the older save was applied last = %d, want %d", got, want)
 	}
 }
 
 func TestConcurrentSavesLeaveThePublishedSpeedCap(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	svc, store := testService(t, func(cfg *config.Config) { cfg.MaxDownloadSpeed = "10MB" })
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	var saves sync.WaitGroup
 	for i := range 8 {
 		body := fmt.Appendf(nil, `{"max_download_speed":"%dMB"}`, 20+i)
@@ -144,7 +144,7 @@ func TestConcurrentSavesLeaveThePublishedSpeedCap(t *testing.T) {
 		})
 	}
 	saves.Wait()
-	if got, want := mgr.Bandwidth().Limit(), store.Get().GetMaxDownloadSpeed(); got != want {
+	if got, want := svc.Bandwidth.Limit(), store.Get().GetMaxDownloadSpeed(); got != want {
 		t.Fatalf("live cap = %d, want the published %d", got, want)
 	}
 }

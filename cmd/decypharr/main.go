@@ -10,12 +10,14 @@ import (
 	"github.com/sirrobot01/decypharr/internal/config"
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/mount"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs"
 	"github.com/sirrobot01/decypharr/pkg/mount/external"
 	"github.com/sirrobot01/decypharr/pkg/mount/rclone"
 	"github.com/sirrobot01/decypharr/pkg/server"
 	"github.com/sirrobot01/decypharr/pkg/server/webdav"
+	"github.com/sirrobot01/decypharr/pkg/service"
 	"github.com/sirrobot01/decypharr/pkg/share"
 	"github.com/sirrobot01/decypharr/pkg/version"
 )
@@ -60,14 +62,12 @@ func Start(ctx context.Context, dataDir string) error {
 // buildServices starts one generation's services as children of gen.root.
 // Children stop newest first, so they are created in dependency order:
 //
-//	manager → http → mount{run, stopping} → share{export, nfs, smb}
+//	service → http → mount{run, stopping} → share{export, nfs, smb}
 //
-// The share servers read through the manager, so they stop first; then the
-// mount, whose "stopping" child closes the mount gate and arms the mount's
-// 8s slice before the mount's own stop begins; then the server, and the
-// manager last. A stopping mount therefore never fails a grab: the manager's
-// mount-dependent steps end resumable on the gate. Before the mount stops,
-// the server has not stopped, so the HTTP API is still served.
+// The share servers read through the library, so they stop first; then the
+// mount, whose "stopping" child arms the mount's 8s slice before the mount's
+// own stop begins; then the server; the service, which holds the grab actors
+// and the stores, stops last.
 func buildServices(gen *generation, cfg *config.Config, logs *logger.Factory) (func(), error) {
 	root := gen.root
 	store := config.NewStore(cfg)
@@ -77,7 +77,7 @@ func buildServices(gen *generation, cfg *config.Config, logs *logger.Factory) (f
 		runtime.GC() // refresh GC once the generation is gone
 	}
 
-	mgr, err := manager.New(root.Child("manager"), store, logs)
+	svc, err := service.Start(root.Child("service"), store, logs)
 	if err != nil {
 		return cleanup, err
 	}
@@ -95,39 +95,33 @@ func buildServices(gen *generation, cfg *config.Config, logs *logger.Factory) (f
 +-------------------------------------------------------+
 `, version.GetInfo(), cfg.LogLevel)
 
-	installMount(mgr, cfg, logs)
-	gate := manager.NewMountGate(logs.New("mount"))
-	mgr.SetMountGate(gate)
+	svc.SetMount(newMount(svc, cfg, logs))
 	shares := &shareStates{}
-	srv := server.New(mgr.Context(), mgr, store, logs, shares.accessState())
-	srv.SetRestartFunc(gen.RequestRestart)
-	srv.SetTaskSnapshot(root.Snapshot)
-	srv.SetRefusals(refusals(gen, mgr))
-	srv.SetStopContext(gen.stopContext)
-	gen.WaitReady(mgr.IsReady())
-	gen.OnRestartRejected(func(cause error) { store.MarkRestartFailed(cause) })
-
-	// A start step that fails fails the manager's group, and with it the
-	// generation. The mount group starts the mount once the manager is ready;
-	// a mount that fails to start is logged and the generation goes on.
-	if err = mgr.Start(); err != nil {
+	srv, err := server.New(root.Context(), svc, logs, shares.accessState())
+	if err != nil {
 		return cleanup, err
 	}
+	srv.SetRestartFunc(gen.RequestRestart)
+	srv.SetTaskSnapshot(root.Snapshot)
+	srv.SetActorSnapshot(svc.Runtime.Actors)
+	srv.SetRefusals(refusals(gen, svc))
+	srv.SetStopContext(gen.stopContext)
+	gen.OnRestartRejected(func(cause error) { store.MarkRestartFailed(cause) })
+
 	if err = srv.Start(root.Child("http")); err != nil {
 		return cleanup, err
 	}
-	mm, mountLog := mgr.MountManager(), logs.New("mount")
-	if err = startMountGroup(root, mm, mgr.IsReady(), gate, slice, srv.Stopped(), mountLog); err != nil {
+	if err = startMountGroup(root, svc.Mount(), slice, srv.Stopped(), logs.New("mount")); err != nil {
 		return cleanup, err
 	}
-	return cleanup, startShares(root.Child("share"), shares, mgr, cfg, logs)
+	return cleanup, startShares(root.Child("share"), shares, svc.Library, cfg, logs)
 }
 
-// refusals lists every state machine's refused illegal moves: the manager's
+// refusals lists every state machine's refused illegal moves: the service's
 // machines, its mount's, and the generation's own.
-func refusals(gen *generation, mgr interface{ Refusals() map[string]uint64 }) func() map[string]uint64 {
+func refusals(gen *generation, svc interface{ Refusals() map[string]uint64 }) func() map[string]uint64 {
 	return func() map[string]uint64 {
-		out := mgr.Refusals()
+		out := svc.Refusals()
 		out["generation"] = gen.Refused()
 		return out
 	}
@@ -139,17 +133,17 @@ func refusals(gen *generation, mgr interface{ Refusals() map[string]uint64 }) fu
 // delete the first one's files. Each started server's group is recorded in
 // states for the stats collector.
 func startShares(
-	g *task.Group, states *shareStates, mgr *manager.Manager, cfg *config.Config, logs *logger.Factory,
+	g *task.Group, states *shareStates, catalog *library.Library, cfg *config.Config, logs *logger.Factory,
 ) error {
 	if !cfg.NFS.Enabled && !cfg.SMB.Enabled {
 		return nil
 	}
-	export, err := share.NewExport(g.Child("export"), mgr, cfg.ShareCache, logs.New("share"))
+	export, err := share.NewExport(g.Child("export"), catalog, cfg.ShareCache, logs.New("share"))
 	if err != nil {
 		return err
 	}
 	if cfg.NFS.Enabled {
-		nfs := share.NewNFS(mgr, export, cfg.NFS, cfg.Dir(), logs.New("nfs"))
+		nfs := share.NewNFS(catalog, export, cfg.NFS, cfg.Dir(), logs.New("nfs"))
 		group := g.Child("nfs")
 		states.setNFS(group)
 		if err = group.GoCritical("serve", nfs.Start); err != nil {
@@ -157,7 +151,7 @@ func startShares(
 		}
 	}
 	if cfg.SMB.Enabled {
-		smb := share.NewSMB(mgr, export, cfg.SMB, logs.New("smb"))
+		smb := share.NewSMB(export, cfg.SMB, logs.New("smb"))
 		group := g.Child("smb")
 		states.setSMB(group)
 		if err = group.GoCritical("serve", smb.Start); err != nil {
@@ -167,24 +161,20 @@ func startShares(
 	return nil
 }
 
-// installMount gives the manager the mount manager the configuration asks
-// for. It is passed as is: the HTTP API finds the DFS cache operations by type
-// assertion on it, so it must not be wrapped.
-func installMount(mgr *manager.Manager, cfg *config.Config, logs *logger.Factory) {
-	mgr.SetMountManager(createMountManager(mgr, cfg, logs))
-}
-
-func createMountManager(mgr *manager.Manager, cfg *config.Config, logs *logger.Factory) manager.MountManager {
+// newMount builds the mount manager the configuration asks for. It is handed
+// over as is: the HTTP API finds the DFS cache operations by type assertion on
+// it, so it must not be wrapped.
+func newMount(svc *service.Service, cfg *config.Config, logs *logger.Factory) mount.Manager {
 	switch cfg.Mount.Type {
 	case config.MountTypeRclone:
-		return rclone.NewManager(mgr, cfg, logs.New("rclone"))
+		return rclone.NewManager(svc.TLS, cfg, logs.New("rclone"))
 	case config.MountTypeDFS:
-		return dfs.NewManager(mgr, cfg, logs)
+		return dfs.NewManager(svc.Library, cfg, logs)
 	case config.MountTypeExternalRclone:
-		return external.NewManager(mgr, cfg, logs.New("external"))
+		return external.NewManager(svc.TLS, cfg, logs.New("external"))
 	case config.MountTypeNone:
-		return manager.NewStubMountManager()
-	default: // unset
-		return manager.NewStubMountManager()
+		return mount.None()
+	default:
+		return mount.None()
 	}
 }

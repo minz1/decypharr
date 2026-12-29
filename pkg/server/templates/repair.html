@@ -1,6 +1,5 @@
 {{ define "repair" }}
     <div class="space-y-6">
-        {{ template "repair_tabs" . }}
         {{ if .SetupError }}
             <div role="alert" class="alert alert-warning">
                 <i class="bi bi-exclamation-triangle text-xl"></i>
@@ -38,16 +37,6 @@
                             <i class="bi bi-bug mr-1"></i>View broken
                             <span id="brokenCountBadge" class="badge badge-error badge-sm ml-1 hidden">0</span>
                         </button>
-                        <button id="fixBrokenBtn"
-                                class="btn btn-error btn-outline btn-sm w-full sm:w-auto"
-                                title="Trigger Arr delete + re-search on currently broken entries">
-                            <i class="bi bi-bandaid mr-1"></i>Fix broken
-                        </button>
-                        <button id="clearStateBtn"
-                                class="btn btn-warning btn-outline btn-sm w-full sm:w-auto"
-                                title="Clear persisted repair state locally">
-                            <i class="bi bi-eraser mr-1"></i>Clear State
-                        </button>
                         <button id="stopRunBtn"
                                 class="btn btn-warning btn-sm w-full sm:w-auto"
                                 disabled>
@@ -55,16 +44,15 @@
                         </button>
                     </div>
                 </div>
-                <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-3 mt-4"
-                     id="healthCountsGrid">
+                <div class="grid grid-cols-2 gap-3 mt-4" id="healthCountsGrid">
                     <!-- filled by JS -->
                 </div>
                 <div id="activeRunPanel" class="mt-4 hidden bg-base-200/60 rounded-lg p-4">
-                    <div class="flex flex-col gap-3 mb-3">
+                    <div class="flex flex-col gap-3">
                         <div class="flex flex-wrap items-center gap-2">
                             <div class="font-medium">
                                 <i class="bi bi-arrow-repeat animate-spin mr-1"></i>
-                                Sweep in progress
+                                Repair run in progress
                             </div>
                             <span class="badge badge-ghost" id="activeRunStage">-</span>
                         </div>
@@ -79,57 +67,7 @@
                             </div>
                         </div>
                     </div>
-                    <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-sm"
-                         id="activeRunStats">
-                        <!-- filled by JS -->
-                    </div>
                 </div>
-            </div>
-        </div>
-        <!-- Targeted recheck (by Arr media id) -->
-        <div class="card bg-base-100 shadow-xl">
-            <div class="card-body">
-                <h3 class="card-title text-xl">
-                    <i class="bi bi-bullseye mr-2 text-primary"></i>Recheck a specific media
-                </h3>
-                <p class="text-sm opacity-70 mt-1">
-                    Targeted one-off check by Arr media id (Sonarr series id, Radarr movie id, tvdb / tmdb id).
-                    Useful when something failed to play and you only want to re-verify that one show or movie.
-                </p>
-                <form id="recheckMediaForm"
-                      class="grid grid-cols-1 md:grid-cols-12 gap-3 mt-4 items-end">
-                    <div class="form-control md:col-span-3">
-                        <label class="label py-1" for="recheckArr">
-                            <span class="label-text font-medium">Arr <span class="opacity-60 font-normal">(optional)</span></span>
-                        </label>
-                        <select class="select select-bordered" id="recheckArr">
-                            <option value="">Auto-detect</option>
-                        </select>
-                    </div>
-                    <div class="form-control md:col-span-5">
-                        <label class="label py-1" for="recheckMediaId">
-                            <span class="label-text font-medium">Media id</span>
-                        </label>
-                        <input type="text"
-                               class="input input-bordered"
-                               id="recheckMediaId"
-                               placeholder="e.g. 12345"
-                               required>
-                    </div>
-                    <div class="form-control md:col-span-2">
-                        <label class="label cursor-pointer justify-start gap-2 py-1">
-                            <input type="checkbox" class="checkbox checkbox-primary" id="recheckFix">
-                            <span class="label-text">Auto-repair</span>
-                        </label>
-                    </div>
-                    <div class="md:col-span-2">
-                        <button type="submit" class="btn btn-primary w-full" id="recheckMediaBtn">
-                            <i class="bi bi-search-heart mr-1"></i>Recheck
-                        </button>
-                    </div>
-                </form>
-                <div id="recheckMediaResult"
-                     class="mt-4 hidden bg-base-200/60 rounded-lg p-4 text-sm"></div>
             </div>
         </div>
         <!-- Run history -->
@@ -139,16 +77,10 @@
                     <h3 class="card-title text-xl">
                         <i class="bi bi-clock-history mr-2"></i>Run history
                     </h3>
-                    <div class="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto">
-                        <button id="clearHistoryBtn"
-                                class="btn btn-error btn-sm btn-outline w-full sm:w-auto">
-                            <i class="bi bi-trash mr-1"></i>Clear history
-                        </button>
-                        <button id="refreshHistoryBtn"
-                                class="btn btn-outline btn-sm w-full sm:w-auto">
-                            <i class="bi bi-arrow-clockwise mr-1"></i>Refresh
-                        </button>
-                    </div>
+                    <button id="refreshHistoryBtn"
+                            class="btn btn-outline btn-sm w-full sm:w-auto">
+                        <i class="bi bi-arrow-clockwise mr-1"></i>Refresh
+                    </button>
                 </div>
             </div>
             <div class="card-body p-0">
@@ -159,12 +91,14 @@
                                 <th>Started</th>
                                 <th>Trigger</th>
                                 <th>Status</th>
-                                <th>Probed</th>
+                                <th>Checked</th>
                                 <th>Broken</th>
-                                <th>Repaired</th>
-                                <th>Cleared</th>
+                                <th>Files missing</th>
+                                <th>Unknown</th>
+                                <th>Switched</th>
+                                <th>Recovered</th>
                                 <th>Duration</th>
-                                <th>Error</th>
+                                <th>Notes</th>
                             </tr>
                         </thead>
                         <tbody id="runsTableBody">
@@ -173,7 +107,7 @@
                     <div id="noRunsMessage"
                          class="text-center py-12 hidden text-base-content/70">
                         <i class="bi bi-clipboard-x text-3xl block mb-2"></i>
-                        No runs yet.
+                        No runs since the server started.
                     </div>
                 </div>
             </div>
@@ -190,22 +124,10 @@
                 <h3 class="font-bold text-lg flex items-center gap-2 pr-10">
                     <i class="bi bi-play-fill text-primary"></i>Run repair
                 </h3>
-                <p class="text-sm opacity-70 mt-1">Choose how this one-off sweep should probe and act on entries.</p>
+                <p class="text-sm opacity-70 mt-1">Check the library now. A broken item switches to another copy that a provider still holds; otherwise its Arr is asked to find the files again.</p>
             </div>
             <form id="runRepairForm">
                 <div class="divide-y divide-base-200">
-                    <label class="flex cursor-pointer items-start justify-between gap-3 px-4 py-4 hover:bg-base-200/60 sm:gap-4 sm:px-6">
-                        <span class="flex gap-3">
-                            <i class="bi bi-calendar-x text-lg text-primary mt-0.5"></i>
-                            <span>
-                                <span class="block font-medium">Ignore last checked</span>
-                                <span class="block text-sm opacity-70">Probe every selected candidate, including entries checked recently.</span>
-                            </span>
-                        </span>
-                        <input type="checkbox"
-                               class="toggle toggle-primary mt-1"
-                               id="runIgnoreLastChecked">
-                    </label>
                     <div class="px-4 py-4 sm:px-6">
                         <div class="flex gap-3 mb-3">
                             <i class="bi bi-filter-circle text-lg text-primary mt-0.5"></i>
@@ -241,28 +163,6 @@
                             </label>
                         </div>
                     </div>
-                    <label class="flex cursor-pointer items-start justify-between gap-3 px-4 py-4 hover:bg-base-200/60 sm:gap-4 sm:px-6">
-                        <span class="flex gap-3">
-                            <i class="bi bi-file-earmark-check text-lg text-primary mt-0.5"></i>
-                            <span>
-                                <span class="block font-medium">Verify NZB content</span>
-                                <span class="block text-sm opacity-70">Read each media file's head and check for a valid container signature. Finds files whose articles exist but were assembled wrong. Downloads one article per file probed.</span>
-                            </span>
-                        </span>
-                        <input type="checkbox"
-                               class="toggle toggle-primary mt-1"
-                               id="runVerifyContent">
-                    </label>
-                    <label class="flex cursor-pointer items-start justify-between gap-3 px-4 py-4 hover:bg-base-200/60 sm:gap-4 sm:px-6">
-                        <span class="flex gap-3">
-                            <i class="bi bi-bandaid text-lg text-error mt-0.5"></i>
-                            <span>
-                                <span class="block font-medium">Auto-repair</span>
-                                <span class="block text-sm opacity-70">Send broken files through Arr delete and replacement search.</span>
-                            </span>
-                        </span>
-                        <input type="checkbox" class="toggle toggle-primary mt-1" id="runAutoRepair">
-                    </label>
                 </div>
                 <div class="modal-action mt-0 grid grid-cols-2 gap-2 bg-base-200/40 px-4 py-4 sm:flex sm:px-6">
                     <button type="button"
@@ -272,78 +172,6 @@
                             class="btn btn-primary w-full sm:w-auto"
                             id="runRepairSubmitBtn">
                         <i class="bi bi-play-fill mr-1"></i>Run
-                    </button>
-                </div>
-            </form>
-        </div>
-        <form method="dialog" class="modal-backdrop">
-            <button>close</button>
-        </form>
-    </dialog>
-    <!-- Clear state modal -->
-    <dialog id="clearStateModal" class="modal">
-        <div class="modal-box max-w-lg">
-            <form method="dialog">
-                <button class="btn btn-sm btn-circle btn-ghost absolute right-3 top-3"
-                        aria-label="Close">✕</button>
-            </form>
-            <h3 class="font-bold text-lg flex items-center gap-2 mb-4">
-                <i class="bi bi-eraser text-warning"></i>Clear State
-            </h3>
-            <form id="clearStateForm" class="space-y-3">
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2" id="clearStateOptions">
-                    <label class="label cursor-pointer justify-between gap-3 rounded-lg border border-base-300 px-3 py-2">
-                        <span class="label-text">Repairing <span class="badge badge-sm ml-1" data-clear-state-count="repairing">0</span></span>
-                        <input type="checkbox"
-                               class="checkbox checkbox-primary"
-                               name="repair_state"
-                               value="repairing">
-                    </label>
-                    <label class="label cursor-pointer justify-between gap-3 rounded-lg border border-base-300 px-3 py-2">
-                        <span class="label-text">Broken <span class="badge badge-sm ml-1" data-clear-state-count="broken">0</span></span>
-                        <input type="checkbox"
-                               class="checkbox checkbox-primary"
-                               name="repair_state"
-                               value="broken">
-                    </label>
-                    <label class="label cursor-pointer justify-between gap-3 rounded-lg border border-base-300 px-3 py-2">
-                        <span class="label-text">Healthy <span class="badge badge-sm ml-1" data-clear-state-count="healthy">0</span></span>
-                        <input type="checkbox"
-                               class="checkbox checkbox-primary"
-                               name="repair_state"
-                               value="healthy">
-                    </label>
-                    <label class="label cursor-pointer justify-between gap-3 rounded-lg border border-base-300 px-3 py-2">
-                        <span class="label-text">Unknown <span class="badge badge-sm ml-1" data-clear-state-count="unknown">0</span></span>
-                        <input type="checkbox"
-                               class="checkbox checkbox-primary"
-                               name="repair_state"
-                               value="unknown">
-                    </label>
-                    <label class="label cursor-pointer justify-between gap-3 rounded-lg border border-base-300 px-3 py-2">
-                        <span class="label-text">Stale <span class="badge badge-sm ml-1" data-clear-state-count="stale">0</span></span>
-                        <input type="checkbox"
-                               class="checkbox checkbox-primary"
-                               name="repair_state"
-                               value="stale">
-                    </label>
-                    <label class="label cursor-pointer justify-between gap-3 rounded-lg border border-base-300 px-3 py-2">
-                        <span class="label-text">Unsupported <span class="badge badge-sm ml-1" data-clear-state-count="unsupported">0</span></span>
-                        <input type="checkbox"
-                               class="checkbox checkbox-primary"
-                               name="repair_state"
-                               value="unsupported">
-                    </label>
-                </div>
-                <div id="clearStateError" class="text-error text-sm hidden"></div>
-                <div class="modal-action grid grid-cols-2 gap-2 sm:flex">
-                    <button type="button"
-                            class="btn btn-ghost w-full sm:w-auto"
-                            id="clearStateCancelBtn">Cancel</button>
-                    <button type="submit"
-                            class="btn btn-warning w-full sm:w-auto"
-                            id="clearStateSubmitBtn">
-                        <i class="bi bi-eraser mr-1"></i>Clear
                     </button>
                 </div>
             </form>
@@ -372,11 +200,11 @@
                             <th></th>
                             <th>Entry</th>
                             <th>Protocol</th>
+                            <th>Provider</th>
                             <th>Files</th>
                             <th>Broken</th>
                             <th>Reason</th>
-                            <th>Last checked</th>
-                            <th>Last fix</th>
+                            <th>Changed</th>
                             <th class="text-right">Actions</th>
                         </tr>
                     </thead>
@@ -399,17 +227,10 @@
             <button>close</button>
         </form>
     </dialog>
-    {{ template "confirm_dialog" }}
     <template id="repair-health-card">
         <div class="stat bg-base-200 rounded-box p-3">
             <div class="stat-title text-xs capitalize" data-field="label"></div>
             <div class="stat-value text-lg" data-field="value"></div>
-        </div>
-    </template>
-    <template id="repair-run-stat">
-        <div class="bg-base-100 rounded p-2">
-            <div class="text-[10px] opacity-60 uppercase" data-field="label"></div>
-            <div class="font-mono" data-field="value"></div>
         </div>
     </template>
     <template id="repair-history-row">
@@ -421,12 +242,14 @@
                     <td>
                         <span class="badge" data-field="status"></span>
                     </td>
-                    <td data-field="probed"></td>
+                    <td data-field="checked"></td>
                     <td data-field="broken"></td>
-                    <td data-field="repaired"></td>
-                    <td data-field="cleared"></td>
+                    <td data-field="missing"></td>
+                    <td data-field="unknown"></td>
+                    <td data-field="switched"></td>
+                    <td data-field="recovered"></td>
                     <td data-field="duration"></td>
-                    <td class="text-xs text-error" data-field="error"></td>
+                    <td class="text-xs text-error" data-field="note"></td>
                 </tr>
             </tbody>
         </table>
@@ -442,21 +265,16 @@
                     <td>
                         <span class="badge badge-ghost badge-sm" data-field="protocol"></span>
                     </td>
+                    <td class="text-xs" data-field="provider"></td>
                     <td data-field="files"></td>
                     <td class="text-error font-medium" data-field="broken"></td>
                     <td class="text-xs" data-field="reason"></td>
-                    <td class="text-xs" data-field="checked"></td>
-                    <td class="text-xs" data-field="repaired"></td>
+                    <td class="text-xs" data-field="updated"></td>
                     <td class="text-right whitespace-nowrap">
                         <button class="btn btn-xs btn-outline"
-                                data-action="recheck-entry"
-                                data-field="recheck">
+                                data-action="check-entry"
+                                data-field="check">
                             <i class="bi bi-search-heart"></i>
-                        </button>
-                        <button class="btn btn-xs btn-error btn-outline"
-                                data-action="fix-entry"
-                                data-field="fix">
-                            <i class="bi bi-bandaid"></i>
                         </button>
                     </td>
                 </tr>
@@ -477,7 +295,7 @@
                         <th>Reason</th>
                         <th>Size</th>
                         <th>Arr</th>
-                        <th>Ids</th>
+                        <th>Request to find it again</th>
                     </tr>
                 </thead>
                 <tbody data-field="rows">
@@ -493,7 +311,7 @@
                     <td class="text-xs" data-field="reason"></td>
                     <td class="text-xs" data-field="size"></td>
                     <td class="text-xs" data-field="arr"></td>
-                    <td data-field="ids"></td>
+                    <td class="text-xs" data-field="delivery"></td>
                 </tr>
             </tbody>
         </table>

@@ -24,15 +24,13 @@ const generationDrainDeadline = 25 * time.Second
 //
 //	Starting → Serving → Draining → Restarting | Stopped | Failed
 //
-// Starting also moves to Draining (a signal, a restart request or a service
-// failure before the manager is ready) and to Failed (the services could not
-// be built).
+// Starting also moves to Failed (the services could not be built).
 type genState uint8
 
 const (
-	// genStarting: the services are being built and the manager is starting.
+	// genStarting: the services are being built.
 	genStarting genState = iota + 1
-	// genServing: the manager is ready and the listeners are up.
+	// genServing: the services are built and the listeners are up.
 	genServing
 	// genDraining: the services are being stopped, newest first.
 	genDraining
@@ -67,7 +65,7 @@ func (s genState) String() string {
 func (s genState) successors() []genState {
 	switch s {
 	case genStarting:
-		return []genState{genServing, genDraining, genFailed}
+		return []genState{genServing, genFailed}
 	case genServing:
 		return []genState{genDraining}
 	case genDraining:
@@ -97,7 +95,6 @@ type generation struct {
 	// again records a request made while the current one was pending: its
 	// configuration may be newer than the one being loaded.
 	again      bool
-	ready      <-chan struct{}
 	onRejected func(error)
 
 	stopOnce   sync.Once
@@ -168,11 +165,6 @@ func (g *generation) finish(to genState) {
 	}
 	g.transition(to)
 }
-
-// WaitReady sets the channel whose closing means the services are ready to
-// serve. Without it the generation is serving as soon as it is built. Call it
-// from the build function.
-func (g *generation) WaitReady(ready <-chan struct{}) { g.ready = ready }
 
 // OnRestartRejected sets what to tell the owner of the configuration when a
 // requested restart is refused because the next configuration does not load.
@@ -281,7 +273,7 @@ func (s supervisor) run(ctx context.Context) error {
 // end, drains it and says what follows.
 //
 // The task root does not derive from ctx: a signal must not cancel the whole
-// tree at once, because the manager would be stopped while the server still
+// tree at once, because the core service would be stopped while the server still
 // serves requests that use it. The generation is stopped explicitly instead,
 // newest service first, within the drain deadline.
 func (s supervisor) runGeneration(ctx context.Context, cfg *config.Config) outcome {
@@ -364,15 +356,9 @@ func (s supervisor) runGeneration(ctx context.Context, cfg *config.Config) outco
 // owner of the configuration is told, instead of draining into a process that
 // cannot start again.
 func (s supervisor) await(ctx context.Context, gen *generation, log zerolog.Logger) (endKind, *config.Config) {
-	ready := gen.ready
-	if ready == nil {
-		gen.transition(genServing)
-	}
+	gen.transition(genServing)
 	for {
 		select {
-		case <-ready:
-			gen.transition(genServing)
-			ready = nil
 		case <-ctx.Done():
 			return endStop, nil
 		case <-gen.restartRequested():

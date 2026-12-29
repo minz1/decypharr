@@ -11,7 +11,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 type saveReply struct {
@@ -35,8 +35,8 @@ func saveConfig(t *testing.T, server *Server, body string) (*httptest.ResponseRe
 
 func newRestartServer(t *testing.T) (*Server, *atomic.Int32) {
 	t.Helper()
-	mgr, store := managertest.New(t, nil)
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	svc, store := testService(t, nil)
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	var requests atomic.Int32
 	server.SetRestartFunc(func() { requests.Add(1) })
 	return server, &requests
@@ -89,8 +89,8 @@ func TestHotConfigSaveStaysOKWithoutRestart(t *testing.T) {
 // next save asks again.
 func TestRestartThatCannotBeRequestedIsReportedAndRetried(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
+	svc, store := testService(t, nil)
+	server := &Server{service: svc, config: store, logger: zerolog.Nop()}
 	response, reply := saveConfig(t, server, `{"port":"9191"}`)
 	if response.Code != http.StatusOK || reply.Restarted || reply.Restart != "failed" || reply.RestartError == "" {
 		t.Fatalf("status = %d, reply = %+v; want 200, restart=failed and its cause", response.Code, reply)
@@ -137,7 +137,7 @@ func TestGetConfigReportsRestartState(t *testing.T) {
 
 func TestSetupCompleteReturns202AndRequestsRestart(t *testing.T) {
 	t.Parallel()
-	store := managertest.Store(t, nil)
+	store := servicetest.Config(t, nil)
 	server := newTestServer(t, store)
 	var requests atomic.Int32
 	server.SetRestartFunc(func() { requests.Add(1) })

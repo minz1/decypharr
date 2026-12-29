@@ -13,8 +13,9 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/grab"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 // failWriter fails the test with every line the server logs, so a template error reaches the test output.
@@ -34,12 +35,14 @@ type fixturePage struct {
 // settings page's GET /api/config response for the last state.
 func renderFixtures(t *testing.T, urlBase string) (map[string]string, map[string]http.Header, []byte) {
 	t.Helper()
-	store := managertest.Store(t, func(cfg *config.Config) { cfg.URLBase = urlBase })
+	store := servicetest.Config(t, func(cfg *config.Config) { cfg.URLBase = urlBase })
 	s := &Server{
 		config: store, urlBase: urlBase, logger: zerolog.New(failWriter{t}).Level(zerolog.WarnLevel),
 		cookie: sessions.NewCookieStore([]byte("fixtures")),
 	}
 	s.loadUI(testStatic(t))
+	profiles := []profile.Profile{arrProfile("sonarr", "http://sonarr:8989", "token")}
+	s.service, _ = testService(t, func(cfg *config.Config) { cfg.Profiles = profiles })
 	pages := map[string]string{}
 	headers := map[string]http.Header{}
 	render := func(page fixturePage) {
@@ -56,7 +59,8 @@ func renderFixtures(t *testing.T, urlBase string) (map[string]string, map[string
 	update(t, store, func(cfg *config.Config) error {
 		cfg.DownloadFolder = "/downloads"
 		cfg.Debrids = []config.Debrid{{Provider: "realdebrid", Name: "realdebrid", APIKey: "key"}}
-		cfg.Arrs = []config.Arr{{Name: "sonarr", Host: "http://sonarr:8989", Token: "token"}}
+		cfg.Profiles = profiles
+		cfg.Mount.MountPath = "/mnt/decypharr"
 		return nil
 	})
 	render(fixturePage{"register", func(s *Server) http.HandlerFunc { return s.RegisterHandler }})
@@ -66,7 +70,6 @@ func renderFixtures(t *testing.T, urlBase string) (map[string]string, map[string
 		{"index", func(s *Server) http.HandlerFunc { return s.IndexHandler }},
 		{"download", func(s *Server) http.HandlerFunc { return s.DownloadHandler }},
 		{"repair", func(s *Server) http.HandlerFunc { return s.RepairHandler }},
-		{"reacquire", func(s *Server) http.HandlerFunc { return s.ReacquireHandler }},
 		{"config", func(s *Server) http.HandlerFunc { return s.ConfigHandler }},
 		{"stats", func(s *Server) http.HandlerFunc { return s.StatsHandler }},
 		{"browse", func(s *Server) http.HandlerFunc { return s.BrowseHandler }},
@@ -74,13 +77,12 @@ func renderFixtures(t *testing.T, urlBase string) (map[string]string, map[string
 		render(page)
 	}
 	cfg := *store.Get()
-	response, err := json.Marshal(configResponse(cfg, cfg.Arrs))
+	response, err := json.Marshal(configResponse(cfg))
 	if err != nil {
 		t.Fatal(err)
 	}
 	update(t, store, func(cfg *config.Config) error {
 		cfg.Debrids = append(cfg.Debrids, config.Debrid{Provider: "torbox", Name: "torbox", APIKey: "key"})
-		cfg.AlwaysRmTrackerUrls = true
 		return nil
 	})
 	render(fixturePage{"download-options", func(s *Server) http.HandlerFunc { return s.DownloadHandler }})
@@ -173,10 +175,8 @@ func phaseFixture(t *testing.T) []byte {
 		Label string `json:"label"`
 	}
 	rows := make([]row, 0)
-	for _, phase := range grab.AllPhases() {
-		if p := grab.Project(grab.State{Phase: phase}, 0); p.Dashboard {
-			rows = append(rows, row{Phase: phase.String(), Label: p.Label})
-		}
+	for _, phase := range grab.Phases() {
+		rows = append(rows, row{Phase: phase.String(), Label: phaseLabel(phase)})
 	}
 	body, err := json.Marshal(rows)
 	if err != nil {

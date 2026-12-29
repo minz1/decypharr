@@ -18,14 +18,13 @@ interface BootOptions {
 
 const GIB = 1_073_741_824;
 const HALF = 0.5;
-const SPEED = 2048;
 
 const torrent = (hash: string, name: string, category = "sonarr"): Record<string, unknown> => ({
+  id: `id-${name}`,
   info_hash: hash,
   name,
   size: GIB,
   progress: HALF,
-  speed: SPEED,
   category,
   protocol: "torrent",
   active_provider: "realdebrid",

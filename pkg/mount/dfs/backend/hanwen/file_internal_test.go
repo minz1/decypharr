@@ -12,14 +12,14 @@ import (
 	"github.com/hanwen/go-fuse/v2/fuse"
 
 	"github.com/sirrobot01/decypharr/internal/logger"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 )
 
 func TestNewFileUsesMetadataModificationTime(t *testing.T) {
 	t.Parallel()
-	var managerInstance manager.Manager
-	info := managerInstance.RootInfo()
+	info := librarytest.New(t).RootInfo()
 	file := NewFile(nil, &config.FuseConfig{}, info, &logger.RateLimitedLogger{})
 
 	if got := file.modTime(info); !got.Equal(info.ModTime()) {
@@ -30,7 +30,7 @@ func TestNewFileUsesMetadataModificationTime(t *testing.T) {
 func TestRebuiltFileKeepsFallbackTime(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		info := &manager.FileInfo{}
+		info := &library.FileInfo{}
 		var first, second fuse.AttrOut
 		NewFile(nil, &config.FuseConfig{}, info, &logger.RateLimitedLogger{}).Getattr(t.Context(), nil, &first)
 		time.Sleep(1100 * time.Millisecond)

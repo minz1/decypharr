@@ -9,42 +9,28 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	"github.com/sirrobot01/decypharr/pkg/strm"
 )
 
 const testInfohash = "aabbccddeeff00112233445566778899aabbccdd"
 
-// newStreamServer builds the stream routes against a real manager and
-// storage, without the readiness middleware (the manager is never started).
-func newStreamServer(t *testing.T) (*httptest.Server, *storage.Entry, *config.Store) {
+func newStreamServer(t *testing.T) (*httptest.Server, *library.Entry, *config.Store) {
 	t.Helper()
-	m, store := managertest.New(t, nil)
-
-	entry := &storage.Entry{
-		InfoHash: testInfohash,
-		Name:     "Movie.2023",
-		Files: map[string]*storage.File{
-			"Movie.2023.mkv": {Name: "Movie.2023.mkv", Size: 1234, InfoHash: testInfohash},
-		},
-	}
-	if err := m.Storage().AddOrUpdate(entry); err != nil {
-		t.Fatal(err)
-	}
-
-	h := NewHandler(m, store, zerolog.Nop())
+	settings := testConfig(t)
+	item := librarytest.Item(testInfohash, "Movie.2023", librarytest.File("Movie.2023.mkv", 1234))
 	r := chi.NewRouter()
-	r.Get("/stream/{infohash}/{fileID}/{name}", h.handleStream)
-	r.Head("/stream/{infohash}/{fileID}/{name}", h.handleStream)
+	r.Mount("/stream", NewHandler(librarytest.New(t, item), settings, zerolog.Nop()).StreamRoutes())
+	entry, store := library.NewEntry(item), settings
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
 	return srv, entry, store
 }
 
-func streamURL(srv *httptest.Server, entry *storage.Entry, sig string) string {
-	fileID := entry.Files["Movie.2023.mkv"].ID
-	u := srv.URL + "/stream/" + entry.InfoHash + "/" + fileID + "/Movie.2023.mkv"
+func streamURL(srv *httptest.Server, entry *library.Entry, sig string) string {
+	fileID := entry.Files[0].ID
+	u := srv.URL + "/stream/" + entry.ID + "/" + fileID + "/Movie.2023.mkv"
 	if sig != "" {
 		u += "?s=" + sig
 	}
@@ -118,8 +104,8 @@ func TestStreamAuth(t *testing.T) {
 	}
 
 	// Valid signature: accepted.
-	fileID := entry.Files["Movie.2023.mkv"].ID
-	sig := strm.Sign(cfg.Strm.Secret, entry.InfoHash, fileID)
+	fileID := entry.Files[0].ID
+	sig := strm.Sign(cfg.Strm.Secret, entry.ID, fileID)
 	resp, err = http.Head(streamURL(srv, entry, sig))
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +131,7 @@ func TestStreamUnknownIdentity(t *testing.T) {
 	t.Parallel()
 	srv, entry, _ := newStreamServer(t)
 
-	resp, err := http.Head(srv.URL + "/stream/" + entry.InfoHash + "/ffffffffffffffff/x.mkv")
+	resp, err := http.Head(srv.URL + "/stream/" + entry.ID + "/ffffffffffffffff/x.mkv")
 	if err != nil {
 		t.Fatal(err)
 	}

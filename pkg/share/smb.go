@@ -12,31 +12,23 @@ import (
 	"github.com/sirrobot01/facetfs/smb"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager"
 )
 
 // SMBServer serves the library catalog over SMB2/SMB3. Experimental until
 // facetfs's SMB client acceptance matrix (Windows, macOS, Linux) has passed.
 type SMBServer struct {
-	manager *manager.Manager
-	export  *Export
-	config  config.SMB
-	log     zerolog.Logger
+	export *Export
+	config config.SMB
+	log    zerolog.Logger
 }
 
-func NewSMB(mgr *manager.Manager, export *Export, cfg config.SMB, log zerolog.Logger) *SMBServer {
-	return &SMBServer{manager: mgr, export: export, config: cfg, log: log}
+func NewSMB(export *Export, cfg config.SMB, log zerolog.Logger) *SMBServer {
+	return &SMBServer{export: export, config: cfg, log: log}
 }
 
 func (s *SMBServer) Start(ctx context.Context) error {
 	if s.config.Username == "" || s.config.Password == "" {
 		return errors.New("SMB requires a username and password: the server grants no anonymous access")
-	}
-
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-s.manager.IsReady():
 	}
 
 	networks, err := parseNetworks(s.config.AllowedNetworks)

@@ -21,12 +21,11 @@ import (
 )
 
 type DebridLink struct {
-	Host             string `json:"host"`
-	APIKey           string
-	accountsManager  *account.Manager
-	DownloadUncached bool
-	client           *request.Client
-	repairClient     *request.Client
+	Host            string `json:"host"`
+	APIKey          string
+	accountsManager *account.Manager
+	client          *request.Client
+	repairClient    *request.Client
 
 	autoExpiresLinksAfter time.Duration
 	logger                zerolog.Logger
@@ -95,7 +94,6 @@ func New(
 		APIKey:                dc.APIKey,
 		accountsManager:       accounts,
 		options:               options,
-		DownloadUncached:      dc.DownloadUncached,
 		autoExpiresLinksAfter: autoExpiresLinksAfter,
 		client:                request.New(log, options.TLSConfig, opts...),
 		repairClient:          request.New(log, options.TLSConfig, repairOpts...),
@@ -334,10 +332,6 @@ func (dl *DebridLink) GetDownloadLink(ctx context.Context, id string, file *type
 		return types.DownloadLink{}, err
 	}
 	return link, nil
-}
-
-func (dl *DebridLink) GetDownloadUncached() bool {
-	return dl.DownloadUncached
 }
 
 func (dl *DebridLink) GetTorrents(ctx context.Context) ([]*types.Torrent, error) {

@@ -8,8 +8,8 @@ import (
 
 func TestDiscordHeaderNamesTheReacquireEvent(t *testing.T) {
 	t.Parallel()
-	got := (&DiscordNotifier{}).getHeader(config.EventReacquireNeedsAttention)
-	if want := "[Decypharr] Reacquire Needs Attention"; got != want {
+	got := (&DiscordNotifier{}).getHeader(config.EventRepairBreaker)
+	if want := "[Decypharr] Repair Held: provider outage suspected"; got != want {
 		t.Fatalf("getHeader() = %q, want %q", got, want)
 	}
 }

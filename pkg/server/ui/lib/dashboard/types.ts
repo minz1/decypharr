@@ -1,33 +1,26 @@
 interface Torrent {
+  id: string;
   infoHash: string;
   name: string;
   size: number;
   progress: number;
-  speed: number | undefined;
   category: string;
   protocol: string;
   activeProvider: string;
-  numSeeds: number;
   phase: string;
   label: string;
-  lastError?: string;
+  bad: boolean;
+  stalledSince?: string;
+  failureReason?: string;
   arrFail?: ArrFail;
-  deadline?: Deadline;
-}
-
-interface Deadline {
-  event: string;
-  due: string;
-  waitingFor?: string;
 }
 
 interface ArrFail {
   state: string;
   arr: string;
-  waiting?: string;
+  attempts: number;
   lastError?: string;
   nextRetry?: string;
-  jobStatus?: string;
 }
 
 interface TorrentPage {
@@ -62,7 +55,7 @@ interface DashboardRefs {
   categoryFilter: HTMLSelectElement;
   selectAll: HTMLInputElement;
   batchDeleteBtn: HTMLButtonElement;
-  batchDeleteDebridBtn: HTMLButtonElement;
+  batchDeleteLibraryBtn: HTMLButtonElement;
   refreshBtn: HTMLButtonElement;
   contextMenu: HTMLElement;
   paginationControls: HTMLElement;
@@ -71,9 +64,9 @@ interface DashboardRefs {
 }
 
 interface MenuTorrent {
+  id: string;
   hash: string;
   name: string;
-  category: string;
 }
 
 interface Dashboard {
@@ -85,7 +78,6 @@ interface Dashboard {
 export type {
   ArrFail,
   Badge,
-  Deadline,
   Dashboard,
   DashboardRefs,
   DashboardState,

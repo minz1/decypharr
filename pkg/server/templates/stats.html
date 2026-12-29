@@ -241,84 +241,20 @@
                         <div class="card-body p-4">
                             <h3 class="card-title text-base">
                                 <i class="bi bi-wrench text-secondary"></i>
-                                Repair Jobs
+                                Repair
+                                <span class="badge badge-ghost badge-sm ml-auto" id="repair-state">-</span>
                             </h3>
                             <div class="grid grid-cols-2 gap-2 mt-2">
                                 <div>
-                                    <div class="text-xs text-base-content/70">Active</div>
-                                    <div class="font-bold text-info" id="repair-active">-</div>
+                                    <div class="text-xs text-base-content/70">Healthy</div>
+                                    <div class="font-bold text-success" id="repair-healthy">-</div>
                                 </div>
                                 <div>
-                                    <div class="text-xs text-base-content/70">Pending</div>
-                                    <div class="font-bold text-warning" id="repair-pending">-</div>
-                                </div>
-                                <div>
-                                    <div class="text-xs text-base-content/70">Completed</div>
-                                    <div class="font-bold text-success" id="repair-completed">-</div>
-                                </div>
-                                <div>
-                                    <div class="text-xs text-base-content/70">Failed</div>
-                                    <div class="font-bold text-error" id="repair-failed">-</div>
+                                    <div class="text-xs text-base-content/70">Broken</div>
+                                    <div class="font-bold text-error" id="repair-broken">-</div>
                                 </div>
                             </div>
-                        </div>
-                    </div>
-                    <!-- Hearsay Stats -->
-                    <div class="card bg-base-100 shadow-xl">
-                        <div class="card-body p-4">
-                            <h3 class="card-title text-base">
-                                <i class="bi bi-broadcast text-primary"></i>
-                                Hearsay
-                                <span class="tooltip tooltip-left ml-auto"
-                                      data-tip="Off, Local, Receive or Sharing — then the advice mode.">
-                                    <span class="badge badge-ghost badge-sm" id="hearsay-state">-</span>
-                                </span>
-                            </h3>
-                            <div class="grid grid-cols-2 gap-2 mt-2">
-                                <div>
-                                    <div class="text-xs text-base-content/70 flex items-center gap-1">
-                                        Sources found
-                                        <span class="tooltip"
-                                              data-tip="Peer feeds you follow, across all namespaces.">
-                                            <i class="bi bi-info-circle"></i>
-                                        </span>
-                                    </div>
-                                    <div class="font-bold text-info" id="hearsay-feeds">-</div>
-                                </div>
-                                <div>
-                                    <div class="text-xs text-base-content/70 flex items-center gap-1">
-                                        Connected peers
-                                        <span class="tooltip"
-                                              data-tip="Peers you are swapping data with right now.">
-                                            <i class="bi bi-info-circle"></i>
-                                        </span>
-                                    </div>
-                                    <div class="font-bold text-success" id="hearsay-peers">-</div>
-                                </div>
-                                <div>
-                                    <div class="text-xs text-base-content/70 flex items-center gap-1">
-                                        Advice coverage
-                                        <span class="tooltip"
-                                              data-tip="Share of lookups a peer already had an answer for.">
-                                            <i class="bi bi-info-circle"></i>
-                                        </span>
-                                    </div>
-                                    <div class="font-bold text-info" id="hearsay-coverage">-</div>
-                                </div>
-                                <div>
-                                    <div class="text-xs text-base-content/70 flex items-center gap-1">
-                                        Verified accuracy
-                                        <span class="tooltip"
-                                              data-tip="Share of checked answers that proved right.">
-                                            <i class="bi bi-info-circle"></i>
-                                        </span>
-                                    </div>
-                                    <div class="font-bold text-success" id="hearsay-accuracy">-</div>
-                                </div>
-                            </div>
-                            <div class="text-xs text-base-content/70 mt-2 font-mono truncate"
-                                 id="hearsay-identity"
-                                 title="Your public key. Share it so others can follow you."></div>
+                            <div class="text-xs text-base-content/70 mt-2" id="repair-last-run">-</div>
                         </div>
                     </div>
                 </div>

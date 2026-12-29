@@ -28,7 +28,6 @@ const added = (statuses: readonly string[]): Respond =>
 const submitMagnet = async (respond: Respond): Promise<string[]> => {
   await bootDownload({ respond });
   textArea("magnetURI").value = "magnet:?xt=1";
-  input("arr").value = "sonarr";
   element("#submitDownload", HTMLButtonElement).click();
   const shown = await waitForToasts(1);
 
@@ -43,7 +42,6 @@ describe("adding torrents", () => {
     const requests = await bootDownload({ respond: added(["queued", "queued"]) });
     textArea("magnetURI").value = " magnet:?xt=1 \n\n";
     giveFiles("torrentFiles", [torrent]);
-    input("arr").value = "sonarr";
     await submitTwice(requests);
 
     expect(requests).toStrictEqual([
@@ -53,10 +51,7 @@ describe("adding torrents", () => {
         fields: [
           ["urls", "magnet:?xt=1"],
           ["files", torrent],
-          ["arr", "sonarr"],
-          ["downloadFolder", "/downloads"],
-          ["action", "symlink"],
-          ["downloadUncached", "false"],
+          ["category", "sonarr"],
           ["rmTrackerUrls", "false"],
         ],
       },
@@ -69,7 +64,6 @@ describe("adding torrents", () => {
 
   it("asks for something to add without posting", async () => {
     const requests = await bootDownload();
-    input("arr").value = "sonarr";
     element("#submitDownload", HTMLButtonElement).click();
 
     expect([await waitForToasts(1), requests]).toStrictEqual([
@@ -86,7 +80,8 @@ describe("adding NZBs", () => {
     textArea("nzbURL").value = "https://x/1.nzb\n https://x/2.nzb ";
     giveFiles("nzbFile", [nzb]);
     select("debrid").value = "torbox";
-    input("arr").value = "sonarr";
+    select("downloadAction").value = "strm";
+    select("downloadUncached").value = "true";
     element("#submitDownload", HTMLButtonElement).click();
     await waitForToasts(1);
 
@@ -98,10 +93,9 @@ describe("adding NZBs", () => {
         [
           ["nzbURLs", "https://x/1.nzb\nhttps://x/2.nzb"],
           ["nzbFiles", nzb],
-          ["arr", "sonarr"],
-          ["downloadFolder", "/downloads"],
-          ["action", "symlink"],
-          ["downloadUncached", "false"],
+          ["category", "sonarr"],
+          ["action", "strm"],
+          ["downloadUncached", "true"],
           ["debrid", "torbox"],
         ],
       ],
@@ -124,7 +118,7 @@ describe("the server's answer", () => {
 
   it.each([
     ["a text refusal", reply("upload too large", 400), "upload too large"],
-    ["a JSON refusal", reply('{"error":"no arr"}', 400), "no arr"],
+    ["a JSON refusal", reply('{"error":"no category"}', 400), "no category"],
     ["a malformed answer", reply("<html>"), "response is not JSON"],
     ["an answer of the wrong shape", reply('{"ok":true}'), "response: expected an array"],
   ])("reports %s", async (_name, respond, reason) => {
@@ -133,34 +127,26 @@ describe("the server's answer", () => {
 });
 
 describe("opening the page", () => {
-  it("keeps tracker removal checked and locked when the config forces it", async () => {
-    await bootDownload({ fixture: "download-options", stored: { rmTrackerUrls: "false" } });
-    const box = input("rmTrackerUrls");
-
-    expect([box.checked, box.disabled]).toStrictEqual([true, true]);
-  });
-
-  it("shows the configured download folder when none is saved", async () => {
-    await bootDownload({ fixture: "download@base" });
-
-    expect(input("downloadFolder").value).toBe("/downloads");
-  });
-
   it("fills the form from the saved options and saves them again on change", async () => {
     await bootDownload({
-      stored: { downloadCategory: "radarr", downloadAction: "none", downloadUncached: "true", downloadFolder: "/x" },
+      stored: { downloadCategory: "sonarr", downloadAction: "none", downloadUncached: "true", rmTrackerUrls: "true" },
     });
-    const loaded = [input("arr").value, select("downloadAction").value, input("downloadFolder").value];
-    const uncached = element("#downloadUncached", HTMLInputElement).checked;
-    input("downloadFolder").value = "/y";
-    input("downloadFolder").dispatchEvent(new Event("change", { bubbles: true }));
+    const loaded = [select("category").value, select("downloadAction").value, select("downloadUncached").value];
+    const strips = input("rmTrackerUrls").checked;
+    select("downloadAction").value = "strm";
+    select("downloadAction").dispatchEvent(new Event("change", { bubbles: true }));
 
-    expect([
-      loaded,
-      uncached,
-      localStorage.getItem("downloadFolder"),
-      localStorage.getItem("rmTrackerUrls"),
-    ]).toStrictEqual([["radarr", "none", "/x"], true, "/y", "false"]);
+    expect([loaded, strips, localStorage.getItem("downloadAction")]).toStrictEqual([
+      ["sonarr", "none", "true"],
+      true,
+      "strm",
+    ]);
+  });
+
+  it("falls back to the first choice for a saved category that has no profile", async () => {
+    await bootDownload({ stored: { downloadCategory: "gone" } });
+
+    expect([select("category").value, select("downloadAction").value]).toStrictEqual(["sonarr", ""]);
   });
 
   it("fills the magnet field, says so and leaves the address clean", async () => {

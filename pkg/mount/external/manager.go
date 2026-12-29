@@ -2,6 +2,7 @@ package external
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"sync/atomic"
@@ -13,7 +14,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/rclone"
 	"github.com/sirrobot01/decypharr/internal/state"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/mount"
 )
 
 const (
@@ -30,7 +31,6 @@ const (
 var errNotStarted = errors.New("external rclone manager is not started")
 
 type Manager struct {
-	manager       *manager.Manager
 	client        *rclone.Client
 	logger        zerolog.Logger
 	webdavEnabled bool
@@ -44,17 +44,15 @@ type Manager struct {
 
 // NewManager creates a new external rclone manager. It does not start rclone;
 // Start only checks that the RC server answers.
-func NewManager(manager *manager.Manager, cfg *config.Config, _logger zerolog.Logger) *Manager {
+func NewManager(tlsConfig *tls.Config, cfg *config.Config, _logger zerolog.Logger) *Manager {
 	rcloneClient := rclone.NewClient(
 		cfg.Mount.ExternalRclone.RCUrl,
 		cfg.Mount.ExternalRclone.RCUsername,
 		cfg.Mount.ExternalRclone.RCPassword,
-		manager.TLSConfig(),
+		tlsConfig,
 		_logger,
 	)
-	m := newManager(rcloneClient, _logger, !cfg.DisableWebDav)
-	m.manager = manager
-	return m
+	return newManager(rcloneClient, _logger, !cfg.DisableWebDav)
 }
 
 func newManager(client *rclone.Client, logger zerolog.Logger, webdavEnabled bool) *Manager {
@@ -162,7 +160,7 @@ func (m *Manager) Type() string {
 	return "external"
 }
 
-var _ manager.RefusalReporter = (*Manager)(nil)
+var _ mount.RefusalReporter = (*Manager)(nil)
 
 // Refusals reports how many illegal moves the manager's state refused.
 func (m *Manager) Refusals() map[string]uint64 {

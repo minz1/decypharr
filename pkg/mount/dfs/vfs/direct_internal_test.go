@@ -15,9 +15,9 @@ import (
 	"testing/iotest"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/link"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
+	"github.com/sirrobot01/decypharr/pkg/library/link"
 )
 
 // fakeStreamSource implements streamSource using a real [httptest.Server] so we
@@ -56,11 +56,11 @@ func newFakeStreamSource(t *testing.T, content []byte) *fakeStreamSource {
 
 func (s *fakeStreamSource) OpenStream(
 	ctx context.Context,
-	_ *storage.Entry,
+	_ *library.Entry,
 	_ string,
 	offset int64,
 	_ string,
-) (manager.StreamReader, error) {
+) (library.StreamReader, error) {
 	end := int64(len(s.content)) - 1
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.srv.URL, nil)
 	if err != nil {
@@ -78,7 +78,7 @@ func (s *fakeStreamSource) OpenStream(
 	return &fakeStreamReader{body: resp.Body, size: int64(len(s.content)) - offset}, nil
 }
 
-// fakeStreamReader adapts an [http.Response] body to manager.StreamReader.
+// fakeStreamReader adapts an [http.Response] body to library.StreamReader.
 // Seek is unused by DirectStreamFile (each read opens a fresh stream at the
 // requested offset) so it is left unimplemented.
 type fakeStreamReader struct {
@@ -102,11 +102,7 @@ func TestDirectStreamFile_ReadAtContext(t *testing.T) {
 	}
 
 	src := newFakeStreamSource(t, content)
-	entry := &storage.Entry{
-		Files: map[string]*storage.File{
-			"test.bin": {Name: "test.bin", Size: int64(len(content))},
-		},
-	}
+	entry := librarytest.Entry("hash", "Movie", librarytest.File("test.bin", int64(len(content))))
 	f := &DirectStreamFile{
 		src:      src,
 		entry:    entry,
@@ -184,11 +180,7 @@ func TestDirectStreamFile_RetriesOnTransientFailure(t *testing.T) {
 	defer srv.Close()
 
 	retryingSrc := &fakeStreamSource{content: content, srv: srv}
-	entry := &storage.Entry{
-		Files: map[string]*storage.File{
-			"test.bin": {Name: "test.bin", Size: fileSize},
-		},
-	}
+	entry := librarytest.Entry("hash", "Movie", librarytest.File("test.bin", fileSize))
 	f := &DirectStreamFile{
 		src:      retryingSrc,
 		entry:    entry,
@@ -229,7 +221,7 @@ func TestDirectStreamFile_RetriesTruncatedBody(t *testing.T) {
 
 	f := &DirectStreamFile{
 		src:      &fakeStreamSource{content: content, srv: srv},
-		entry:    &storage.Entry{Files: map[string]*storage.File{"test.bin": {Name: "test.bin", Size: fileSize}}},
+		entry:    librarytest.Entry("hash", "Movie", librarytest.File("test.bin", fileSize)),
 		filename: "test.bin",
 		size:     fileSize,
 		retries:  2,
@@ -262,7 +254,7 @@ func TestDirectStreamFile_FailsWhenEveryBodyIsTruncated(t *testing.T) {
 
 	f := &DirectStreamFile{
 		src:      &fakeStreamSource{content: content, srv: srv},
-		entry:    &storage.Entry{Files: map[string]*storage.File{"test.bin": {Name: "test.bin", Size: fileSize}}},
+		entry:    librarytest.Entry("hash", "Movie", librarytest.File("test.bin", fileSize)),
 		filename: "test.bin",
 		size:     fileSize,
 		retries:  2,
@@ -286,8 +278,8 @@ type permanentSource struct {
 var errEntryBad = link.NewPermanentError(errors.New("marked as bad"), "entry_bad")
 
 func (s *permanentSource) OpenStream(
-	context.Context, *storage.Entry, string, int64, string,
-) (manager.StreamReader, error) {
+	context.Context, *library.Entry, string, int64, string,
+) (library.StreamReader, error) {
 	s.opens.Add(1)
 	if s.onRead {
 		return &fakeStreamReader{body: io.NopCloser(iotest.ErrReader(errEntryBad))}, nil
@@ -316,8 +308,8 @@ type failingSource struct {
 }
 
 func (s *failingSource) OpenStream(
-	context.Context, *storage.Entry, string, int64, string,
-) (manager.StreamReader, error) {
+	context.Context, *library.Entry, string, int64, string,
+) (library.StreamReader, error) {
 	s.opens.Add(1)
 	return nil, s.err
 }

@@ -7,19 +7,16 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/sirrobot01/decypharr/internal/utils"
-	"github.com/sirrobot01/decypharr/pkg/arr"
-	"github.com/sirrobot01/decypharr/pkg/manager/grab"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
 func TestImportPreservesPreparationErrors(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
+	svc, _ := testService(t, nil)
 	unavailable := httptest.NewServer(http.NotFoundHandler())
 	defer unavailable.Close()
 	var body bytes.Buffer
@@ -43,7 +40,7 @@ func TestImportPreservesPreparationErrors(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/add", &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	response := httptest.NewRecorder()
-	(&Server{manager: mgr, config: store}).handleAddContent(response, req)
+	testServer(t, svc).handleAddContent(response, req)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -60,18 +57,6 @@ func TestImportPreservesPreparationErrors(t *testing.T) {
 			strings.Contains(results[i].Error, "<nil>") {
 			t.Errorf("result %d lost the source error: %+v", i, results[i])
 		}
-	}
-}
-
-func TestAddOptionsRequestsAreManual(t *testing.T) {
-	t.Parallel()
-	opts := &addOptions{instance: arr.Arr{Name: "sonarr"}}
-	magnet := &utils.Magnet{Name: "Show", InfoHash: "abc"}
-	if !opts.torrent(magnet).Manual {
-		t.Fatal("torrent request is not Manual")
-	}
-	if !opts.nzb("n", []byte("x")).Manual {
-		t.Fatal("nzb request is not Manual")
 	}
 }
 
@@ -102,35 +87,56 @@ func addMagnet(t *testing.T, s *Server, magnet string) []map[string]any {
 	return results
 }
 
-func TestAddResultCarriesPhase(t *testing.T) {
+func TestAddResultNamesTheGrab(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, nil)
-	s := &Server{manager: mgr, config: store}
-	const hash = "0123456789abcdef0123456789abcdef01234567"
-	results := addMagnet(t, s, "magnet:?xt=urn:btih:"+hash+"&dn=Show")
+	svc, _ := testService(t, nil)
+	s := testServer(t, svc)
+	results := addMagnet(t, s, "magnet:?xt=urn:btih:"+testHash+"&dn=Show")
 	if len(results) != 1 {
 		t.Fatalf("results = %v, want one", results)
 	}
 	got := results[0]
-	if _, has := got["status"]; has {
-		t.Errorf("result still carries status: %v", got)
+	id, _ := got["id"].(string)
+	held, found, err := svc.Store.GetGrab(t.Context(), id)
+	if err != nil || !found {
+		t.Fatalf("the added torrent has no grab: %v, %v", got, err)
 	}
-	if _, ok := mgr.GrabPhase(hash); !ok {
-		t.Fatal("the added torrent has no grab")
-	}
-	phase, _ := got["phase"].(string)
-	valid := func(p grab.Phase) bool { return p != grab.PhaseAbsent && p.String() == phase }
-	if !slices.ContainsFunc(grab.AllPhases(), valid) ||
-		got["id"] != hash ||
-		got["name"] != "Show" {
-		t.Errorf("result = %v, want a grab phase, id %s, name Show", got, hash)
+	if st := held.State; got["name"] != "Show" || got["phase"] != "queued" || st.LookupKey != testHash ||
+		!st.Admission.Manual || st.Admission.OwningArr != "" {
+		t.Errorf("result = %v for %+v, want a queued manual grab of Show", got, st)
 	}
 	if _, has := got["error"]; has {
 		t.Errorf("a queued add carries an error: %v", got)
 	}
 
 	bad := addMagnet(t, s, "invalid://torrent")
-	if len(bad) != 1 || bad[0]["error"] == nil || bad[0]["phase"] != nil || bad[0]["status"] != nil {
+	if len(bad) != 1 || bad[0]["error"] == nil || bad[0]["phase"] != nil {
 		t.Errorf("a bad magnet = %v, want an error and no phase", bad)
+	}
+}
+
+func TestAddRefusesAnUnknownAction(t *testing.T) {
+	t.Parallel()
+	svc, _ := testService(t, nil)
+	request := httptest.NewRequest(http.MethodPost, "/api/add", nil)
+	request.Form = url.Values{"action": {"teleport"}}
+	if _, err := parseAddOptions(request); err == nil {
+		t.Fatal("an unknown action was accepted")
+	}
+	request.Form = url.Values{"arr": {" sonarr "}, "action": {"strm"}, "downloadUncached": {"true"}}
+	options, err := parseAddOptions(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	magnet, err := options.base.WithMagnet("magnet:?xt=urn:btih:"+testHash+"&dn=Show", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, err := svc.Runtime.Commander().Add(t.Context(), magnet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := added.Grab.State.Admission; got.DownloadAction != profile.ActionSTRM || !got.DownloadUncached {
+		t.Fatalf("admission = %+v, want the chosen action and uncached downloads", got)
 	}
 }

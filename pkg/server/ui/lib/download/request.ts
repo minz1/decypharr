@@ -6,10 +6,9 @@ interface AddRequest {
   torrentFiles: readonly File[];
   nzbURLs: string;
   nzbFiles: readonly File[];
-  arr: string;
-  downloadFolder: string;
+  category: string;
   action: string;
-  downloadUncached: boolean;
+  downloadUncached: string;
   rmTrackerUrls: boolean;
   debrid: string | undefined;
 }
@@ -39,14 +38,17 @@ const appendFiles = (form: FormData, name: string, files: readonly File[]): void
 };
 
 const appendOptions = (form: FormData, request: AddRequest): void => {
-  form.append("arr", request.arr);
-  form.append("downloadFolder", request.downloadFolder);
-  form.append("action", request.action);
-  form.append("downloadUncached", String(request.downloadUncached));
-  form.append("rmTrackerUrls", String(request.rmTrackerUrls));
-  if (request.debrid !== undefined) {
-    form.append("debrid", request.debrid);
+  form.append("category", request.category);
+  for (const [name, value] of [
+    ["action", request.action],
+    ["downloadUncached", request.downloadUncached],
+    ["debrid", request.debrid ?? ""],
+  ] as const) {
+    if (value !== "") {
+      form.append(name, value);
+    }
   }
+  form.append("rmTrackerUrls", String(request.rmTrackerUrls));
 };
 
 const itemsForm = (request: AddRequest, urls: readonly string[], nzbURLs: readonly string[]): FormData => {

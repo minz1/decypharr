@@ -17,10 +17,9 @@ const request = {
   torrentFiles: [torrent],
   nzbURLs: "",
   nzbFiles: [nzb],
-  arr: "sonarr",
-  downloadFolder: "/downloads",
-  action: "symlink",
-  downloadUncached: false,
+  category: "sonarr",
+  action: "",
+  downloadUncached: "",
   rmTrackerUrls: true,
   debrid: undefined,
 };
@@ -31,37 +30,35 @@ const entries = (outcome: ReturnType<typeof buildAddRequest>): [string, FormData
 const lines = (count: number): string => Array.from({ length: count }, (_line, index) => `m${index}`).join("\n");
 
 describe("building the add request", () => {
-  it("sends trimmed lines, files and options in download.js's order", () => {
+  it("sends trimmed lines and files, and leaves unset options to the profile", () => {
     expect(entries(buildAddRequest(request))).toStrictEqual([
       ["urls", "magnet:?xt=1\nhttps://x/t.torrent"],
       ["files", torrent],
       ["nzbFiles", nzb],
-      ["arr", "sonarr"],
-      ["downloadFolder", "/downloads"],
-      ["action", "symlink"],
-      ["downloadUncached", "false"],
+      ["category", "sonarr"],
       ["rmTrackerUrls", "true"],
     ]);
   });
 
-  it("sends NZB URLs and the chosen debrid", () => {
+  it("sends NZB URLs and the options that were set", () => {
     const outcome = buildAddRequest({
       ...request,
       magnets: "",
       torrentFiles: [],
       nzbFiles: [],
       nzbURLs: "https://x/1.nzb\n https://x/2.nzb",
+      action: "strm",
+      downloadUncached: "false",
       debrid: "torbox",
     });
 
     expect(entries(outcome)).toStrictEqual([
       ["nzbURLs", "https://x/1.nzb\nhttps://x/2.nzb"],
-      ["arr", "sonarr"],
-      ["downloadFolder", "/downloads"],
-      ["action", "symlink"],
+      ["category", "sonarr"],
+      ["action", "strm"],
       ["downloadUncached", "false"],
-      ["rmTrackerUrls", "true"],
       ["debrid", "torbox"],
+      ["rmTrackerUrls", "true"],
     ]);
   });
 

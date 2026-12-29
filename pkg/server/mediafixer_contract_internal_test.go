@@ -3,10 +3,10 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -17,10 +17,11 @@ import (
 	"github.com/gorilla/sessions"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
-	"github.com/sirrobot01/decypharr/pkg/repair"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
+	"github.com/sirrobot01/decypharr/pkg/service"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 const mediafixerToken = "mediafixer-token"
@@ -81,23 +82,22 @@ func sameInstant(want, got any) bool {
 	return wantErr == nil && gotErr == nil && wantTime.Equal(gotTime)
 }
 
-func mediafixerStore(t *testing.T) (*manager.Manager, *config.Store) {
+func mediafixerStore(t *testing.T) *config.Store {
 	t.Helper()
 	downloads := t.TempDir()
-	mgr, store := managertest.New(t, func(cfg *config.Config) {
+	store := servicetest.Config(t, func(cfg *config.Config) {
 		cfg.DownloadFolder = downloads
-		cfg.Debrids = []config.Debrid{{Name: "torbox", APIKey: "key"}}
+		cfg.Debrids = []config.Debrid{{Name: "torbox", Provider: "torbox", APIKey: "key"}}
 	})
 	if err := store.Get().SaveAuth(&config.Auth{APIToken: mediafixerToken, TokenOnly: true}); err != nil {
 		t.Fatal(err)
 	}
-	return mgr, store
+	return store
 }
 
 func TestMediafixerContractRoutes(t *testing.T) {
 	t.Parallel()
-	_, store := mediafixerStore(t)
-	server := newTestServer(t, store)
+	server := newTestServer(t, mediafixerStore(t))
 	server.cookie = sessions.NewCookieStore([]byte("test-secret"))
 	routes, ok := server.WebRoutes().(chi.Routes)
 	if !ok {
@@ -124,68 +124,69 @@ func TestMediafixerContractRoutes(t *testing.T) {
 	}
 }
 
-func TestMediafixerContractTorrentsByHash(t *testing.T) {
-	t.Parallel()
-	fixture := decodeInto[map[string]any](t, mediafixerFixture(t, "torrents.json"))
-	wantEntry, ok := fixture["torrents"].([]any)[0].(map[string]any)
-	if !ok {
-		t.Fatal("torrents.json has no entry")
-	}
-	listing := decodeInto[struct {
-		Torrents []*storage.Entry `json:"torrents"`
-	}](t, mediafixerFixture(t, "torrents.json"))
-	entry := listing.Torrents[0]
-
-	mgr, store := mediafixerStore(t)
-	if err := mgr.Queue().Add(entry); err != nil {
-		t.Fatal(err)
-	}
-	server := newTestServer(t, store)
-	server.manager = mgr
-	server.cookie = sessions.NewCookieStore([]byte("test-secret"))
-
-	request := httptest.NewRequest(http.MethodGet,
-		"/api/torrents?search="+entry.InfoHash+"&state=&page=1&limit=100", nil)
+func mediafixerGet(t *testing.T, server *Server, target string) []byte {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("Authorization", "Bearer "+mediafixerToken)
 	response := httptest.NewRecorder()
 	server.WebRoutes().ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", response.Code, response.Body.String())
 	}
-	body := decodeInto[map[string]any](t, response.Body.Bytes())
-	if body["total"] != float64(1) {
-		t.Fatalf("total = %v, want 1", body["total"])
+	return response.Body.Bytes()
+}
+
+func mediafixerServer(t *testing.T, store *config.Store) *Server {
+	t.Helper()
+	server := newTestServer(t, store)
+	server.service = servicetest.On(t, store)
+	server.cookie = sessions.NewCookieStore([]byte("test-secret"))
+	return server
+}
+
+type mediafixerTorrent struct {
+	InfoHash       string    `json:"info_hash"`
+	Name           string    `json:"name"`
+	Size           int64     `json:"size"`
+	Category       string    `json:"category"`
+	ActiveProvider string    `json:"active_provider"`
+	AddedOn        time.Time `json:"added_on"`
+}
+
+func TestMediafixerContractTorrentsByHash(t *testing.T) {
+	t.Parallel()
+	fixture := decodeInto[struct {
+		Torrents []map[string]any `json:"torrents"`
+	}](t, mediafixerFixture(t, "torrents.json"))
+	listing := decodeInto[struct {
+		Torrents []mediafixerTorrent `json:"torrents"`
+	}](t, mediafixerFixture(t, "torrents.json"))
+	want := listing.Torrents[0]
+	store := mediafixerStore(t)
+	servicetest.SeedTorrent(t, store, grab.NewParams{
+		ID: "one", LookupKey: want.InfoHash, Protocol: grab.ProtocolTorrent, ReleaseName: want.Name, At: want.AddedOn,
+	}, want.ActiveProvider, fmt.Sprintf(`{"size":%d}`, want.Size))
+
+	body := decodeInto[struct {
+		Total    int              `json:"total"`
+		Torrents []map[string]any `json:"torrents"`
+	}](t, mediafixerGet(t, mediafixerServer(t, store),
+		"/api/torrents?search="+want.InfoHash+"&state=&page=1&limit=100"))
+	if body.Total != 1 || len(body.Torrents) != 1 {
+		t.Fatalf("listing = %+v, want one torrent", body)
 	}
-	torrents, ok := body["torrents"].([]any)
-	if !ok || len(torrents) != 1 {
-		t.Fatalf("torrents = %v", body["torrents"])
-	}
-	gotEntry, ok := torrents[0].(map[string]any)
-	if !ok {
-		t.Fatalf("torrent = %v", torrents[0])
-	}
-	assertContractFields(t, "GET /api/torrents", wantEntry, gotEntry,
+	assertContractFields(t, "GET /api/torrents", fixture.Torrents[0], body.Torrents[0],
 		"name", "info_hash", "category", "state", "size", "progress", "added_on", "bad", "active_provider",
 		"original_filename")
 }
 
 func TestMediafixerContractFolderLayout(t *testing.T) {
 	t.Parallel()
-	listing := decodeInto[struct {
-		Torrents []struct {
-			storage.Entry
-
-			MountPath   string `json:"mount_path"`
-			ContentPath string `json:"content_path"`
-		} `json:"torrents"`
-	}](t, mediafixerFixture(t, "torrents.json"))
-	entry := listing.Torrents[0]
-	folder := entry.GetFolder(config.WebDavUseOriginalNameNoExt)
-	if folder != path.Base(entry.MountPath) || folder != path.Base(entry.ContentPath) {
-		t.Fatalf("folder %q, mount path %q, content path %q", folder, entry.MountPath, entry.ContentPath)
-	}
-	if path.Base(path.Dir(entry.MountPath)) != manager.EntryAllFolder {
-		t.Fatalf("mount path %q is not under %s", entry.MountPath, manager.EntryAllFolder)
+	const release = "Show.Name.S01E06.1080p.WEB.h264-GROUP"
+	held := librarytest.New(t, librarytest.Item(testHash, release, librarytest.File(release+".mkv", 1)))
+	_, infos := held.GetEntryChildren(library.EntryAllFolder)
+	if len(infos) != 1 || infos[0].Name() != release {
+		t.Fatalf("%s lists %+v, want the release folder", library.EntryAllFolder, infos)
 	}
 }
 
@@ -212,31 +213,38 @@ func TestMediafixerContractRepairRun(t *testing.T) {
 
 func TestMediafixerContractRepairStatus(t *testing.T) {
 	t.Parallel()
-	fixture := decodeInto[map[string]any](t, mediafixerFixture(t, "repair_status_running.json"))
-	status := decodeInto[repair.Status](t, mediafixerFixture(t, "repair_status_running.json"))
-	got := reencode(t, status)
-	activeRun, ok := got["active_run"].(map[string]any)
+	fixture := decodeInto[struct {
+		ActiveRun map[string]any `json:"active_run"`
+	}](t, mediafixerFixture(t, "repair_status_running.json"))
+	status := decodeInto[service.RepairStatus](t, mediafixerFixture(t, "repair_status_running.json"))
+	activeRun, ok := reencode(t, status)["active_run"].(map[string]any)
 	if !ok {
-		t.Fatalf("active_run = %v", got["active_run"])
+		t.Fatalf("active_run = %+v", status.ActiveRun)
 	}
-	wantRun, ok := fixture["active_run"].(map[string]any)
-	if !ok {
-		t.Fatal("repair_status_running.json has no active_run")
-	}
-	assertContractFields(t, "GET /api/repair/status active_run", wantRun, activeRun, "stage")
-	if idle := reencode(t, repair.Status{}); idle["active_run"] != nil {
-		t.Fatalf("an idle status reads as running: active_run = %v", idle["active_run"])
+	assertContractFields(t, "GET /api/repair/status active_run", fixture.ActiveRun, activeRun, "stage")
+
+	idle := decodeInto[map[string]any](t,
+		mediafixerGet(t, mediafixerServer(t, mediafixerStore(t)), "/api/repair/status"))
+	if run, listed := idle["active_run"]; !listed || run != nil {
+		t.Fatalf("an idle status reads as running: active_run = %v, listed %t", run, listed)
 	}
 }
 
 func TestMediafixerContractRepairHealth(t *testing.T) {
 	t.Parallel()
 	fixture := decodeInto[[]map[string]any](t, mediafixerFixture(t, "repair_health.json"))
-	health := decodeInto[[]*storage.EntryHealth](t, mediafixerFixture(t, "repair_health.json"))
-	if len(health) != len(fixture) || len(health) == 0 {
-		t.Fatalf("decoded %d entries from %d", len(health), len(fixture))
+	release, ok := fixture[0]["entry_name"].(string)
+	if !ok {
+		t.Fatal("repair_health.json has no entry_name")
 	}
-	for i, entry := range health {
-		assertContractFields(t, "GET /api/repair/health", fixture[i], reencode(t, entry), "entry_name", "status")
+	store := mediafixerStore(t)
+	servicetest.Seed(t, store, librarytest.NZB("one", release, librarytest.File("a.mkv", 1)))
+	servicetest.MarkBroken(t, store, "one", "sonarr", "torrent_not_found")
+	health := decodeInto[[]map[string]any](t,
+		mediafixerGet(t, mediafixerServer(t, store), "/api/repair/health?status=broken"))
+	if len(health) != 1 {
+		t.Fatalf("broken entries = %+v, want one", health)
 	}
+	assertContractFields(t, "GET /api/repair/health", fixture[0], health[0],
+		"entry_name", "status", "file_count", "broken_count", "failure_reason")
 }

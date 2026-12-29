@@ -16,7 +16,7 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 // testStatic stands in for assets/build, so tests don't depend on whether the UI was built.
@@ -183,7 +183,7 @@ func TestEmbeddedBuildHasNoSourceMaps(t *testing.T) {
 func TestViteFilesAreImmutable(t *testing.T) {
 	t.Parallel()
 	js := strings.Repeat("console.log('decypharr');\n", 20)
-	s := newTestServer(t, managertest.Store(t, nil))
+	s := newTestServer(t, servicetest.Config(t, nil))
 	s.static = fstest.MapFS{
 		"vite/assets/login-BBBB.js": {Data: []byte(js)},
 		"vite/.vite/manifest.json":  {Data: []byte(`{}`)},
@@ -226,7 +226,7 @@ func TestViteFilesAreImmutable(t *testing.T) {
 
 func TestPageWithoutBuildSaysSo(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t, managertest.Store(t, nil))
+	s := newTestServer(t, servicetest.Config(t, nil))
 	s.loadUI(fstest.MapFS{".placeholder": {}})
 	h := s.WebRoutes()
 	w := getAsset(h, "/setup", nil)
@@ -240,7 +240,7 @@ func TestPageWithoutBuildSaysSo(t *testing.T) {
 
 func TestLayoutsLinkViteCSS(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t, managertest.Store(t, nil))
+	s := newTestServer(t, servicetest.Config(t, nil))
 	for _, layout := range []string{"layout", "setup_layout"} {
 		w := httptest.NewRecorder()
 		s.renderPage(w, httptest.NewRequest(http.MethodGet, "/", nil), layout, "index", "Queues", nil)
@@ -257,7 +257,7 @@ func TestLayoutsLinkViteCSS(t *testing.T) {
 // A submit before the login module loads must not put the password in the URL.
 func TestLoginFormPosts(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t, managertest.Store(t, nil))
+	s := newTestServer(t, servicetest.Config(t, nil))
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodGet, "/login", nil)
 	s.renderPage(w, r, "layout", "login", "Login", map[string]any{"TokenOnly": false})

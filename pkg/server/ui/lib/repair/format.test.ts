@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  brokenFileIds,
   clampPage,
+  deliveryText,
   formatFileSize,
   formatRunDuration,
   formatTimestamp,
@@ -13,15 +13,16 @@ import {
 } from "#ui/lib/repair/format";
 import type { EntryHealth } from "#ui/lib/repair/types";
 
-const entry = (entryName: string, lastFailedAt: string): EntryHealth => ({
+const entry = (entryName: string, updatedAt: string): EntryHealth => ({
   entryName,
+  itemId: entryName,
   protocol: "",
+  provider: "",
+  status: "broken",
   fileCount: 0,
   brokenCount: 0,
   failureReason: "",
-  lastCheckedAt: "",
-  lastFailedAt,
-  lastRepairAt: "",
+  updatedAt,
   brokenFiles: [],
 });
 
@@ -29,10 +30,6 @@ describe("the health colour", () => {
   it.each([
     ["healthy", "text-success"],
     ["broken", "text-error"],
-    ["held", "text-warning"],
-    ["repairing", "text-info"],
-    ["stale", "text-warning"],
-    ["unsupported", "text-base-content/60"],
     ["unknown", ""],
   ])("of %s is %j", (status, colour) => {
     expect(healthColor(status)).toBe(colour);
@@ -89,18 +86,20 @@ describe("a timestamp", () => {
   });
 });
 
-describe("the broken file ids", () => {
-  it("lists the ids that are set", () => {
-    expect([
-      brokenFileIds({ mediaId: 1, episodeId: 2, arrFileId: 3 }),
-      brokenFileIds({ mediaId: 1, episodeId: 0, arrFileId: 3 }),
-      brokenFileIds({ mediaId: 0, episodeId: 0, arrFileId: 0 }),
-    ]).toStrictEqual(["media:1 · ep:2 · file:3", "media:1 · file:3", ""]);
+describe("the request to find a file again", () => {
+  it.each([
+    ["pending", "", "waiting to be sent"],
+    ["pending", "refused", "waiting to be sent: refused"],
+    ["done", "refused", "sent"],
+    ["dead", "refused", "gave up: refused"],
+    ["", "", "-"],
+  ])("in state %j with error %j reads %j", (delivery, lastError, shown) => {
+    expect(deliveryText(delivery, lastError)).toBe(shown);
   });
 });
 
 describe("sorting broken entries", () => {
-  it("puts the latest failure first, then orders by name", () => {
+  it("puts the latest change first, then orders by name", () => {
     const sorted = sortBroken([
       entry("b", ""),
       entry("old", "2026-01-01T00:00:00Z"),

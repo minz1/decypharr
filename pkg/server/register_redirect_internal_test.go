@@ -9,7 +9,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 func newTestServer(t *testing.T, store *config.Store) *Server {
@@ -43,7 +43,7 @@ func TestRegisterRedirects(t *testing.T) {
 	t.Parallel()
 	// A fresh install: createConfig writes a config with UseAuth on and nothing
 	// else, so auth is enabled before any credential exists.
-	store := managertest.Store(t, nil)
+	store := servicetest.Config(t, nil)
 	cfg := store.Get()
 	s := newTestServer(t, store)
 

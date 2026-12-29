@@ -23,7 +23,7 @@ interface BrowsePage {
 
 interface Health {
   status: string;
-  lastCheckedAt: string;
+  updatedAt: string;
 }
 
 interface BrowseLocation {

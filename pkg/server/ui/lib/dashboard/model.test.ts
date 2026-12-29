@@ -10,17 +10,16 @@ import {
   progressColor,
   protocolBadge,
   stateBadge,
-  torrentSpeed,
   torrentsURL,
 } from "#ui/lib/dashboard/model";
 import { loadFixture } from "#ui/lib/testing/fixture";
 
 const torrent = {
+  id: "g1",
   info_hash: "abcdef0123456789",
   name: "Show.S01",
   size: 2048,
   progress: 0.5,
-  speed: 1024,
   category: "sonarr",
   protocol: "torrent",
   active_provider: "realdebrid",
@@ -35,17 +34,17 @@ describe("the torrent page parser", () => {
     ).toStrictEqual({
       torrents: [
         {
+          id: "g1",
           infoHash: "abcdef0123456789",
           name: "Show.S01",
           size: 2048,
           progress: 0.5,
-          speed: 1024,
           category: "sonarr",
           protocol: "torrent",
           activeProvider: "realdebrid",
-          numSeeds: 0,
           phase: "provider",
           label: "Downloading",
+          bad: false,
         },
       ],
       total: 41,
@@ -63,21 +62,14 @@ describe("the torrent page parser", () => {
     });
   });
 
-  it("falls back to dlspeed, and reads num_seeds when present", () => {
-    const { speed: _speed, ...withoutSpeed } = torrent;
-    const [parsed] = parseTorrentPage({ torrents: [{ ...withoutSpeed, dlspeed: 7, num_seeds: 4 }] }).torrents;
+  it("reads why a grab failed and that its files are broken", () => {
+    const [parsed] = parseTorrentPage({ torrents: [{ ...torrent, failure_reason: "gone", bad: true }] }).torrents;
 
-    expect({ speed: parsed?.speed, seeds: parsed?.numSeeds }).toStrictEqual({ speed: 7, seeds: 4 });
-  });
-});
-
-describe("the torrent page parser's fields", () => {
-  it("reads the seeders the queue API sends", () => {
-    expect(parseTorrentPage({ torrents: [{ ...torrent, seeders: 7 }] }).torrents[0]?.numSeeds).toBe(7);
+    expect([parsed?.failureReason, parsed?.bad]).toStrictEqual(["gone", true]);
   });
 
   it("rejects a torrent without a hash", () => {
-    expect(() => parseTorrentPage({ torrents: [{ name: "x" }] })).toThrow("info_hash: expected a string");
+    expect(() => parseTorrentPage({ torrents: [{ id: "g1", name: "x" }] })).toThrow("info_hash: expected a string");
   });
 
   it("rejects a body that is not an object", () => {
@@ -110,15 +102,15 @@ describe("the torrents URL", () => {
 });
 
 describe("delete URLs", () => {
-  it("deletes one torrent under its category", () => {
-    expect([deleteTorrentURL("abc", "sonarr", false), deleteTorrentURL("abc", "", true)]).toStrictEqual([
-      "/api/torrents/sonarr/abc?removeFromDebrid=false",
-      "/api/torrents//abc?removeFromDebrid=true",
+  it("deletes one grab by its id", () => {
+    expect([deleteTorrentURL("abc", false), deleteTorrentURL("a/c", true)]).toStrictEqual([
+      "/api/torrents/abc?removeFromLibrary=false",
+      "/api/torrents/a%2Fc?removeFromLibrary=true",
     ]);
   });
 
-  it("deletes the selection by comma-joined hashes", () => {
-    expect(deleteSelectedURL(["a", "b"], true)).toBe("/api/torrents?hashes=a,b&removeFromDebrid=true");
+  it("deletes the selection by comma-joined ids", () => {
+    expect(deleteSelectedURL(["a", "b"], true)).toBe("/api/torrents?ids=a,b&removeFromLibrary=true");
   });
 });
 
@@ -144,10 +136,6 @@ describe("badges", () => {
       { className: "badge-secondary", icon: "bi-newspaper", text: "Usenet" },
       { className: "badge-ghost", icon: "bi-question-circle", text: "Unknown" },
     ]);
-  });
-
-  it("shows a dash for no speed", () => {
-    expect([torrentSpeed(0), torrentSpeed(2048)]).toStrictEqual(["-", "2 KB/s"]);
   });
 });
 

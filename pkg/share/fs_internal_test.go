@@ -8,43 +8,18 @@ import (
 	"os"
 	"slices"
 	"testing"
-	"time"
 
-	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 )
 
-func testManager(t *testing.T) *manager.Manager {
+func testLibrary(t *testing.T, name string, files map[string]int64) *library.Library {
 	t.Helper()
-	mgr, _ := managertest.New(t, func(cfg *config.Config) {
-		cfg.FolderNaming = config.WebDavUseFileName
-	})
-	return mgr
-}
-
-func addEntry(t *testing.T, mgr *manager.Manager, name string, files map[string]int64) {
-	t.Helper()
-	now := time.Now()
-	entry := &storage.Entry{
-		Protocol:         config.ProtocolTorrent,
-		InfoHash:         "hash-" + name,
-		Name:             name,
-		OriginalFilename: name,
-		Files:            map[string]*storage.File{},
-		AddedOn:          now,
-	}
+	item := librarytest.Item("hash-"+name, name)
 	for file, size := range files {
-		entry.Size += size
-		entry.Files[file] = &storage.File{
-			Name: file, Size: size, InfoHash: entry.InfoHash, AddedOn: now,
-		}
+		item.Files = append(item.Files, librarytest.File(file, size))
 	}
-	if err := mgr.Storage().AddOrUpdate(entry); err != nil {
-		t.Fatal(err)
-	}
-	mgr.InvalidateEntryCache()
+	return librarytest.New(t, item)
 }
 
 func readdir(t *testing.T, fsys *filesystem, name string) []fs.FileInfo {
@@ -63,13 +38,12 @@ func readdir(t *testing.T, fsys *filesystem, name string) []fs.FileInfo {
 
 func TestFilesystemBuildsNestedFileTree(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
-	addEntry(t, mgr, "Example Show", map[string]int64{
+	shown := testLibrary(t, "Example Show", map[string]int64{
 		"Season 01/Episode 01.mkv": 100,
 		"Season 01/Episode 02.mkv": 200,
 	})
 
-	fsys := newFilesystem(mgr, nil)
+	fsys := newFilesystem(shown, nil)
 	root := readdir(t, fsys, "/__all__/Example Show")
 	if len(root) != 1 || root[0].Name() != "Season 01" || !root[0].IsDir() {
 		t.Fatalf("unexpected torrent root: %#v", root)
@@ -93,9 +67,8 @@ func TestFilesystemBuildsNestedFileTree(t *testing.T) {
 
 func TestFilesystemIsReadOnly(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
-	addEntry(t, mgr, "Example Show", map[string]int64{"a.mkv": 1})
-	fsys := newFilesystem(mgr, nil)
+	shown := testLibrary(t, "Example Show", map[string]int64{"a.mkv": 1})
+	fsys := newFilesystem(shown, nil)
 	ctx := context.Background()
 
 	for _, flag := range []int{os.O_WRONLY, os.O_RDWR, os.O_RDONLY | os.O_CREATE, os.O_RDONLY | os.O_TRUNC} {
@@ -116,9 +89,8 @@ func TestFilesystemIsReadOnly(t *testing.T) {
 
 func TestFilesystemErrorSentinels(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
-	addEntry(t, mgr, "Example Show", map[string]int64{"a.mkv": 1})
-	fsys := newFilesystem(mgr, nil)
+	shown := testLibrary(t, "Example Show", map[string]int64{"a.mkv": 1})
+	fsys := newFilesystem(shown, nil)
 	ctx := context.Background()
 
 	if _, err := fsys.Stat(ctx, "/no/such/thing/here"); !errors.Is(err, fs.ErrNotExist) {
@@ -131,11 +103,10 @@ func TestFilesystemErrorSentinels(t *testing.T) {
 
 func TestDirFileReaddirPaging(t *testing.T) {
 	t.Parallel()
-	mgr := testManager(t)
-	addEntry(t, mgr, "Example Show", map[string]int64{
+	shown := testLibrary(t, "Example Show", map[string]int64{
 		"e1.mkv": 1, "e2.mkv": 2, "e3.mkv": 3,
 	})
-	fsys := newFilesystem(mgr, nil)
+	fsys := newFilesystem(shown, nil)
 
 	f, err := fsys.OpenFile(context.Background(), "/__all__/Example Show", os.O_RDONLY, 0)
 	if err != nil {

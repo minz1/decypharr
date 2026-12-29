@@ -1,29 +1,21 @@
-interface RepairConfig {
-  autoRepair: boolean;
-  verifyContent: boolean;
-}
-
 interface RunStats {
-  candidates: number;
-  skippedFresh: number;
-  probed: number;
-  healthy: number;
+  checked: number;
   broken: number;
-  repaired: number;
-  cleared: number;
-  repairFailed: number;
+  missing: number;
+  unknown: number;
+  recovered: number;
+  switched: number;
 }
 
 interface ActiveRun {
   id: string;
   stage: string;
   startedAt: string;
-  stats: RunStats;
 }
 
 interface RepairStatus {
   enabled: boolean;
-  nextRunAt: string | undefined;
+  interval: string;
   activeRun: ActiveRun | undefined;
   healthCounts: Readonly<Record<string, number>>;
 }
@@ -34,6 +26,7 @@ interface RepairRun {
   startedAt: string;
   completedAt: string;
   stats: RunStats;
+  tripped: string[];
   error: string;
 }
 
@@ -41,36 +34,22 @@ interface BrokenFile {
   fileName: string;
   reason: string;
   size: number;
-  arrName: string;
-  arrKind: string;
-  mediaId: number;
-  episodeId: number;
-  arrFileId: number;
+  arr: string;
+  delivery: string;
+  lastError: string;
 }
 
 interface EntryHealth {
   entryName: string;
+  itemId: string;
   protocol: string;
+  provider: string;
+  status: string;
   fileCount: number;
   brokenCount: number;
   failureReason: string;
-  lastCheckedAt: string;
-  lastFailedAt: string;
-  lastRepairAt: string;
+  updatedAt: string;
   brokenFiles: BrokenFile[];
-}
-
-interface RunOptions {
-  ignoreLastChecked: boolean;
-  autoRepair: boolean;
-  verifyContent: boolean;
-  protocol: string;
-}
-
-interface RecheckMedia {
-  arr: string;
-  mediaId: string;
-  fix: boolean;
 }
 
 interface PageButton {
@@ -84,8 +63,6 @@ interface StatusView {
   line: HTMLElement;
   runNow: HTMLButtonElement;
   stop: HTMLButtonElement;
-  fixBroken: HTMLButtonElement;
-  clearState: HTMLButtonElement;
   viewBroken: HTMLButtonElement;
   brokenBadge: HTMLElement;
   brokenModalCount: HTMLElement;
@@ -93,9 +70,7 @@ interface StatusView {
   stage: HTMLElement;
   runId: HTMLElement;
   started: HTMLElement;
-  stats: HTMLElement;
   grid: HTMLElement;
-  clearCounts: HTMLElement[];
 }
 
 interface HistoryView {
@@ -114,32 +89,12 @@ interface BrokenView {
 
 interface RunModalView {
   modal: HTMLDialogElement;
-  ignoreLastChecked: HTMLInputElement;
-  autoRepair: HTMLInputElement;
-  verifyContent: HTMLInputElement;
   protocolAll: HTMLInputElement;
   protocols: HTMLInputElement[];
   submit: HTMLButtonElement;
 }
 
-interface ClearModalView {
-  modal: HTMLDialogElement;
-  states: HTMLInputElement[];
-  error: HTMLElement;
-  submit: HTMLButtonElement;
-}
-
-interface RecheckView {
-  arr: HTMLSelectElement;
-  mediaId: HTMLInputElement;
-  fix: HTMLInputElement;
-  submit: HTMLButtonElement;
-  result: HTMLElement;
-}
-
 interface RepairState {
-  config: RepairConfig;
-  latest: RepairStatus | undefined;
   wasRunning: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
   broken: EntryHealth[];
@@ -151,8 +106,6 @@ interface RepairPage {
   history: HistoryView;
   broken: BrokenView;
   run: RunModalView;
-  clear: ClearModalView;
-  recheck: RecheckView;
   state: RepairState;
 }
 
@@ -160,19 +113,14 @@ export type {
   ActiveRun,
   BrokenFile,
   BrokenView,
-  ClearModalView,
   EntryHealth,
   HistoryView,
   PageButton,
-  RecheckMedia,
-  RecheckView,
-  RepairConfig,
   RepairPage,
   RepairRun,
   RepairState,
   RepairStatus,
   RunModalView,
-  RunOptions,
   RunStats,
   StatusView,
 };

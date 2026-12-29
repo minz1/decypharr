@@ -9,7 +9,7 @@ import (
 
 	"github.com/sirrobot01/facetfs"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 // streamClient labels sessions in the active-streams view. One cache serves
@@ -17,36 +17,36 @@ import (
 const streamClient = "Share"
 
 // streamer opens read-only handles onto remote catalog entries. Each handle
-// owns exactly one manager session and nothing is pooled: the cache in front
+// owns exactly one library session and nothing is pooled: the cache in front
 // drives at most four sequential fetches per file and thirty-two overall, so
 // the session count is already bounded where the reads are.
 type streamer struct {
-	ctx context.Context
-	mgr *manager.Manager
+	ctx     context.Context
+	library *library.Library
 }
 
-func (s *streamer) open(info *manager.FileInfo, stat fs.FileInfo) (facetfs.File, error) {
+func (s *streamer) open(info *library.FileInfo, stat fs.FileInfo) (facetfs.File, error) {
 	r := &streamReader{
 		ctx:  s.ctx,
 		size: stat.Size(),
-		dial: func(ctx context.Context, off int64) (manager.StreamReader, error) {
-			return s.mgr.OpenStreamForFile(ctx, info, off, streamClient)
+		dial: func(ctx context.Context, off int64) (library.StreamReader, error) {
+			return s.library.OpenStreamForFile(ctx, info, off, streamClient)
 		},
 	}
 	return newFile(stat, r, r.close), nil
 }
 
-// streamReader presents one resilient manager session as an [io.ReaderAt]. The
+// streamReader presents one resilient library session as an [io.ReaderAt]. The
 // session is opened on first read, positioned where that read starts, and
 // dropped on failure so the next read reconnects. Callers are overwhelmingly
 // sequential, so the session rarely seeks.
 type streamReader struct {
 	ctx  context.Context
-	dial func(ctx context.Context, off int64) (manager.StreamReader, error)
+	dial func(ctx context.Context, off int64) (library.StreamReader, error)
 	size int64
 
 	mu      sync.Mutex
-	session manager.StreamReader
+	session library.StreamReader
 	pos     int64
 	closed  bool
 }

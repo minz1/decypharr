@@ -7,12 +7,12 @@ import { IDLE_STATUS, bootRepair } from "#ui/lib/testing/repair";
 import { toasts } from "#ui/lib/testing/toast";
 import { XSS } from "#ui/lib/testing/xss";
 
-const LOADS = ["GET /api/arrs", "GET /api/repair/config", "GET /api/repair/runs", "GET /api/repair/status"];
+const LOADS = ["GET /api/repair/runs", "GET /api/repair/status"];
 
 const ACTIVE_STATUS = {
   enabled: false,
   health_counts: {},
-  active_run: { id: "run-1", stage: "", started_at: "2026-01-02T03:00:00Z", stats: { probed: 7 } },
+  active_run: { id: "run-1", stage: "", started_at: "2026-01-02T03:00:00Z" },
 };
 
 const FAILED_RUN = {
@@ -20,11 +20,12 @@ const FAILED_RUN = {
   status: "failed",
   started_at: "2026-01-01T00:00:00Z",
   completed_at: "2026-01-01T00:01:05Z",
-  stats: { probed: 3, broken: 2 },
+  stats: { checked: 3, broken: 2, switched: 1 },
+  tripped: ["torbox"],
   error: XSS,
 };
 
-const running = (): Response => Response.json({ enabled: true, active_run: { id: "r", stats: {} }, health_counts: {} });
+const running = (): Response => Response.json({ enabled: true, active_run: { id: "r" }, health_counts: {} });
 
 const text = (selector: string): string => element(selector, HTMLElement).textContent;
 
@@ -40,7 +41,7 @@ const useFakeTimers = (): void => {
 };
 
 describe("loading the repair page", () => {
-  it("reads config, status, history and Arrs from the API", async () => {
+  it("reads the status and the history from the API", async () => {
     const requests = await bootRepair();
 
     expect(requests.map((request) => `${request.method} ${request.url}`).toSorted()).toStrictEqual(LOADS);
@@ -52,15 +53,6 @@ describe("loading the repair page", () => {
     expect(requests.map((request) => request.url).toSorted()).toStrictEqual(
       LOADS.map((load) => load.replace("GET /", "/decypharr/")),
     );
-  });
-
-  it("lists the Arrs as text", async () => {
-    await bootRepair();
-
-    expect({
-      arrs: [...element("#recheckArr", HTMLSelectElement).options].map((option) => option.textContent),
-      images: document.querySelectorAll("#recheckArr img").length,
-    }).toStrictEqual({ arrs: ["Auto-detect", "sonarr", XSS], images: 0 });
   });
 });
 
@@ -76,34 +68,32 @@ describe("the repair status", () => {
         card.textContent.replaceAll(/\s+/gu, ""),
       ),
       brokenColour: document.querySelectorAll("#healthCountsGrid .stat-value")[1]?.className,
-      buttons: ["#fixBrokenBtn", "#stopRunBtn", "#runNowBtn"].map((selector) => disabled(selector)),
+      buttons: ["#viewBrokenBtn", "#stopRunBtn", "#runNowBtn"].map((selector) => disabled(selector)),
       panelHidden: hidden("#activeRunPanel"),
     }).toStrictEqual({
-      line: `Repair enabled · next scheduled run: ${new Date("2026-01-02T03:04:05Z").toLocaleString()}`,
+      line: "Scheduled repair is on: the library is checked every 24h.",
       badge: "1",
       badgeHidden: false,
-      cards: ["healthy4", "broken1", "held0", "repairing0", "stale0", "unknown0", "unsupported0"],
+      cards: ["healthy4", "broken1"],
       brokenColour: "stat-value text-lg text-error",
       buttons: [false, true, false],
       panelHidden: true,
     });
   });
 
-  it("shows an active run with its stats", async () => {
+  it("shows an active run", async () => {
     await bootRepair({ "GET /api/repair/status": () => Response.json(ACTIVE_STATUS) });
 
     expect({
       line: text("#repairStatusLine"),
       header: ["#activeRunStage", "#activeRunIdText"].map((selector) => text(selector)),
-      stats: text("#activeRunStats").replaceAll(/\s+/gu, ""),
       panelHidden: hidden("#activeRunPanel"),
-      buttons: ["#stopRunBtn", "#runNowBtn", "#clearStateBtn", "#viewBrokenBtn"].map((selector) => disabled(selector)),
+      buttons: ["#stopRunBtn", "#runNowBtn", "#viewBrokenBtn"].map((selector) => disabled(selector)),
     }).toStrictEqual({
-      line: 'Repair is disabled. Enable it in Settings → Repair, or click "Run now" for a one-off check.',
+      line: "Scheduled repair is off. Turn it on in Settings → Repair, or run a check now.",
       header: ["running", "run-1"],
-      stats: "Candidates0Skipped0Probed7Healthy0Broken0Repaired0Cleared0Repairfail0",
       panelHidden: false,
-      buttons: [false, true, true, true],
+      buttons: [false, true, true],
     });
   });
 });
@@ -115,14 +105,26 @@ describe("the run history", () => {
 
     expect({
       cells: cells.map((cell) => cell.textContent.trim()),
-      classes: [...document.querySelectorAll("#runsTableBody .badge"), cells[4], cells[5]].map(
+      classes: [...document.querySelectorAll("#runsTableBody .badge"), cells[4], cells[5], cells[7]].map(
         (cell) => cell?.className,
       ),
       images: document.querySelectorAll("#runsTableBody img").length,
       emptyHidden: hidden("#noRunsMessage"),
     }).toStrictEqual({
-      cells: [new Date("2026-01-01T00:00:00Z").toLocaleString(), XSS, "failed", "3", "2", "0", "0", "1m 5s", XSS],
-      classes: ["badge badge-error", "text-error font-medium", ""],
+      cells: [
+        new Date("2026-01-01T00:00:00Z").toLocaleString(),
+        XSS,
+        "failed",
+        "3",
+        "2",
+        "0",
+        "0",
+        "1",
+        "0",
+        "1m 5s",
+        `${XSS}; Too much looked broken at once: torbox`,
+      ],
+      classes: ["badge badge-error", "text-error font-medium", "", "text-success font-medium"],
       images: 0,
       emptyHidden: true,
     });

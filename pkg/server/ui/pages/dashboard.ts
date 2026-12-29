@@ -19,26 +19,25 @@ import type { Dashboard } from "#ui/lib/dashboard/types";
 const SEARCH_DELAY_MS = 300;
 
 const rowOf = (event: Event): HTMLElement | undefined =>
-  event.target instanceof Element ? (event.target.closest<HTMLElement>("tr[data-hash]") ?? undefined) : undefined;
+  event.target instanceof Element ? (event.target.closest<HTMLElement>("tr[data-id]") ?? undefined) : undefined;
 
 const bindRows = (dashboard: Dashboard): void => {
   const { torrentsList } = dashboard.refs;
-  const deleteRow = (event: Event, removeFromDebrid: boolean): void => {
-    const { hash = "", category = "" } = rowOf(event)?.dataset ?? {};
-    void deleteTorrent(dashboard, { hash, category }, removeFromDebrid);
+  const deleteRow = (event: Event, removeFromLibrary: boolean): void => {
+    void deleteTorrent(dashboard, rowOf(event)?.dataset["id"] ?? "", removeFromLibrary);
   };
   onAction(torrentsList, "click", {
     delete: (_target, event) => {
       deleteRow(event, false);
     },
-    "delete-debrid": (_target, event) => {
+    "delete-library": (_target, event) => {
       deleteRow(event, true);
     },
   });
   torrentsList.addEventListener("change", (event) => {
     const box = event.target;
     if (box instanceof HTMLInputElement && box.classList.contains("torrent-select")) {
-      toggleTorrentSelection(dashboard, box.dataset["hash"] ?? "", box.checked);
+      toggleTorrentSelection(dashboard, box.dataset["id"] ?? "", box.checked);
     }
   });
   torrentsList.addEventListener("contextmenu", (event) => {
@@ -97,7 +96,7 @@ const bindToolbar = (dashboard: Dashboard): void => {
   refs.batchDeleteBtn.addEventListener("click", () => {
     void deleteSelectedTorrents(dashboard, false);
   });
-  refs.batchDeleteDebridBtn.addEventListener("click", () => {
+  refs.batchDeleteLibraryBtn.addEventListener("click", () => {
     void deleteSelectedTorrents(dashboard, true);
   });
   refs.selectAll.addEventListener("change", () => {
@@ -117,7 +116,7 @@ bootPage("dashboard", async () => {
       categoryFilter: byId("categoryFilter", HTMLSelectElement),
       selectAll: byId("selectAll", HTMLInputElement),
       batchDeleteBtn: byId("batchDeleteBtn", HTMLButtonElement),
-      batchDeleteDebridBtn: byId("batchDeleteDebridBtn", HTMLButtonElement),
+      batchDeleteLibraryBtn: byId("batchDeleteLibraryBtn", HTMLButtonElement),
       refreshBtn: byId("refreshBtn", HTMLButtonElement),
       contextMenu: byId("torrentContextMenu", HTMLElement),
       paginationControls: byId("paginationControls", HTMLElement),

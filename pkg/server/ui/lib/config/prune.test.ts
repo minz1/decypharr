@@ -10,9 +10,8 @@ const absent: unknown = new Map<string, unknown>().get("prune");
 const deletePrune: PruneSettings = {
   enabled: true,
   mode: "delete",
-  schedule: "1h",
+  interval: "1h",
   grace: "72h",
-  max_per_run: 5,
   roots: ["/data/a", "/data/b"],
 };
 
@@ -56,7 +55,7 @@ describe("prune settings", () => {
 
   it.each([
     ["absent", absent],
-    ["report with a limit", { mode: "report", max_per_run: 100 }],
+    ["report", { mode: "report" }],
     ["an unknown mode", { mode: "nuke" }],
   ])("defaults and unknown modes collect as report: %s", (_name, prune) => {
     const doc = freshPage();
@@ -96,7 +95,6 @@ describe("confirming prune in delete mode", () => {
     { name: "switch to delete", baseline: reportPrune, sent: deletePrune, want: true },
     { name: "enable with delete stored", baseline: { ...deletePrune, enabled: false }, sent: deletePrune, want: true },
     { name: "shorter grace", baseline: deletePrune, sent: { ...deletePrune, grace: "24h" }, want: true },
-    { name: "higher max_per_run", baseline: deletePrune, sent: { ...deletePrune, max_per_run: 50 }, want: true },
     { name: "root removed", baseline: deletePrune, sent: { ...deletePrune, roots: ["/data/a"] }, want: true },
     { name: "disabled delete", baseline: deletePrune, sent: { ...deletePrune, enabled: false }, want: false },
     { name: "enabled report", baseline: deletePrune, sent: reportPrune, want: false },
@@ -104,7 +102,7 @@ describe("confirming prune in delete mode", () => {
     await expect(asks(baseline, sent)).resolves.toBe(want);
   });
 
-  it("the delete confirm names the mode, max_per_run and grace", async () => {
+  it("the delete confirm names the mode and grace", async () => {
     const messages: string[] = [];
     const answer = await confirmPruneDelete(deletePrune, async (message) => {
       messages.push(message);
@@ -114,21 +112,21 @@ describe("confirming prune in delete mode", () => {
     expect({ answer, messages }).toStrictEqual({
       answer: false,
       messages: [
-        "Save prune in delete mode?\n\nFrom the next scheduled run on, each run deletes up to 5 entries that no " +
+        "Save prune in delete mode?\n\nFrom the next run on, each run deletes the library items that no " +
           "library symlink has pointed to for 72h.",
       ],
     });
   });
 
-  it("the delete confirm falls back to the defaults it names", async () => {
+  it("the delete confirm falls back to the default grace", async () => {
     const messages: string[] = [];
-    await confirmPruneDelete({ ...deletePrune, max_per_run: 0, grace: "" }, async (message) =>
+    await confirmPruneDelete({ ...deletePrune, grace: "" }, async (message) =>
       Promise.resolve(messages.push(message) > 0),
     );
 
     expect(messages).toStrictEqual([
-      "Save prune in delete mode?\n\nFrom the next scheduled run on, each run deletes up to the default number of " +
-        "entries that no library symlink has pointed to for the default grace period.",
+      "Save prune in delete mode?\n\nFrom the next run on, each run deletes the library items that " +
+        "no library symlink has pointed to for the default grace period.",
     ]);
   });
 });

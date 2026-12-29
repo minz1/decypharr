@@ -85,10 +85,10 @@ describe("the browse page parser's defaults", () => {
 });
 
 describe("the health parser", () => {
-  it("reads the status and the last check", () => {
-    expect(parseHealth({ status: "healthy", last_checked_at: "2024-01-01T00:00:00Z", file_count: 3 })).toStrictEqual({
+  it("reads the status and the last update", () => {
+    expect(parseHealth({ status: "healthy", updated_at: "2024-01-01T00:00:00Z", file_count: 3 })).toStrictEqual({
       status: "healthy",
-      lastCheckedAt: "2024-01-01T00:00:00Z",
+      updatedAt: "2024-01-01T00:00:00Z",
     });
   });
 });
@@ -196,17 +196,25 @@ describe("the health badge", () => {
     expect(healthBadge()).toStrictEqual({ className: "badge-ghost", text: "unknown", title: undefined });
   });
 
-  it("colours the status and dates the last check", () => {
+  it("colours the status", () => {
     expect([
-      healthBadge({ status: "broken", lastCheckedAt: "" }),
-      healthBadge({ status: "", lastCheckedAt: "2024-01-01T00:00:00Z" }).text,
-    ]).toStrictEqual([{ className: "badge-error", text: "broken", title: "never checked" }, "unknown"]);
+      healthBadge({ status: "broken", updatedAt: "" }),
+      healthBadge({ status: "", updatedAt: "2024-01-01T00:00:00Z" }).text,
+    ]).toStrictEqual([{ className: "badge-error", text: "broken", title: undefined }, "unknown"]);
   });
 });
 
-describe("the health badge's last check", () => {
-  it("reads Go's zero time as never checked", () => {
-    expect(healthBadge({ status: "unknown", lastCheckedAt: "0001-01-01T00:00:00Z" }).title).toBe("never checked");
+describe("the health badge's last update", () => {
+  it("dates the last update", () => {
+    const updatedAt = "2024-01-01T00:00:00Z";
+
+    expect(healthBadge({ status: "healthy", updatedAt }).title).toBe(
+      `last updated ${new Date(updatedAt).toLocaleString()}`,
+    );
+  });
+
+  it("has no title for Go's zero time", () => {
+    expect(healthBadge({ status: "healthy", updatedAt: "0001-01-01T00:00:00Z" }).title).toBeUndefined();
   });
 });
 

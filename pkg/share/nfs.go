@@ -16,7 +16,7 @@ import (
 	"github.com/sirrobot01/facetfs/nfs4"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 )
 
 // handleKeySize is the length of the NFS filehandle key.
@@ -24,7 +24,7 @@ const handleKeySize = 32
 
 // NFSServer serves the library catalog over NFSv4.0.
 type NFSServer struct {
-	manager *manager.Manager
+	catalog *library.Library
 	export  *Export
 	config  config.NFS
 	dataDir string
@@ -32,17 +32,11 @@ type NFSServer struct {
 }
 
 // NewNFS builds the NFS server. Its filehandle key lives under dataDir.
-func NewNFS(mgr *manager.Manager, export *Export, cfg config.NFS, dataDir string, log zerolog.Logger) *NFSServer {
-	return &NFSServer{manager: mgr, export: export, config: cfg, dataDir: dataDir, log: log}
+func NewNFS(catalog *library.Library, export *Export, cfg config.NFS, dataDir string, log zerolog.Logger) *NFSServer {
+	return &NFSServer{catalog: catalog, export: export, config: cfg, dataDir: dataDir, log: log}
 }
 
 func (s *NFSServer) Start(ctx context.Context) error {
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-s.manager.IsReady():
-	}
-
 	networks, err := parseNetworks(s.config.AllowedNetworks)
 	if err != nil {
 		return fmt.Errorf("invalid NFS allowed networks: %w", err)
@@ -62,7 +56,7 @@ func (s *NFSServer) Start(ctx context.Context) error {
 		// rather than a fresh debrid session.
 		FileSystem:        s.export.FileSystem(),
 		HandleKey:         key,
-		ResolveLongHandle: newResolver(s.manager).resolve,
+		ResolveLongHandle: newResolver(s.catalog).resolve,
 		// ReadDelegations stays off: repair sweeps rewrite file content
 		// outside this server, and a delegation is only safe when the NFS
 		// server is the sole writer.

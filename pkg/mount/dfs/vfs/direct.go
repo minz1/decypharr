@@ -8,21 +8,20 @@ import (
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/customerror"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/manager/link"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/link"
 )
 
-// streamSource is the narrow interface DirectStreamFile needs from manager.Manager.
-// Keeping it minimal lets tests inject a fake without wiring the full manager stack.
+// streamSource is the narrow interface DirectStreamFile needs from library.Library.
+// Keeping it minimal lets tests inject a fake without wiring the full library.
 type streamSource interface {
 	OpenStream(
 		ctx context.Context,
-		entry *storage.Entry,
+		entry *library.Entry,
 		filename string,
 		offset int64,
 		client string,
-	) (manager.StreamReader, error)
+	) (library.StreamReader, error)
 }
 
 // DirectStreamFile serves reads straight from the debrid network without
@@ -30,7 +29,7 @@ type streamSource interface {
 // degrade gracefully instead of returning EIO once the partition fills.
 type DirectStreamFile struct {
 	src      streamSource
-	entry    *storage.Entry
+	entry    *library.Entry
 	filename string
 	size     int64
 	retries  int
@@ -38,14 +37,14 @@ type DirectStreamFile struct {
 }
 
 func newDirectStreamFile(
-	mgr *manager.Manager,
-	entry *storage.Entry,
+	src streamSource,
+	entry *library.Entry,
 	filename string,
 	size int64,
 	retries int,
 ) *DirectStreamFile {
 	return &DirectStreamFile{
-		src:      mgr,
+		src:      src,
 		entry:    entry,
 		filename: filename,
 		size:     size,

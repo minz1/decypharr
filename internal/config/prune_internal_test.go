@@ -11,7 +11,7 @@ func TestPruneDefaults(t *testing.T) {
 	c := &Config{}
 	c.applyPruneDefaults()
 	p := c.Prune
-	if p.Mode != PruneModeReport || p.Schedule != "1h" || p.Grace != "168h" || p.MaxPerRun != 100 {
+	if p.Mode != PruneModeReport || p.Interval != "1h" || p.Grace != "168h" {
 		t.Fatalf("defaults wrong: %+v", p)
 	}
 	if p.Enabled || p.Roots != nil {
@@ -38,22 +38,20 @@ func TestPruneValidate(t *testing.T) {
 		{"relative root", func(p *Prune) { p.Roots = []string{"data/library"} }, false, true},
 		{"bad mode", func(p *Prune) { p.Mode = "purge" }, false, true},
 		{"bad grace", func(p *Prune) { p.Grace = "soon" }, false, true},
-		{"bad schedule", func(p *Prune) { p.Schedule = "bogus" }, false, true},
-		{"negative max", func(p *Prune) { p.MaxPerRun = -1 }, false, true},
-		{"zero max", func(p *Prune) { p.MaxPerRun = 0 }, false, true},
+		{"bad interval", func(p *Prune) { p.Interval = "bogus" }, false, true},
 		{"zero grace", func(p *Prune) { p.Grace = "0s" }, false, true},
 		{"negative grace", func(p *Prune) { p.Grace = "-5h" }, false, true},
 		{"short grace", func(p *Prune) { p.Grace = "59m" }, false, true},
-		{"min grace", func(p *Prune) { p.Schedule = "30m"; p.Grace = "1h" }, false, false},
-		{"grace equals schedule", func(p *Prune) { p.Schedule = "1h"; p.Grace = "1h" }, false, true},
-		{"grace twice schedule", func(p *Prune) { p.Schedule = "1h"; p.Grace = "2h" }, false, false},
-		{"grace week schedule hour", func(p *Prune) { p.Schedule = "1h"; p.Grace = "168h" }, false, false},
-		{"zero schedule", func(p *Prune) { p.Schedule = "0s" }, false, true},
-		{"negative schedule", func(p *Prune) { p.Schedule = "-1h" }, false, true},
-		{"schedule over a day", func(p *Prune) { p.Schedule = "25h" }, false, true},
-		{"schedule of a day", func(p *Prune) { p.Schedule = "24h" }, false, false},
-		{"clock schedule", func(p *Prune) { p.Schedule = "03:00" }, false, false},
-		{"cron schedule", func(p *Prune) { p.Schedule = "0 3 * * *" }, false, false},
+		{"min grace", func(p *Prune) { p.Interval = "30m"; p.Grace = "1h" }, false, false},
+		{"grace equals interval", func(p *Prune) { p.Interval = "1h"; p.Grace = "1h" }, false, true},
+		{"grace twice interval", func(p *Prune) { p.Interval = "1h"; p.Grace = "2h" }, false, false},
+		{"grace week interval hour", func(p *Prune) { p.Interval = "1h"; p.Grace = "168h" }, false, false},
+		{"zero interval", func(p *Prune) { p.Interval = "0s" }, false, true},
+		{"negative interval", func(p *Prune) { p.Interval = "-1h" }, false, true},
+		{"schedule over a day", func(p *Prune) { p.Interval = "25h" }, false, true},
+		{"schedule of a day", func(p *Prune) { p.Interval = "24h" }, false, false},
+		{"clock interval", func(p *Prune) { p.Interval = "03:00" }, false, true},
+		{"cron interval", func(p *Prune) { p.Interval = "0 3 * * *" }, false, true},
 		{"root slash", func(p *Prune) { p.Roots = []string{"/"} }, false, true},
 		{"root dotdot", func(p *Prune) { p.Roots = []string{"/data/../etc"} }, false, true},
 		{"root trailing slash", func(p *Prune) { p.Roots = []string{"/data/library/"} }, false, true},
@@ -82,8 +80,8 @@ func TestPruneGraceDuration(t *testing.T) {
 
 func TestPruneJSONRoundTrip(t *testing.T) {
 	t.Parallel()
-	in := []byte(`{"enabled":true,"mode":"delete","schedule":"1h","grace":"168h",` +
-		`"max_per_run":50,"roots":["/data/library","/data/downloads"]}`)
+	in := []byte(`{"enabled":true,"mode":"delete","interval":"1h","grace":"168h",` +
+		`"roots":["/data/library","/data/downloads"]}`)
 	var c Config
 	if err := json.Unmarshal([]byte(`{"prune":`+string(in)+`}`), &c); err != nil {
 		t.Fatal(err)

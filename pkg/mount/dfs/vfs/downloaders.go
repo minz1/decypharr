@@ -16,7 +16,7 @@ import (
 	"github.com/sirrobot01/decypharr/internal/customerror"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 	fuseconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs/ranges"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
@@ -90,7 +90,7 @@ type Downloaders struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	item          *CacheItem
-	manager       Backend
+	backend       Backend
 	chunkSize     int64
 	readAheadSize int64
 	retries       int
@@ -167,7 +167,7 @@ func NewDownloaders(g *task.Group, mgr Backend, item *CacheItem, cfg *fuseconfig
 		ctx:           ctx,
 		cancel:        cancel,
 		item:          item,
-		manager:       mgr,
+		backend:       mgr,
 		chunkSize:     chunkSize,
 		readAheadSize: readAheadSize,
 		retries:       retries,
@@ -207,7 +207,7 @@ func (dls *Downloaders) ensureStreamTrackedLocked() {
 		return
 	}
 
-	dls.streamID = dls.manager.TrackStream(dls.item.entry, dls.item.filename, dls.client)
+	dls.streamID = dls.backend.TrackStream(dls.item.entry, dls.item.filename, dls.client)
 	dls.streamTracked.Store(true)
 }
 
@@ -217,7 +217,7 @@ func (dls *Downloaders) untrackStreamLocked() {
 		return
 	}
 	dls.streamTracked.Store(false)
-	dls.manager.UntrackStream(dls.streamID)
+	dls.backend.UntrackStream(dls.streamID)
 	dls.streamID = ""
 }
 
@@ -258,7 +258,7 @@ type downloader struct {
 	// opened lazily on the first chunk. It reuses a single HTTP connection
 	// across chunks and recovers link expiry/CDN failures in place, so the
 	// per-chunk retry loop here rarely fires. Guarded by mu.
-	session manager.StreamReader
+	session library.StreamReader
 
 	readAhead *reader.ReadAhead
 	urgency   *reader.Priority
@@ -777,7 +777,7 @@ func (dls *Downloaders) newDownloaderLocked(run *readRun, r ranges.Range, target
 	}
 
 	// Each downloader gets its own context derived from the Downloaders context.
-	// stop() cancels dlCtx, which interrupts any in-flight manager.Stream call
+	// stop() cancels dlCtx, which interrupts any in-flight stream call
 	// without having to cancel the shared dls.ctx.
 	dlCtx, dlCancel := context.WithCancel(dls.ctx)
 	readAhead := &reader.ReadAhead{}
@@ -1441,7 +1441,7 @@ func (dl *downloader) getRange() (int64, int64) {
 // Downloaders keeps one active-stream registration for the shared file (see
 // ensureStreamTracked), and it declares DFS as the rewind owner so an NZB is
 // not staged through a second persistent cache underneath this one.
-func (dl *downloader) ensureSession() (manager.StreamReader, error) {
+func (dl *downloader) ensureSession() (library.StreamReader, error) {
 	dl.mu.Lock()
 	defer dl.mu.Unlock()
 	if dl.stopped {
@@ -1450,7 +1450,7 @@ func (dl *downloader) ensureSession() (manager.StreamReader, error) {
 	if dl.session != nil {
 		return dl.session, nil
 	}
-	s, err := dl.dls.manager.OpenStreamUntrackedForCache(dl.ctx, dl.dls.item.entry, dl.dls.item.filename, dl.offset)
+	s, err := dl.dls.backend.OpenStreamUntrackedForCache(dl.ctx, dl.dls.item.entry, dl.dls.item.filename, dl.offset)
 	if err != nil {
 		return nil, err
 	}
@@ -1496,7 +1496,7 @@ func (dl *downloader) streamChunk(start, end int64) (int64, error) {
 	// Pull the missing bytes from the downloader's long-lived session. The
 	// session owns connection reuse, in-place link refresh, and stall/resume
 	// recovery (its own watchdog cancels a wedged read and reconnects), so
-	// this call replaces both the old per-chunk manager.Stream and the
+	// this call replaces both the old per-chunk stream and the
 	// no-progress watchdog that used to wrap it. dl.ctx cancellation (stop)
 	// propagates into the session and unblocks any in-flight read.
 	stream, err := dl.ensureSession()
@@ -1505,8 +1505,8 @@ func (dl *downloader) streamChunk(start, end int64) (int64, error) {
 	}
 	// Only NZB sources own disposable decoded extents. Avoid putting even a
 	// no-op acknowledgement/mutex on the HTTP/debrid hot path.
-	if dl.dls.item.entry != nil && dl.dls.item.entry.Protocol == config.ProtocolNZB {
-		if acknowledger, ok := stream.(manager.CacheRangeAcknowledger); ok {
+	if dl.dls.item.entry != nil && dl.dls.item.entry.IsNZB() {
+		if acknowledger, ok := stream.(library.CacheRangeAcknowledger); ok {
 			writer.acknowledge = acknowledger.AcknowledgeCachedRange
 		}
 	}
@@ -1668,7 +1668,7 @@ func (dl *downloader) adjustChunkSize(chunkLen, _ int64, success bool) {
 }
 
 // stop signals the downloader to stop and cancels its context so any
-// in-flight manager.Stream call is interrupted promptly.
+// in-flight stream call is interrupted promptly.
 func (dl *downloader) stop() {
 	dl.mu.Lock()
 	if !dl.stopped {

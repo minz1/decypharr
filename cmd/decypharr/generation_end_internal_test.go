@@ -21,7 +21,7 @@ func TestSignalDuringARestartDrainBuildsNoNextGeneration(t *testing.T) {
 	defer cancel()
 	sup := h.supervisor(func(gen *generation, cfg *config.Config, _ *logger.Factory) (func(), error) {
 		h.record(cfg, gen)
-		service(t, gen, "http", cancel) // the signal lands while the services stop
+		fakeService(t, gen, "http", cancel) // the signal lands while the services stop
 		return noop, nil
 	})
 	done := h.runAsync(ctx, sup)

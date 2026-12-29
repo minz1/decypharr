@@ -30,14 +30,22 @@ const debridErrors = (settings: Record<string, unknown>): string[] =>
       : [],
   );
 
-const arrErrors = (settings: Record<string, unknown>): string[] =>
-  records(settings["arrs"]).flatMap((arr, index) => {
-    const host = text(arr["host"]);
-    const checks: [boolean, string][] = [
-      [text(arr["name"]) === "" || host === "", `Arr service #${index + 1}: Name and host are required`],
-      [host !== "" && !isValidUrl(host), `Arr service #${index + 1}: Invalid host URL format`],
-    ];
-    return checks.filter(([failed]) => failed).map(([, message]) => message);
+const arrErrors = (label: string, arr: Record<string, unknown>): string[] => {
+  const host = text(arr["host"]);
+  if (host === "" || (text(arr["api_key"]) === "" && text(arr["api_key_env"]) === "")) {
+    return [`${label}: the Arr needs a host URL and an API key`];
+  }
+  return isValidUrl(host) ? [] : [`${label}: Invalid Arr host URL format`];
+};
+
+const missingName = (label: string, name: string): string[] => (name === "" ? [`${label}: Name is required`] : []);
+
+const profileErrors = (settings: Record<string, unknown>): string[] =>
+  records(settings["profiles"]).flatMap((profile, index) => {
+    const name = text(profile["name"]);
+    const label = name === "" ? `Client profile #${index + 1}` : `Client profile "${name}"`;
+    const { arr } = profile;
+    return [missingName(label, name), isRecord(arr) ? arrErrors(label, arr) : []].flat();
   });
 
 const nameErrors = (name: string, known: { reserved: ReadonlySet<string>; seen: Set<string> }): string[] => {
@@ -84,13 +92,6 @@ const mountErrors = (settings: Record<string, unknown>): string[] => {
     : [];
 };
 
-const repairErrors = (settings: Record<string, unknown>): string[] => {
-  const repair = record(settings["repair"]);
-  return repair["enabled"] === true && text(repair["schedule"]) === ""
-    ? ["Repair: schedule is required when Repair is enabled"]
-    : [];
-};
-
 const smbErrors = (settings: Record<string, unknown>): string[] => {
   const smb = record(settings["smb"]);
   if (smb["enabled"] !== true) {
@@ -107,10 +108,9 @@ const smbErrors = (settings: Record<string, unknown>): string[] => {
 
 const validateSettings = (settings: Record<string, unknown>): string[] => [
   ...debridErrors(settings),
-  ...arrErrors(settings),
+  ...profileErrors(settings),
   ...folderErrors(settings),
   ...mountErrors(settings),
-  ...repairErrors(settings),
   ...smbErrors(settings),
 ];
 

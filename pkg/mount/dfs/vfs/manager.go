@@ -1,19 +1,20 @@
 package vfs
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 )
 
 // Manager manages VFS lifecycle.
 type Manager struct {
-	manager *manager.Manager
+	catalog *library.Library
 	cache   *Cache
 	logger  zerolog.Logger
 }
@@ -25,17 +26,17 @@ const getFileAttempts = 8
 // NewManager creates a new VFS manager.
 func NewManager(
 	g *task.Group,
-	mgr *manager.Manager,
+	catalog *library.Library,
 	config *config.FuseConfig,
 	logs *logger.Factory,
 ) (*Manager, error) {
-	cache, err := NewCache(g, mgr, config, logs.New("dfs"))
+	cache, err := NewCache(g, catalog, config, logs.New("dfs"))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create cache: %w", err)
 	}
 
 	m := &Manager{
-		manager: mgr,
+		catalog: catalog,
 		cache:   cache,
 		logger:  logs.New("vfs"),
 	}
@@ -46,15 +47,15 @@ func NewManager(
 // SetStopSlice gives the cache the generation's mount slice.
 func (m *Manager) SetStopSlice(s task.Slice) { m.cache.SetStopSlice(s) }
 
-func (m *Manager) GetManager() *manager.Manager {
-	return m.manager
+func (m *Manager) Library() *library.Library {
+	return m.catalog
 }
 
 // GetFile returns a file handle for reading. When the cache is at capacity,
 // it returns a DirectStreamFile that fetches directly from the network without
 // writing to disk, so reads degrade gracefully rather than failing with EIO.
-func (m *Manager) GetFile(info *manager.FileInfo) (File, error) {
-	entry, err := m.manager.GetEntryByName(info.Parent(), info.Name())
+func (m *Manager) GetFile(info *library.FileInfo) (File, error) {
+	entry, err := m.catalog.EntryWithFile(info.Parent(), info.Name())
 	if err != nil {
 		return nil, fmt.Errorf("resolve entry for %s/%s: %w", info.Parent(), info.Name(), err)
 	}
@@ -67,7 +68,7 @@ func (m *Manager) GetFile(info *manager.FileInfo) (File, error) {
 			Str("file", info.Name()).
 			Bool("disabled", m.cache.config.DisableCache).
 			Msg("cache over budget, serving direct")
-		return newDirectStreamFile(m.manager, entry, info.Name(), info.Size(), m.cache.config.Retries), nil
+		return newDirectStreamFile(m.catalog, entry, info.Name(), info.Size(), m.cache.config.Retries), nil
 	}
 
 	// NewStreamingFile returns nil when the item was claimed for teardown by
@@ -85,8 +86,12 @@ func (m *Manager) GetFile(info *manager.FileInfo) (File, error) {
 	}
 	return nil, fmt.Errorf(
 		"file %s: cache item kept being torn down; giving up",
-		buildCacheKey(entry.InfoHash, info.Name()),
+		buildCacheKey(entry.ID, info.Name()),
 	)
+}
+
+func (m *Manager) Remove(ctx context.Context, info *library.FileInfo) error {
+	return m.catalog.RemoveEntry(ctx, info, "removed on the mount")
 }
 
 // Close shuts down the manager.

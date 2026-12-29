@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,10 +14,8 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/arr"
-	"github.com/sirrobot01/decypharr/pkg/manager/grab"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/internal/core/profile"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 func boundCredentials(cfg *config.Config) {
@@ -26,7 +23,7 @@ func boundCredentials(cfg *config.Config) {
 		Name: "rd", Provider: "realdebrid", APIKey: "rd-key", DownloadAPIKeys: []string{"dl-a"},
 		Proxy: "http://u:proxy-pw@proxy.test:8080", RcURL: "http://rc.test:5572", RcPass: "rc-pw",
 	}}
-	cfg.Arrs = []config.Arr{{Name: "sonarr", Host: "http://sonarr.test:8989", Token: "s-token"}}
+	cfg.Profiles = []profile.Profile{arrProfile("sonarr", "http://sonarr.test:8989", "s-token")}
 	cfg.Usenet.Providers = []config.UsenetProvider{
 		{Host: "news.test", Port: 563, SSL: true, Username: "u", Password: "nntp-pw"},
 	}
@@ -38,7 +35,10 @@ func boundCredentials(cfg *config.Config) {
 type configEdit func(map[string]any)
 
 func setArr(fields map[string]any) configEdit {
-	return setFields(func(v map[string]any) map[string]any { return firstObject(listOf(v, "arrs")) }, fields)
+	return setFields(func(v map[string]any) map[string]any {
+		arr, _ := firstObject(listOf(v, "profiles"))["arr"].(map[string]any)
+		return arr
+	}, fields)
 }
 
 func setDebrid(fields map[string]any) configEdit {
@@ -80,11 +80,14 @@ func TestSaveNeverMovesACredentialToANewDestination(t *testing.T) {
 		masked = "http://********:********@"
 	)
 	for name, edit := range map[string]configEdit{
-		"arr host":                 setArr(map[string]any{"host": moved}),
-		"arr scheme":               setArr(map[string]any{"host": "https://sonarr.test:8989"}),
-		"arr port":                 setArr(map[string]any{"host": "http://sonarr.test:9999"}),
-		"arr host, blank token":    setArr(map[string]any{"host": moved, "token": ""}),
-		"arr host, renamed":        setArr(map[string]any{"host": moved, "name": "tv"}),
+		"arr host":            setArr(map[string]any{"host": moved}),
+		"arr scheme":          setArr(map[string]any{"host": "https://sonarr.test:8989"}),
+		"arr port":            setArr(map[string]any{"host": "http://sonarr.test:9999"}),
+		"arr host, blank key": setArr(map[string]any{"host": moved, "api_key": ""}),
+		"arr host, renamed": func(v map[string]any) {
+			setArr(map[string]any{"host": moved})(v)
+			firstObject(listOf(v, "profiles"))["name"] = "tv"
+		},
 		"proxy":                    setDebrid(map[string]any{"proxy": masked + "evil.test:8080"}),
 		"debrid rc url":            setDebrid(map[string]any{"rc_url": "http://evil.test:5572"}),
 		"debrid provider":          setDebrid(map[string]any{"provider": "torbox"}),
@@ -133,13 +136,13 @@ func TestSaveAcceptsNewDestinationsWithNewCredentials(t *testing.T) {
 		want string
 	}{
 		"arr moved": {
-			edit: setArr(map[string]any{"host": "http://new.test", "token": "n-token"}),
-			got:  func(c *config.Config) string { return c.Arrs[0].Token },
+			edit: setArr(map[string]any{"host": "http://new.test", "api_key": "n-token"}),
+			got:  func(c *config.Config) string { return c.Profiles[0].Arr.APIKey },
 			want: "n-token",
 		},
 		"arr path on the same host": {
 			edit: setArr(map[string]any{"host": "http://sonarr.test:8989/base"}),
-			got:  func(c *config.Config) string { return c.Arrs[0].Token + " " + c.Arrs[0].Host },
+			got:  func(c *config.Config) string { return c.Profiles[0].Arr.APIKey + " " + c.Profiles[0].Arr.Host },
 			want: "s-token http://sonarr.test:8989/base",
 		},
 		"proxy path on the same host": {
@@ -219,15 +222,15 @@ func TestArrHostWithAnAtInItsPathStaysReadableAndSaves(t *testing.T) {
 	t.Parallel()
 	const host = "https://arr.example/team@home"
 	server, store := seededServer(t, func(c *config.Config) {
-		c.Arrs = []config.Arr{{Name: "sonarr", Host: host, Token: "s-token"}}
+		c.Profiles = []profile.Profile{arrProfile("sonarr", host, "s-token")}
 	})
 	body := getConfigBody(t, server)
 	if !strings.Contains(string(body), host) {
 		t.Fatalf("GET /api/config masks %s: %s", host, body)
 	}
 	postConfig(t, server, body)
-	if got := store.Get().Arrs; len(got) != 1 || got[0].Host != host || got[0].Token != "s-token" {
-		t.Fatalf("arrs = %+v", got)
+	if got := store.Get().Profiles; len(got) != 1 || got[0].Arr.Host != host || got[0].Arr.APIKey != "s-token" {
+		t.Fatalf("profiles = %+v", got)
 	}
 }
 
@@ -245,46 +248,51 @@ func TestSaveRefusesAStaleDownloadKeyHandle(t *testing.T) {
 	}
 }
 
-func TestSaveKeepsTheTokenOfAnArrRenamedOntoADeletedName(t *testing.T) {
+func TestSaveKeepsTheKeyOfAProfileRenamedOntoADeletedName(t *testing.T) {
 	t.Parallel()
 	server, store := seededServer(t, twoOfEach)
 	postConfig(t, server, editConfigBody(t, getConfigBody(t, server), func(v map[string]any) {
-		v["arrs"] = listOf(v, "arrs")[:1]
-		firstObject(listOf(v, "arrs"))["name"] = "radarr"
+		v["profiles"] = listOf(v, "profiles")[:1]
+		firstObject(listOf(v, "profiles"))["name"] = "radarr"
 	}))
-	got := store.Get().Arrs
-	if len(got) != 1 || got[0].Name != "radarr" || got[0].Token != "s-token" {
-		t.Fatalf("arrs = %+v, want sonarr's token under its new name", got)
+	got := store.Get().Profiles
+	if len(got) != 1 || got[0].Name != "radarr" || got[0].Arr.APIKey != "s-token" {
+		t.Fatalf("profiles = %+v, want sonarr's key under its new name", got)
 	}
 }
 
-func TestSaveRefusesANewArrWithoutAToken(t *testing.T) {
+func TestSaveRefusesANewArrWithoutAKey(t *testing.T) {
 	t.Parallel()
-	for name, body := range map[string]string{
-		"blank token":   `{"arrs":[{"name":"new","host":"http://new.test","token":""}]}`,
-		"omitted token": `{"arrs":[{"name":"new","host":"http://new.test"}]}`,
-		"no host":       `{"arrs":[{"name":"new","token":"t"}]}`,
+	for name, arr := range map[string]string{
+		"blank key":   `{"type":"sonarr","host":"http://new.test","api_key":""}`,
+		"omitted key": `{"type":"sonarr","host":"http://new.test"}`,
+		"no host":     `{"type":"sonarr","api_key":"t"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server, store := seededServer(t, boundCredentials)
+			body := `{"profiles":[{"name":"new","category":"new","download_action":"symlink","arr":` + arr + `}]}`
 			response := saveStatus(server, []byte(body))
-			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "API token") {
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "profile") {
 				t.Fatalf("status = %d (%s), want 400", response.Code, response.Body.String())
 			}
-			if got := store.Get().Arrs; len(got) != 1 || got[0].Name != "sonarr" {
-				t.Fatalf("arrs = %+v", got)
+			if got := store.Get().Profiles; len(got) != 1 || got[0].Name != "sonarr" {
+				t.Fatalf("profiles = %+v", got)
 			}
 		})
 	}
 }
 
-func TestSaveKeepsTheArrOrderAcrossReloads(t *testing.T) {
+func TestSaveKeepsTheProfileOrderAcrossReloads(t *testing.T) {
 	t.Parallel()
+	want := []string{"zeta", "alpha", "mid", "beta", "omega"}
 	server, store := seededServer(t, func(c *config.Config) {
-		for _, name := range []string{"zeta", "alpha", "mid", "beta", "omega"} {
-			c.Arrs = append(c.Arrs, config.Arr{Name: name, Host: "http://" + name + ".test", Token: name})
-			c.Debrids = []config.Debrid{{Name: "rd", Provider: "realdebrid", APIKey: "k"}}
+		c.Debrids = []config.Debrid{{Name: "rd", Provider: "realdebrid", APIKey: "k"}}
+		c.Profiles = nil
+		for _, name := range want {
+			held := arrProfile("sonarr", "http://"+name+".test", name)
+			held.Name, held.Category = name, name
+			c.Profiles = append(c.Profiles, held)
 		}
 	})
 	for range 5 {
@@ -295,10 +303,10 @@ func TestSaveKeepsTheArrOrderAcrossReloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []string
-	for _, entry := range reloaded.Arrs {
+	for _, entry := range reloaded.Profiles {
 		got = append(got, entry.Name)
 	}
-	if want := []string{"zeta", "alpha", "mid", "beta", "omega"}; !slices.Equal(got, want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 }
@@ -320,7 +328,7 @@ func TestClearedCredentialsStayClearedAfterAReload(t *testing.T) {
 		t.Fatalf("the legacy fields were not migrated: %+v", cfg.Notifications)
 	}
 	store := config.NewStore(cfg)
-	server := &Server{manager: managertest.NewOn(t, store), config: store, logger: zerolog.Nop()}
+	server := &Server{service: servicetest.On(t, store), config: store, logger: zerolog.Nop()}
 	postConfig(t, server, editConfigBody(t, getConfigBody(t, server), func(v map[string]any) {
 		notifications, _ := v["notifications"].(map[string]any)
 		notifications["webhook_url"], notifications["callback_url"] = "", ""
@@ -345,39 +353,17 @@ func TestClearedCredentialsStayClearedAfterAReload(t *testing.T) {
 	}
 }
 
-func TestArrsAndTorrentsReadsHideCredentials(t *testing.T) {
+func TestProfilesReadHidesCredentials(t *testing.T) {
 	t.Parallel()
-	mgr, store := managertest.New(t, func(c *config.Config) { c.UseAuth = false })
-	server := &Server{manager: mgr, config: store, logger: zerolog.Nop()}
-	const callback = "http://u:leak-callback@cb.test/done?token=leak-query"
-	mgr.Arr().AddOrUpdate(arr.Arr{
-		Name: "sonarr", Host: "http://u:leak-basic@sonarr.test/?apikey=leak-apikey", Token: "leak-token",
-	})
-	seed := &storage.Entry{InfoHash: "busy", Name: "busy", Category: "sonarr", Protocol: config.ProtocolTorrent,
-		CallbackURL: callback}
-	seed.Providers = map[string]*storage.ProviderEntry{"realdebrid": {Provider: "realdebrid"}}
-	seed.SetActive("realdebrid", true)
-	state := grab.State{Key: "busy", Phase: grab.PhaseProvider}
-	if err := grab.Encode(grab.Grab{State: state, Entry: seed}); err != nil {
-		t.Fatal(err)
-	}
-	if err := mgr.Queue().Add(seed); err != nil {
-		t.Fatal(err)
-	}
-	arrs, torrents := httptest.NewRecorder(), httptest.NewRecorder()
-	server.handleGetArrs(arrs, httptest.NewRequest(http.MethodGet, "/api/arrs", nil))
-	server.handleGetTorrents(torrents, httptest.NewRequest(http.MethodGet, "/api/torrents", nil))
-	for path, response := range map[string]*httptest.ResponseRecorder{"/api/arrs": arrs, "/api/torrents": torrents} {
-		if body := response.Body.String(); response.Code != http.StatusOK || strings.Contains(body, "leak-") ||
-			!json.Valid([]byte(body)) {
-			t.Errorf("%s: %d %s", path, response.Code, body)
+	svc, _ := testService(t, func(c *config.Config) {
+		c.Profiles = []profile.Profile{
+			arrProfile("sonarr", "http://u:leak-basic@sonarr.test/?apikey=leak-apikey", "leak-token"),
 		}
-	}
-	if !strings.Contains(torrents.Body.String(), `"callback_url": "********"`) {
-		t.Errorf("callback_url is not shown as hidden: %s", torrents.Body.String())
-	}
-	stored, err := mgr.Queue().GetTorrent("busy")
-	if err != nil || stored.CallbackURL != callback {
-		t.Fatalf("the listing changed the stored entry: %v, %v", stored.CallbackURL, err)
+	})
+	response := httptest.NewRecorder()
+	(&Server{service: svc}).handleGetProfiles(response, httptest.NewRequest(http.MethodGet, "/api/profiles", nil))
+	body := response.Body.String()
+	if response.Code != http.StatusOK || strings.Contains(body, "leak-") || !strings.Contains(body, "sonarr.test") {
+		t.Fatalf("/api/profiles: %d %s", response.Code, body)
 	}
 }

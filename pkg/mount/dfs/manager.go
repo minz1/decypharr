@@ -14,7 +14,8 @@ import (
 	"github.com/sirrobot01/decypharr/internal/logger"
 	"github.com/sirrobot01/decypharr/internal/state"
 	"github.com/sirrobot01/decypharr/internal/task"
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/mount"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/backend"
 	fuseconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs"
@@ -26,7 +27,7 @@ import (
 // cache) and "backend" (the owner task). The newer child stops first, so the
 // owner unmounts before the vfs closer closes the cache.
 type Manager struct {
-	manager            *manager.Manager
+	catalog            *library.Library
 	logger             zerolog.Logger
 	state              *state.Atomic[dfsState]
 	defaultBackendType backend.Type
@@ -51,12 +52,12 @@ type Manager struct {
 }
 
 // NewManager creates a new FUSE filesystem manager for the DFS settings in cfg.
-func NewManager(manager *manager.Manager, cfg *config.Config, logs *logger.Factory) *Manager {
+func NewManager(catalog *library.Library, cfg *config.Config, logs *logger.Factory) *Manager {
 	fuseConfig := fuseconfig.Parse(cfg.Mount.DFS, cfg.Mount.MountPath, cfg.Retries)
 	fuseConfig.MountDirMode = cfg.SharedDirModeValue()
 
 	m := &Manager{
-		manager:            manager,
+		catalog:            catalog,
 		logs:               logs,
 		logger:             logs.New("dfs"),
 		state:              state.NewAtomic(dfsNew, dfsSuccessors),
@@ -153,7 +154,7 @@ func (m *Manager) Start(g *task.Group) error {
 	backG := g.Child("backend")
 	m.vfsGroup, m.backendGroup = vfsG, backG
 
-	vfsManager, err := vfs.NewManager(vfsG, m.manager, m.config, m.logs)
+	vfsManager, err := vfs.NewManager(vfsG, m.catalog, m.config, m.logs)
 	if err != nil {
 		err = fmt.Errorf("failed to create VFS manager: %w", err)
 		m.failWith(err.Error(), dfsStarting)
@@ -320,7 +321,7 @@ func (m *Manager) Type() string {
 	return "dfs"
 }
 
-var _ manager.RefusalReporter = (*Manager)(nil)
+var _ mount.RefusalReporter = (*Manager)(nil)
 
 // Refusals reports how many illegal moves the manager's state refused.
 func (m *Manager) Refusals() map[string]uint64 {

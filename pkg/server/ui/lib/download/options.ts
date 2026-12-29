@@ -1,11 +1,8 @@
-import { orElse } from "#ui/lib/common/format";
-
 interface DownloadOptions {
   category: string;
   action: string;
-  uncached: boolean;
+  uncached: string;
   rmTrackerUrls: boolean;
-  folder: string;
 }
 
 const KEYS = {
@@ -13,29 +10,20 @@ const KEYS = {
   action: "downloadAction",
   uncached: "downloadUncached",
   rmTrackerUrls: "rmTrackerUrls",
-  folder: "downloadFolder",
 } as const;
 
-const DEFAULT_ACTION = "symlink";
-
-const storedText = (storage: Storage, key: string): string => storage.getItem(key) ?? "";
-
-const loadDownloadOptions = (storage: Storage, defaultFolder: string): DownloadOptions => ({
-  category: storedText(storage, KEYS.category),
-  action: orElse(storedText(storage, KEYS.action), DEFAULT_ACTION),
-  uncached: storage.getItem(KEYS.uncached) === "true",
+const loadDownloadOptions = (storage: Storage): DownloadOptions => ({
+  category: storage.getItem(KEYS.category) ?? "",
+  action: storage.getItem(KEYS.action) ?? "",
+  uncached: storage.getItem(KEYS.uncached) ?? "",
   rmTrackerUrls: storage.getItem(KEYS.rmTrackerUrls) === "true",
-  folder: orElse(storedText(storage, KEYS.folder), defaultFolder),
 });
 
-const saveDownloadOptions = (storage: Storage, options: DownloadOptions, saveRmTracker: boolean): void => {
+const saveDownloadOptions = (storage: Storage, options: DownloadOptions): void => {
   storage.setItem(KEYS.category, options.category);
   storage.setItem(KEYS.action, options.action);
-  storage.setItem(KEYS.uncached, String(options.uncached));
-  if (saveRmTracker) {
-    storage.setItem(KEYS.rmTrackerUrls, String(options.rmTrackerUrls));
-  }
-  storage.setItem(KEYS.folder, options.folder);
+  storage.setItem(KEYS.uncached, options.uncached);
+  storage.setItem(KEYS.rmTrackerUrls, String(options.rmTrackerUrls));
 };
 
 export type { DownloadOptions };

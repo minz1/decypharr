@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -12,11 +13,13 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	"github.com/sirrobot01/decypharr/internal/core/grab"
+	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/internal/utils"
-	debrid "github.com/sirrobot01/decypharr/pkg/debrid/common"
 	debridTypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
-	"github.com/sirrobot01/decypharr/pkg/manager"
-	"github.com/sirrobot01/decypharr/pkg/storage"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/mount"
+	"github.com/sirrobot01/decypharr/pkg/service"
 )
 
 // The states an access entry reports.
@@ -35,10 +38,9 @@ type AccessState func() (nfs, smb string)
 
 // Collector owns the cached stats snapshot and the HTTP handler.
 type Collector struct {
-	config *config.Store
-	mgr    *manager.Manager
-	logger zerolog.Logger
-	access AccessState
+	service *service.Service
+	logger  zerolog.Logger
+	access  AccessState
 
 	mu       sync.RWMutex
 	snapshot *Snapshot
@@ -56,21 +58,22 @@ const (
 	// refreshInterval is how often the background loop rebuilds the snapshot.
 	refreshInterval = 5 * time.Second
 	bytesPerMB      = 1 << 20
+
+	HealthGood = "healthy"
+	HealthBad  = "broken"
 )
 
 // New creates a Collector. Run starts its background refresh. A nil access
 // leaves the NFS and SMB state out of the snapshot.
 func New(
 	ctx context.Context,
-	mgr *manager.Manager,
-	cfg *config.Store,
+	svc *service.Service,
 	log zerolog.Logger,
 	access AccessState,
 ) *Collector {
 	c := &Collector{
 		access:       access,
-		mgr:          mgr,
-		config:       cfg,
+		service:      svc,
 		logger:       log,
 		profileCache: make(map[string]*debridTypes.Profile),
 		profileTTL:   profileTTL,
@@ -132,9 +135,9 @@ func (c *Collector) collect(ctx context.Context) *Snapshot {
 	var memStats runtime.MemStats
 	runtime.ReadMemStats(&memStats)
 
-	uptime := c.mgr.Uptime()
-	startTime := c.mgr.StartTime()
-	cfg := c.config.Get()
+	uptime := c.service.Uptime()
+	startTime := c.service.StartedAt
+	cfg := c.service.Config.Get()
 
 	snap := &Snapshot{}
 
@@ -165,121 +168,120 @@ func (c *Collector) collect(ctx context.Context) *Snapshot {
 	snap.Debrids = c.collectDebrids(ctx, cfg)
 
 	// --- Mount ---
-	snap.Mount = c.collectMount(cfg)
+	snap.Mount = collectMount(cfg, c.service.Mount())
 
 	// --- Access servers (WebDAV) ---
 	snap.Access = collectAccess(cfg, c.access)
 
 	// --- Usenet ---
-	if c.mgr.HasUsenet() {
-		snap.Usenet = c.mgr.UsenetStats()
+	if c.service.Usenet != nil {
+		snap.Usenet = c.service.Usenet.Stats()
 	}
 
-	// --- Active Streams ---
-	streams := c.mgr.GetActiveStreams()
+	streams := c.service.Library.ActiveStreams()
 	snap.ActiveStreams = ActiveStreamStats{
 		Count:    len(streams),
-		Speed:    c.mgr.Bandwidth().Speed(),
-		MaxSpeed: c.mgr.Bandwidth().Limit(),
+		Speed:    c.service.Bandwidth.Speed(),
+		MaxSpeed: c.service.Bandwidth.Limit(),
 		Streams:  streams,
 	}
-
-	// --- Storage ---
-	torrentCount, err := c.mgr.GetTorrentsCount()
-	if err != nil {
-		c.logger.Error().Err(err).Msg("Failed to get torrents count")
-	}
-	snap.Storage = StorageStats{
-		DBSize:       c.mgr.Storage().DiskSize(),
-		TotalEntries: torrentCount,
-	}
-
-	// --- Queue ---
-	snap.Queue = QueueStats{
-		Pending: c.mgr.PendingGrabs(),
-		Active:  c.mgr.Storage().CountQueuedByState(storage.EntryStateDownloading),
-	}
-
-	// --- Arrs ---
-	arrs := c.mgr.Arr().All()
-	arrNames := make([]string, 0, len(arrs))
-	for _, a := range arrs {
-		arrNames = append(arrNames, a.Name)
-	}
-	snap.Arrs = ArrStats{
-		Count: len(arrs),
-		Names: arrNames,
-	}
-
-	// --- Repair ---
-	if svc := c.mgr.Repair(); svc != nil {
-		st := svc.Status()
-		health := make(map[string]int, len(st.HealthCounts))
-		for k, v := range st.HealthCounts {
-			health[string(k)] = v
-		}
-		snap.Repair = RepairStats{
-			Enabled: st.Enabled,
-			Active:  st.ActiveRun != nil,
-			Health:  health,
-		}
-	}
-
-	snap.Hearsay = c.mgr.Hearsay().Status()
+	entries := c.service.Library.Entries()
+	snap.Storage = StorageStats{DBSize: databaseSize(cfg), TotalEntries: len(entries)}
+	snap.Queue = c.collectQueue(ctx)
+	snap.Arrs = c.collectArrs()
+	snap.Repair = c.collectRepair(cfg, entries)
 
 	return snap
 }
 
+func databaseSize(cfg *config.Config) int64 {
+	var total int64
+	for _, suffix := range []string{"", "-wal"} {
+		if info, err := os.Stat(service.DatabasePath(cfg) + suffix); err == nil {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func (c *Collector) collectQueue(ctx context.Context) QueueStats {
+	held, err := c.service.Runtime.Grabs(ctx, store.GrabFilter{})
+	if err != nil {
+		if ctx.Err() == nil {
+			c.logger.Error().Err(err).Msg("Failed to list the grabs")
+		}
+		return QueueStats{}
+	}
+	var out QueueStats
+	for _, snapshot := range held {
+		switch snapshot.State.Phase {
+		case grab.PhaseQueued, grab.PhaseThrottled:
+			out.Pending++
+		case grab.PhaseSubmitting, grab.PhaseProvider, grab.PhaseAwaitingLinks, grab.PhaseActing:
+			out.Active++
+		case grab.PhaseInvalid, grab.PhaseComplete, grab.PhaseFailed, grab.PhaseDeleting:
+		}
+	}
+	return out
+}
+
+func (c *Collector) collectArrs() ArrStats {
+	names := []string{}
+	for _, held := range c.service.Profiles.Profiles() {
+		if held.Arr != nil {
+			names = append(names, held.Name)
+		}
+	}
+	return ArrStats{Count: len(names), Names: names}
+}
+
+func (c *Collector) collectRepair(cfg *config.Config, entries []*library.Entry) RepairStats {
+	out := RepairStats{Enabled: cfg.Repair.Enabled, Health: map[string]int{HealthGood: 0, HealthBad: 0}}
+	for _, entry := range entries {
+		if entry.Bad {
+			out.Health[HealthBad]++
+		} else {
+			out.Health[HealthGood]++
+		}
+	}
+	if last := c.service.RepairStatus().LastRun; last != nil {
+		out.LastRun, out.LastError = &last.CompletedAt, last.Error
+	}
+	return out
+}
+
 // collectDebrids gathers debrid stats with cached profiles.
 func (c *Collector) collectDebrids(ctx context.Context, cfg *config.Config) []debridTypes.Stats {
-	torrentCount, err := c.mgr.GetTorrentsCount()
-	if err != nil {
-		c.logger.Error().Err(err).Msg("Failed to get torrents count for debrid stats")
-		torrentCount = 0
-	}
-
 	profiles := c.getProfiles(ctx)
 
-	result := make([]debridTypes.Stats, 0)
-	c.mgr.Clients().Range(func(debridName string, client debrid.Client) bool {
-		if client == nil {
-			return true
+	clients, entries := c.service.Clients(), c.service.Library.Entries()
+	ordered := make([]debridTypes.Stats, 0, len(clients))
+	for _, held := range cfg.Debrids {
+		client, known := clients[held.Name]
+		if !known {
+			continue
 		}
-
-		ds := debridTypes.Stats{}
-		ls := debridTypes.LibraryStats{}
-
 		// Copy: cached profiles are shared with earlier snapshots that may be
 		// encoding concurrently.
 		profile := debridTypes.Profile{}
-		if cached := profiles[debridName]; cached != nil {
+		if cached := profiles[held.Name]; cached != nil {
 			profile = *cached
 		}
-		profile.Name = debridName
-		ds.Profile = &profile
-
-		ls.Total = torrentCount
-		ls.ActiveLinks = c.mgr.GetTotalActiveDownloadLinks()
-		ds.Library = ls
-		ds.Accounts = client.AccountManager().Stats()
-
-		if speedResult, ok := c.mgr.GetDebridSpeedTestResult(debridName); ok {
-			ds.SpeedTestResult = &speedResult
-		}
-
-		result = append(result, ds)
-		return true
-	})
-
-	// Order by config
-	ordered := make([]debridTypes.Stats, 0, len(result))
-	for _, debridCfg := range cfg.Debrids {
-		for _, ds := range result {
-			if ds.Profile.Name == debridCfg.Name {
-				ordered = append(ordered, ds)
-				break
+		profile.Name = held.Name
+		stats := debridTypes.Stats{Profile: &profile, Accounts: client.AccountManager().Stats()}
+		for _, entry := range entries {
+			if entry.Active.Provider == held.Name {
+				stats.Library.Total++
+				if entry.Bad {
+					stats.Library.Bad++
+				}
 			}
 		}
+		stats.Library.ActiveLinks = c.service.Library.ActiveLinks(held.Name)
+		if result, tested := c.service.DebridSpeedTest(held.Name); tested {
+			stats.SpeedTestResult = &result
+		}
+		ordered = append(ordered, stats)
 	}
 	return ordered
 }
@@ -295,10 +297,7 @@ func (c *Collector) getProfiles(ctx context.Context) map[string]*debridTypes.Pro
 
 	// Fetch fresh profiles
 	fresh := make(map[string]*debridTypes.Profile)
-	c.mgr.Clients().Range(func(name string, client debrid.Client) bool {
-		if client == nil {
-			return true
-		}
+	for name, client := range c.service.Clients() {
 		profile, err := client.GetProfile(ctx)
 		if err != nil {
 			c.logger.Error().Err(err).Str("debrid", name).Msg("Failed to get debrid profile")
@@ -308,11 +307,10 @@ func (c *Collector) getProfiles(ctx context.Context) map[string]*debridTypes.Pro
 				fresh[name] = cached
 			}
 			c.profileMu.RUnlock()
-			return true
+			continue
 		}
 		fresh[name] = profile
-		return true
-	})
+	}
 
 	c.profileMu.Lock()
 	c.profileCache = fresh
@@ -359,16 +357,8 @@ func collectAccess(cfg *config.Config, access AccessState) AccessStats {
 }
 
 // collectMount gathers mount stats.
-func (c *Collector) collectMount(cfg *config.Config) MountStats {
-	mountMgr := c.mgr.MountManager()
-	enabled := cfg.Mount.Type != config.MountTypeNone
-
-	if mountMgr == nil {
-		return MountStats{
-			Ready:   false,
-			Enabled: enabled,
-		}
-	}
+func collectMount(cfg *config.Config, mountMgr mount.Manager) MountStats {
+	enabled := cfg.Mount.Type != config.MountTypeNone && cfg.Mount.Type != ""
 
 	// A mount that is not ready still says why: its stats carry its state.
 	ready := mountMgr.IsReady()

@@ -13,13 +13,13 @@ import (
 	"reflect"
 	"runtime"
 	"strings"
-	"time"
+
+	"github.com/sirrobot01/decypharr/internal/core/profile"
 )
 
 type (
 	WebDavFolderNaming string
 	MountType          string
-	DownloadAction     string
 	Protocol           string
 )
 
@@ -37,12 +37,6 @@ const (
 )
 
 const (
-	DownloadActionSymlink  DownloadAction = "symlink"
-	DownloadActionDownload DownloadAction = "download"
-	DownloadActionNone     DownloadAction = "none"
-)
-
-const (
 	WebDavUseFileName          WebDavFolderNaming = "filename"
 	WebDavUseOriginalName      WebDavFolderNaming = "original"
 	WebDavUseFileNameNoExt     WebDavFolderNaming = "filename_no_ext"
@@ -51,91 +45,6 @@ const (
 	WebdavUseHash              WebDavFolderNaming = "infohash"
 )
 
-// QBitTorrent is deprecated. Use Manager instead.
-// Kept for backward compatibility with existing configs.
-type QBitTorrent struct {
-	DownloadFolder      string   `json:"download_folder,omitempty"`
-	Categories          []string `json:"categories,omitempty"`
-	RefreshInterval     int      `json:"refresh_interval,omitempty"`
-	SkipPreCache        bool     `json:"skip_pre_cache,omitempty"`
-	AlwaysRmTrackerUrls bool     `json:"always_rm_tracker_urls,omitempty"`
-}
-
-func (q QBitTorrent) IsZero() bool {
-	return q.DownloadFolder == "" && len(q.Categories) == 0 && q.RefreshInterval == 0 && !q.SkipPreCache &&
-		!q.AlwaysRmTrackerUrls
-}
-
-type Arr struct {
-	Name             string `json:"name,omitempty"`
-	Host             string `json:"host,omitempty"`
-	Token            string `json:"token,omitempty"`
-	SkipRepair       bool   `json:"skip_repair,omitempty"`
-	DownloadUncached *bool  `json:"download_uncached,omitempty"`
-	SelectedDebrid   string `json:"selected_debrid,omitempty"`
-	Source           string `json:"source,omitempty"` // The source of the arr, e.g. "auto", "config", "". Auto means it was automatically detected from the arr
-	// ImportWebhook means the arr calls /webhooks/arr/{name} on import, so indexing waits for it instead of polling.
-	ImportWebhook bool `json:"import_webhook,omitempty"`
-}
-
-func (a Arr) IsZero() bool {
-	return a.Name == "" && a.Host == "" && a.Token == "" && !a.SkipRepair && a.DownloadUncached == nil &&
-		a.SelectedDebrid == "" &&
-		a.Source == "" && !a.ImportWebhook
-}
-
-// QueueCleanup is the global policy that drives CleanupQueue. It maps
-// Sonarr/Radarr queue warnings/errors to an action.
-type QueueCleanup struct {
-	Rules []QueueCleanupRule `json:"rules,omitempty"`
-
-	// BlocklistPerBucket is how many distinct downloads one arr, rule and provider may have blocklisted per
-	// BlocklistWindow before the rest are held (default 20).
-	BlocklistPerBucket int `json:"blocklist_per_bucket,omitempty"`
-	// BlocklistPerArr caps the distinct downloads one arr may have blocklisted per BlocklistWindow (default 100).
-	BlocklistPerArr int `json:"blocklist_per_arr,omitempty"`
-	// BlocklistWindow is the rolling window of both limits (default 1h).
-	BlocklistWindow string `json:"blocklist_window,omitempty"`
-}
-
-// BlocklistLimits are the resolved limits on how fast queue cleanup may blocklist downloads.
-type BlocklistLimits struct {
-	PerBucket int
-	PerArr    int
-	Window    time.Duration
-}
-
-// BlocklistLimits resolves the limits, substituting the default for every zero or invalid value.
-func (q QueueCleanup) BlocklistLimits() BlocklistLimits {
-	return BlocklistLimits{
-		PerBucket: positiveOr(q.BlocklistPerBucket, defaultBlocklistPerBucket),
-		PerArr:    positiveOr(q.BlocklistPerArr, defaultBlocklistPerArr),
-		Window:    repairDuration(q.BlocklistWindow, defaultBlocklistWindow),
-	}
-}
-
-// Defaults of the queue-cleanup blocklist limits.
-const (
-	defaultBlocklistPerBucket = 20
-	defaultBlocklistPerArr    = 100
-	defaultBlocklistWindow    = time.Hour
-)
-
-// QueueCleanupRule maps a queue issue to a cleanup action.
-//
-// Catalog rules carry a non-empty ID whose match semantics are hardcoded in the
-// arr package (keyed by ID) — for these the user only customizes Action, and
-// Match is informational/display only. Custom rules have an empty ID and match
-// Match as a case-insensitive substring of the queue item's statusMessages text.
-type QueueCleanupRule struct {
-	ID     string `json:"id,omitempty"`     // catalog key; "" = user custom rule
-	Match  string `json:"match,omitempty"`  // custom: substring; catalog: display text
-	Action string `json:"action,omitempty"` // "" (ignore) | "import" | "blacklist" | "blacklist_research"
-}
-
-// actionBlacklistResearch blocklists a release and searches for a new one.
-const actionBlacklistResearch = "blacklist_research"
-
 // Fallbacks applied by setDefaults.
 const (
 	secretBytes               = 32 // 256-bit session secrets and API tokens
@@ -143,76 +52,6 @@ const (
 	defaultRetries            = 3
 	defaultRcloneTransfers    = 4
 )
-
-// DefaultQueueCleanupRules returns the built-in catalog of known Servarr queue
-// issues with sensible default actions. The order is significant: resolution is
-// first-match-wins, so more specific entries should precede broader ones.
-func DefaultQueueCleanupRules() []QueueCleanupRule {
-	return []QueueCleanupRule{
-		{ID: "failed_download", Match: "Failed download", Action: actionBlacklistResearch},
-		{ID: "title_mismatch", Match: "Title mismatch; automatic import is not possible", Action: "import"},
-		{ID: "matched_by_id", Match: "Matched to series/movie by ID", Action: "import"},
-		{ID: "unable_to_parse", Match: "Unable to parse download", Action: actionBlacklistResearch},
-		{ID: "no_eligible_files", Match: "No files found are eligible for import", Action: actionBlacklistResearch},
-		{
-			ID:     "episodes_missing",
-			Match:  "Episodes not imported or missing from the release",
-			Action: actionBlacklistResearch,
-		},
-		{ID: "file_empty", Match: "Downloaded file is empty", Action: actionBlacklistResearch},
-		{ID: "invalid_local_path", Match: "Not a valid local path (remote path mapping)", Action: ""},
-		{ID: "not_grabbed", Match: "Not grabbed by the arr / no category", Action: ""},
-	}
-}
-
-// mergeQueueCleanupRules reconciles a stored rule set with the current catalog.
-// An empty set is seeded with the defaults. Otherwise the user's action choices
-// for existing catalog IDs and all custom rules are preserved, while any catalog
-// entries the user has never seen (e.g. added in a newer release) are appended
-// with their default action. Catalog display text is refreshed from the catalog.
-func mergeQueueCleanupRules(rules []QueueCleanupRule) []QueueCleanupRule {
-	defaults := DefaultQueueCleanupRules()
-	if len(rules) == 0 {
-		return defaults
-	}
-
-	stored := make(map[string]QueueCleanupRule, len(rules))
-	out := make([]QueueCleanupRule, 0, len(rules)+len(defaults))
-	for _, r := range rules {
-		if r.ID == "" {
-			// Custom rule: keep as-is (drop empties defensively).
-			if strings.TrimSpace(r.Match) != "" {
-				out = append(out, r)
-			}
-			continue
-		}
-		stored[r.ID] = r
-	}
-
-	// Emit the catalog in canonical order, preserving stored actions.
-	for _, d := range defaults {
-		if s, ok := stored[d.ID]; ok {
-			d.Action = s.Action
-		}
-		out = append(out, d)
-	}
-
-	// out currently holds [customs..., catalog...]; reorder so catalog rules
-	// come first. First-match-wins then favors the specific known issues over
-	// broad user substrings.
-	catalogFirst := make([]QueueCleanupRule, 0, len(out))
-	for _, r := range out {
-		if r.ID != "" {
-			catalogFirst = append(catalogFirst, r)
-		}
-	}
-	for _, r := range out {
-		if r.ID == "" {
-			catalogFirst = append(catalogFirst, r)
-		}
-	}
-	return catalogFirst
-}
 
 type CustomFolders struct {
 	Filters map[string]string `json:"filters,omitempty"`
@@ -255,83 +94,6 @@ type Auth struct {
 	TokenOnly bool `json:"token_only,omitempty"`
 }
 
-// RepairSource selects where the health checker enumerates entries from.
-type RepairSource string
-
-const (
-	RepairSourceArr     RepairSource = "arr"
-	RepairSourceManaged RepairSource = "managed"
-)
-
-// RepairConfig is the single, global configuration for the health checker.
-// When Enabled is true, a recurring sweep runs on Schedule and visits only
-// entries that are unhealthy, dirty, or older than RecheckInterval.
-type RepairConfig struct {
-	Enabled               bool         `json:"enabled,omitempty"`
-	Source                RepairSource `json:"source,omitempty"`
-	Schedule              string       `json:"schedule,omitempty"`
-	Workers               int          `json:"workers,omitempty"`
-	NNTPConnectionPercent int          `json:"nntp_connection_percent,omitempty"`
-	Strategy              string       `json:"strategy,omitempty"`
-	RecheckInterval       string       `json:"recheck_interval,omitempty"`
-	Arrs                  []string     `json:"arrs,omitempty"`
-	AutoRepair            bool         `json:"auto_repair,omitempty"`
-
-	// VerifyContent makes NZB probes also read each media file's head through
-	// the streaming stack and check for a valid container signature, catching
-	// files whose articles exist but were assembled wrong. Costs one article
-	// download per file probed.
-	VerifyContent bool `json:"verify_content,omitempty"`
-
-	// StopSchedule, when set, stops an in-progress repair sweep at this time/interval
-	// (same formats as Schedule: clock time, cron expression, or duration).
-	// A repair sweep still running when StopSchedule fires is cancelled before it
-	// finishes enumerating/probing every candidate. Empty disables the stop
-	// schedule entirely - the repair sweep always runs to completion. When a stop
-	// fires mid-repair-sweep, AutoRepair decides what happens to whatever was
-	// already found broken: repaired if true, left alone if false.
-	StopSchedule string `json:"stop_schedule,omitempty"`
-
-	// The keys below tune the confirmation gap and the outage breaker that gates every heal. Zero (or an
-	// invalid value) means the default, never unlimited; BreakerSettings holds the resolved values.
-
-	// ConfirmGap is the least time between the first and the second observation of a broken file (default 1h).
-	ConfirmGap string `json:"confirm_gap,omitempty"`
-	// BreakerMinConfirmed is the confirmed-entry count below which a bucket never trips (default 10).
-	BreakerMinConfirmed int `json:"breaker_min_confirmed,omitempty"`
-	// BreakerPercent trips a bucket whose confirmed share of the probed entries reaches it (default 5).
-	BreakerPercent int `json:"breaker_percent,omitempty"`
-	// BreakerConfirmed trips a bucket outright at this many confirmed entries (default 50).
-	BreakerConfirmed int `json:"breaker_confirmed,omitempty"`
-	// BreakerReleaseAfter is how long a bucket stays tripped before a later run may release it (default 1h).
-	BreakerReleaseAfter string `json:"breaker_release_after,omitempty"`
-	// HealCapPerBucket and HealCapPerRun bound the heals one bucket and one run or rolling window may start
-	// (defaults 25 and 50).
-	HealCapPerBucket int `json:"heal_cap_per_bucket,omitempty"`
-	HealCapPerRun    int `json:"heal_cap_per_run,omitempty"`
-	// CanarySize is how many recently good entries are probed before a bucket heals (default 3), taken from
-	// those last good within CanaryRecent (default 24h) or else CanaryFallback (default 7d); a verdict is
-	// reused for CanaryCache (default 15m).
-	CanarySize     int    `json:"canary_size,omitempty"`
-	CanaryRecent   string `json:"canary_recent,omitempty"`
-	CanaryFallback string `json:"canary_fallback,omitempty"`
-	CanaryCache    string `json:"canary_cache,omitempty"`
-	// BreakerWindow is the rolling window of the heal ledger and of trips outside a sweep (default 1h).
-	BreakerWindow string `json:"breaker_window,omitempty"`
-}
-
-func (r RepairConfig) IsZero() bool {
-	return !r.Enabled && r.Source == "" && r.Schedule == "" && r.Workers == 0 &&
-		r.NNTPConnectionPercent == 0 && r.Strategy == "" && r.RecheckInterval == "" && len(r.Arrs) == 0 &&
-		!r.AutoRepair && r.StopSchedule == "" && r.breakerKeysZero()
-}
-
-func (r RepairConfig) breakerKeysZero() bool {
-	return r.ConfirmGap == "" && r.BreakerMinConfirmed == 0 && r.BreakerPercent == 0 && r.BreakerConfirmed == 0 &&
-		r.BreakerReleaseAfter == "" && r.HealCapPerBucket == 0 && r.HealCapPerRun == 0 && r.CanarySize == 0 &&
-		r.CanaryRecent == "" && r.CanaryFallback == "" && r.CanaryCache == "" && r.BreakerWindow == ""
-}
-
 type Config struct {
 	meta meta
 
@@ -349,14 +111,14 @@ type Config struct {
 	LogLevel string   `json:"log_level,omitempty"`
 	Debrids  []Debrid `json:"debrids,omitzero"`
 
-	Arrs        []Arr       `json:"arrs,omitzero"`
-	Usenet      Usenet      `json:"usenet,omitzero"`      // Usenet configuration
-	QBitTorrent QBitTorrent `json:"qbittorrent,omitzero"` // Deprecated: use Manager instead
-	Rclone      Rclone      `json:"rclone,omitzero"`      // Deprecated: use Mounts instead
-	Mount       Mount       `json:"mount,omitzero"`
-	NFS         NFS         `json:"nfs,omitzero"`
-	SMB         SMB         `json:"smb,omitzero"`
-	ShareCache  ShareCache  `json:"share_cache,omitzero"` // Read cache shared by the NFS and SMB exports
+	Profiles []profile.Profile `json:"profiles"`
+
+	Usenet     Usenet     `json:"usenet,omitzero"` // Usenet configuration
+	Rclone     Rclone     `json:"rclone,omitzero"` // Deprecated: use Mounts instead
+	Mount      Mount      `json:"mount,omitzero"`
+	NFS        NFS        `json:"nfs,omitzero"`
+	SMB        SMB        `json:"smb,omitzero"`
+	ShareCache ShareCache `json:"share_cache,omitzero"` // Read cache shared by the NFS and SMB exports
 
 	AllowedExt         []string `json:"allowed_file_types,omitempty"`
 	AllowSamples       bool     `json:"allow_samples,omitempty"`
@@ -391,31 +153,19 @@ type Config struct {
 	CallbackURL string `json:"callback_url,omitempty"`
 
 	// Manager settings
-	DownloadFolder        string                   `json:"download_folder,omitempty"`
-	RefreshInterval       string                   `json:"refresh_interval,omitempty"`
-	MaxActiveDownloads    int                      `json:"max_active_downloads,omitempty"`
-	SkipPreCache          bool                     `json:"skip_pre_cache,omitempty"`
-	AlwaysRmTrackerUrls   bool                     `json:"always_rm_tracker_urls,omitempty"`
-	Categories            []string                 `json:"categories,omitempty"`
-	FolderNaming          WebDavFolderNaming       `json:"folder_naming,omitempty"`
-	CustomFolders         map[string]CustomFolders `json:"custom_folders,omitempty"` // Deprecated: migrated to VirtualFolders.
-	VirtualFolders        []VirtualFolder          `json:"virtual_folders,omitempty"`
-	DefaultDownloadAction DownloadAction           `json:"default_download_action,omitempty"`
-
-	CategoryDownloadActions map[string]DownloadAction `json:"category_download_actions,omitempty"`
+	DownloadFolder     string                   `json:"download_folder,omitempty"`
+	MaxActiveDownloads int                      `json:"max_active_downloads,omitempty"`
+	FolderNaming       WebDavFolderNaming       `json:"folder_naming,omitempty"`
+	CustomFolders      map[string]CustomFolders `json:"custom_folders,omitempty"` // Deprecated: migrated to VirtualFolders.
+	VirtualFolders     []VirtualFolder          `json:"virtual_folders,omitempty"`
 
 	RefreshDirs string `json:"refresh_dirs,omitempty"`
 	Retries     int    `json:"retries,omitempty"`
 
-	Repair RepairConfig `json:"repair,omitzero"`
-	Prune  Prune        `json:"prune,omitzero"`
+	Repair Repair `json:"repair,omitzero"`
+	Prune  Prune  `json:"prune,omitzero"`
 
 	Strm Strm `json:"strm,omitzero"`
-
-	Hearsay Hearsay `json:"hearsay,omitzero"`
-
-	// QueueCleanup is the global arr queue-cleanup policy (see CleanupQueue).
-	QueueCleanup QueueCleanup `json:"queue_cleanup"`
 }
 
 // JSONFile is the path of config.json.
@@ -449,6 +199,9 @@ func (c *Config) load(lookup LookupEnv) error {
 	default:
 		if unmarshalErr := json.Unmarshal(data, c); unmarshalErr != nil {
 			return fmt.Errorf("error parsing config JSON: %w", unmarshalErr)
+		}
+		if notice := retiredNotice(data); notice != "" {
+			fmt.Fprintln(os.Stdout, notice)
 		}
 	}
 	if secretsErr := c.readSecrets(data); secretsErr != nil {
@@ -491,30 +244,6 @@ func (c *Config) load(lookup LookupEnv) error {
 	return nil
 }
 
-func (c *Config) DownloadActionFor(category string) DownloadAction {
-	if action, ok := c.CategoryDownloadActions[category]; ok {
-		return action
-	}
-	return c.DefaultDownloadAction
-}
-
-func (a DownloadAction) Valid() bool {
-	switch a {
-	case DownloadActionSymlink, DownloadActionDownload, DownloadActionNone:
-		return true
-	}
-	return false
-}
-
-func validateCategoryDownloadActions(actions map[string]DownloadAction) error {
-	for category, action := range actions {
-		if !action.Valid() {
-			return fmt.Errorf("category_download_actions[%q]: unknown action %q", category, action)
-		}
-	}
-	return nil
-}
-
 // CheckLoadable runs the checks Load enforces, so a configuration that
 // fails them is never saved: an invalid DFS size or duration (which would
 // silently disable cache enforcement), shared mode, TLS CA file or debrid
@@ -532,7 +261,10 @@ func (c *Config) CheckLoadable() error {
 	if err := validateDebridProxies(c.Debrids); err != nil {
 		return err
 	}
-	if err := validateCategoryDownloadActions(c.CategoryDownloadActions); err != nil {
+	if _, err := c.Registry(); err != nil {
+		return err
+	}
+	if err := c.Repair.validate(); err != nil {
 		return err
 	}
 	if _, err := parseDownloadSpeed(c.MaxDownloadSpeed); err != nil {
@@ -684,46 +416,6 @@ func (c *Config) NeedsAuth() bool {
 	return c.Auth.Username == "" || c.Auth.Password == ""
 }
 
-// migrateQBitTorrentToManager migrates deprecated QBitTorrent config to Manager
-// This ensures backward compatibility with existing configs.
-func (c *Config) migrateQBitTorrentToManager() {
-	// If Manager fields are not set but QBitTorrent fields are, migrate them
-	if c.DownloadFolder == "" && c.QBitTorrent.DownloadFolder != "" {
-		c.DownloadFolder = c.QBitTorrent.DownloadFolder
-	}
-
-	if len(c.Categories) == 0 && len(c.QBitTorrent.Categories) > 0 {
-		c.Categories = c.QBitTorrent.Categories
-	}
-
-	if c.RefreshInterval == "" && c.QBitTorrent.RefreshInterval > 0 {
-		c.RefreshInterval = fmt.Sprintf("%ds", c.QBitTorrent.RefreshInterval)
-	}
-
-	if !c.SkipPreCache && c.QBitTorrent.SkipPreCache {
-		c.SkipPreCache = c.QBitTorrent.SkipPreCache
-	}
-
-	if !c.AlwaysRmTrackerUrls && c.QBitTorrent.AlwaysRmTrackerUrls {
-		c.AlwaysRmTrackerUrls = c.QBitTorrent.AlwaysRmTrackerUrls
-	}
-
-	// Set default download folder if not set
-	if c.DownloadFolder == "" {
-		c.DownloadFolder = filepath.Join(c.meta.dir, "downloads")
-	}
-
-	// Set default categories if not set
-	if len(c.Categories) == 0 {
-		c.Categories = []string{"sonarr", "radarr"}
-	}
-
-	// Set default refresh interval if not set
-	if c.RefreshInterval == "" {
-		c.RefreshInterval = "30s"
-	}
-}
-
 // migrateNotifications migrates deprecated DiscordWebhook and CallbackURL to Notifications
 // This ensures backward compatibility with existing configs.
 func (c *Config) migrateNotifications() {
@@ -751,14 +443,13 @@ func (c *Config) setDefaults() {
 		_, _ = rand.Read(key[:])
 		c.SessionSecret = NewSecret(hex.EncodeToString(key[:]))
 	}
-	// Migrate deprecated fields to Manager (backward compatibility)
-	c.migrateQBitTorrentToManager()
+	if c.DownloadFolder == "" {
+		c.DownloadFolder = filepath.Join(c.meta.dir, "downloads")
+	}
+	c.setProfileDefaults()
 	c.migrateNotifications()
 	c.MigrateVirtualFolders()
 
-	if c.DefaultDownloadAction == "" {
-		c.DefaultDownloadAction = DownloadActionSymlink
-	}
 	if c.MaxActiveDownloads <= 0 {
 		c.MaxActiveDownloads = defaultMaxActiveDownloads
 	}
@@ -777,12 +468,9 @@ func (c *Config) setDefaults() {
 		c.AllowedExt = getDefaultExtensions()
 	}
 
-	// Set default error threshold for multi-debrid switching
 	if c.Retries == 0 {
-		c.Retries = defaultRetries // consecutive errors before switching
+		c.Retries = defaultRetries
 	}
-
-	c.QueueCleanup.Rules = mergeQueueCleanupRules(c.QueueCleanup.Rules)
 
 	c.setServerDefaults()
 	c.setRcloneMountDefaults()
@@ -818,7 +506,7 @@ func (c *Config) migrateLegacyMountSettings() {
 
 	// debrid.Folder is usually {mount_path}/{debrid_name}/__all__ or
 	// {mount_path}/{debrid_name}/torrents
-	if c.Mount.MountPath == "" && len(c.Debrids) > 0 {
+	if c.Mount.MountPath == "" && firstDebrid.Folder != "" {
 		c.Mount.MountPath = filepath.Dir(filepath.Clean(firstDebrid.Folder))
 	}
 
@@ -940,25 +628,6 @@ func idToUint32(id int) uint32 {
 	return uint32(id)
 }
 
-func (c *Config) applyRepairDefaults() {
-	if c.Repair.Source == "" {
-		c.Repair.Source = RepairSourceArr
-	}
-	if c.Repair.Workers <= 0 {
-		c.Repair.Workers = 5
-	}
-	if c.Repair.Strategy == "" {
-		c.Repair.Strategy = "per_entry"
-	}
-	if c.Repair.RecheckInterval == "" {
-		c.Repair.RecheckInterval = "168h"
-	}
-
-	if c.Repair.NNTPConnectionPercent == 0 {
-		c.Repair.NNTPConnectionPercent = 20
-	}
-}
-
 func (c *Config) Save() error {
 	c.setDefaults()
 	data, err := c.fileJSON()
@@ -1005,41 +674,22 @@ func clearHotFields(c *Config) {
 
 	// These settings are read from the current snapshot or applied explicitly.
 	// Worker limits, schedules, retry limits, and notification clients need a restart.
-	c.Arrs = nil
 	c.AllowedExt = nil
 	c.AllowSamples = false
 	c.MinFileSize = ""
 	c.MaxFileSize = ""
 	c.MaxDownloadSpeed = ""
-	c.NZBUserAgent = ""
-	c.SkipPreCache = false
 	c.FolderNaming = ""
 	c.CustomFolders = nil
 	c.VirtualFolders = nil
-	c.DefaultDownloadAction = ""
-	c.CategoryDownloadActions = nil
 	c.RefreshDirs = ""
-	c.Repair = RepairConfig{}
 
 	// STRM settings are read live on every URL build, stream request, and
 	// reconciler pass; a config change triggers a resweep, not a restart.
 	c.Strm = Strm{}
 
-	// Queue cleanup rules are read live from the config store inside CleanupQueue,
-	// so changes apply on the next cleanup cycle without a restart.
-	c.QueueCleanup = QueueCleanup{}
-
-	// Deprecated, migrated into Manager fields above.
-	c.QBitTorrent = QBitTorrent{}
-
-	// Usenet is mostly cold (providers, connection pool sizing, socket buffers,
-	// and the streaming buffer pool are all established at startup). But the
-	// availability sampling percentages are read live on each repair/import
-	// check (see Usenet.CheckFile / checkNZBAvailability), so they apply without
-	// a restart. Everything else in Usenet stays restart-required.
+	// MaxConnections is derived from the providers, which are cold themselves.
 	c.Usenet.MaxConnections = 0
-	c.Usenet.AvailabilitySamplePercent = 0
-	c.Usenet.ImportAvailabilitySamplePercent = 0
 }
 
 // RequiresRestart reports whether applying n on top of c needs a full service

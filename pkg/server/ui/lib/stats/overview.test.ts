@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ShapeError } from "#ui/lib/common/json";
-import { hearsayBadge, overviewTexts, parseOverview } from "#ui/lib/stats/overview";
+import { overviewTexts, parseOverview } from "#ui/lib/stats/overview";
 
 const system = {
   memory_used: "40.00MB",
@@ -21,33 +21,11 @@ const system = {
   start_time: "2026-10-26 06:00:00",
 };
 
-const hearsayOn = {
-  enabled: true,
-  protocol: "1",
-  participate: true,
-  publish: true,
-  advice_mode: "active",
-  identity: "ed25519:abcd",
-  feeds: { movies: 3, tv: 2 },
-  metrics: {},
-  advice: {
-    realdebrid: { evaluations: 10, positive: 3, negative: 1, verified: 4, correct: 3 },
-    torbox: { evaluations: 10, positive: 2, negative: 0, verified: 0, correct: 0 },
-  },
-  transport: {
-    torrents: [
-      { infohash: "a", active_peers: 2 },
-      { infohash: "b", active_peers: 5 },
-    ],
-  },
-};
-
 const snapshot = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
   system,
   storage: { db_size: 1536, total_entries: 12_345 },
   queue: { pending: 7, active: 1 },
-  repair: { enabled: true, active: false },
-  hearsay: { enabled: false, participate: false, publish: false, metrics: {} },
+  repair: { enabled: false, health: { healthy: 4, broken: 1 } },
   ...overrides,
 });
 
@@ -103,71 +81,38 @@ describe("the library cards", () => {
       "db-size": "1.5 KB",
       "total-entries": (12_345).toLocaleString(),
       "queue-pending": "7",
-      "repair-active": "0",
-      "repair-pending": "0",
-      "repair-completed": "0",
-      "repair-failed": "0",
+      "repair-healthy": "4",
+      "repair-broken": "1",
+      "repair-state": "Manual",
+      "repair-last-run": "No check since the last restart",
     });
   });
 
-  it("reads repair job counts when the server sends them", () => {
-    expect(texts({ repair: { active_jobs: 1, pending_jobs: 2, completed_jobs: 3, failed_jobs: 4 } })).toMatchObject({
-      "repair-active": "1",
-      "repair-pending": "2",
-      "repair-completed": "3",
-      "repair-failed": "4",
+  it.each([
+    ["", "Last check"],
+    ["database is locked", "Last check failed"],
+  ])("dates the last repair run with error %j", (last_error, label) => {
+    const last_run = "2026-10-26T06:00:00Z";
+
+    expect(texts({ repair: { enabled: true, health: {}, last_run, last_error } })).toMatchObject({
+      "repair-healthy": "0",
+      "repair-state": "Scheduled",
+      "repair-last-run": `${label}: ${new Date(last_run).toLocaleString()}`,
     });
   });
 
   it("leaves a card alone when its section is missing", () => {
     const shown = texts({ storage: parsedValue("null"), queue: undefined, repair: undefined });
 
-    expect(["db-size", "total-entries", "queue-pending", "repair-active"].filter((id) => id in shown)).toStrictEqual(
+    expect(["db-size", "total-entries", "queue-pending", "repair-broken"].filter((id) => id in shown)).toStrictEqual(
       [],
     );
-  });
-});
-
-describe("the hearsay card", () => {
-  it("shows dashes when hearsay is off", () => {
-    expect(texts()).toMatchObject({
-      "hearsay-feeds": "-",
-      "hearsay-peers": "-",
-      "hearsay-coverage": "-",
-      "hearsay-accuracy": "-",
-      "hearsay-identity": "",
-    });
-  });
-
-  it("sums feeds and peers and derives coverage and accuracy", () => {
-    expect(texts({ hearsay: hearsayOn })).toMatchObject({
-      "hearsay-feeds": "5",
-      "hearsay-peers": "7",
-      "hearsay-coverage": "30.0%",
-      "hearsay-accuracy": "75.0%",
-      "hearsay-identity": "ed25519:abcd",
-    });
-  });
-
-  it.each([
-    [{ enabled: false }, "Off", "badge badge-ghost badge-sm ml-auto"],
-    [{ enabled: true, participate: false }, "Local · shadow", "badge badge-ghost badge-sm ml-auto"],
-    [
-      { enabled: true, participate: true, publish: true, advice_mode: "active" },
-      "Sharing · active",
-      "badge badge-success badge-sm ml-auto",
-    ],
-    [{ enabled: true, participate: true, publish: false }, "Receive · shadow", "badge badge-info badge-sm ml-auto"],
-  ])("labels %j as %j", (hearsay, text, className) => {
-    const overview = parseOverview(snapshot({ hearsay }));
-
-    expect(hearsayBadge(overview.hearsay)).toStrictEqual({ text, className });
   });
 });
 
 describe("a malformed overview", () => {
   it("throws a shape error", () => {
     expect(() => parseOverview(snapshot({ system: { goroutines: "many" } }))).toThrow(ShapeError);
-    expect(() => parseOverview(snapshot({ hearsay: { enabled: true, feeds: { tv: "x" } } }))).toThrow(ShapeError);
+    expect(() => parseOverview(snapshot({ repair: { health: { broken: "x" } } }))).toThrow(ShapeError);
   });
 });

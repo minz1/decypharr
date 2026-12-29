@@ -9,7 +9,6 @@ const GENERAL_FIELDS = [
   "min_file_size",
   "max_file_size",
   "max_download_speed",
-  "folder_naming",
   "refresh_dirs",
   "disable_webdav",
   "enable_webdav_auth",
@@ -24,11 +23,7 @@ const DOWNLOAD_FIELDS = [
   "remove_stalled_after",
   "nzb_user_agent",
   "download_folder",
-  "refresh_interval",
   "max_active_downloads",
-  "skip_pre_cache",
-  "always_rm_tracker_urls",
-  "default_download_action",
   "allow_samples",
 ] as const;
 
@@ -45,7 +40,6 @@ const populateGeneral = (doc: Document, value: unknown): void => {
   assignFields(doc, config, GENERAL_FIELDS);
   assignJoined(doc, "allowed_file_types", config["allowed_file_types"]);
   assignFields(doc, config, DOWNLOAD_FIELDS);
-  assignJoined(doc, "categories", config["categories"]);
 };
 
 const text = (doc: Document, name: string): string => requireNamed(doc, name).value;
@@ -67,12 +61,7 @@ const collectGeneral = (doc: Document): Record<string, unknown> => ({
   remove_stalled_after: orDefault(text(doc, "remove_stalled_after"), "10m"),
   nzb_user_agent: text(doc, "nzb_user_agent"),
   download_folder: text(doc, "download_folder"),
-  refresh_interval: orDefault(text(doc, "refresh_interval"), "30s"),
-  default_download_action: orDefault(named(doc, "default_download_action")?.value, "symlink"),
   max_active_downloads: intOr(text(doc, "max_active_downloads"), DEFAULT_MAX_ACTIVE_DOWNLOADS),
-  skip_pre_cache: checked(doc, "skip_pre_cache"),
-  always_rm_tracker_urls: checked(doc, "always_rm_tracker_urls"),
-  folder_naming: orDefault(named(doc, "folder_naming")?.value, ""),
   disable_webdav: checked(doc, "disable_webdav"),
   enable_webdav_auth: checked(doc, "enable_webdav_auth"),
   refresh_dirs: orDefault(named(doc, "refresh_dirs")?.value, ""),
@@ -81,7 +70,6 @@ const collectGeneral = (doc: Document): Record<string, unknown> => ({
   shared_dir_mode: text(doc, "shared_dir_mode"),
   shared_file_mode: text(doc, "shared_file_mode"),
   allow_samples: checked(doc, "allow_samples"),
-  categories: commaList(doc, "categories"),
 });
 
 export { collectGeneral, populateGeneral };

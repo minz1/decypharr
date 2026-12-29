@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -21,39 +22,30 @@ const (
 )
 
 type Prune struct {
-	Enabled   bool      `json:"enabled,omitempty"`
-	Mode      PruneMode `json:"mode,omitempty"`
-	Schedule  string    `json:"schedule,omitempty"`
-	Grace     string    `json:"grace,omitempty"`
-	MaxPerRun int       `json:"max_per_run,omitempty"`
-	Roots     []string  `json:"roots,omitempty"`
+	Enabled  bool      `json:"enabled,omitempty"`
+	Mode     PruneMode `json:"mode,omitempty"`
+	Interval string    `json:"interval,omitempty"`
+	Grace    string    `json:"grace,omitempty"`
+	Roots    []string  `json:"roots,omitempty"`
 }
 
 func (p Prune) IsZero() bool {
-	return !p.Enabled && p.Mode == "" && p.Schedule == "" && p.Grace == "" &&
-		p.MaxPerRun == 0 && len(p.Roots) == 0
+	return !p.Enabled && p.Mode == "" && p.Interval == "" && p.Grace == "" && len(p.Roots) == 0
 }
 
-func (p Prune) GraceDuration() time.Duration {
-	d, err := utils.ParseDuration(p.Grace)
-	if err != nil {
-		return 0
-	}
-	return d
-}
+func (p Prune) GraceDuration() time.Duration { return durationOrZero(p.Grace) }
+
+func (p Prune) IntervalDuration() time.Duration { return durationOrZero(p.Interval) }
 
 func (c *Config) applyPruneDefaults() {
 	if c.Prune.Mode == "" {
 		c.Prune.Mode = PruneModeReport
 	}
-	if c.Prune.Schedule == "" {
-		c.Prune.Schedule = "1h"
+	if c.Prune.Interval == "" {
+		c.Prune.Interval = "1h"
 	}
 	if c.Prune.Grace == "" {
 		c.Prune.Grace = "168h"
-	}
-	if c.Prune.MaxPerRun == 0 {
-		c.Prune.MaxPerRun = 100
 	}
 }
 
@@ -62,18 +54,17 @@ func (p Prune) validate(strmEnabled bool) error {
 		return nil
 	}
 	if strmEnabled {
-		return fmt.Errorf("prune cannot be enabled together with STRM")
+		return errors.New("prune cannot be enabled together with STRM")
 	}
 	if p.Mode != PruneModeReport && p.Mode != PruneModeDelete {
 		return fmt.Errorf("prune mode %q must be %q or %q", p.Mode, PruneModeReport, PruneModeDelete)
 	}
-	if _, err := utils.ConvertToJobDef(p.Schedule); err != nil {
-		return fmt.Errorf("prune schedule: %w", err)
+	interval, err := utils.ParseDuration(p.Interval)
+	if err != nil {
+		return fmt.Errorf("prune interval: %w", err)
 	}
-	if d, err := utils.ParseDuration(p.Schedule); err == nil && d <= 0 {
-		return fmt.Errorf("prune schedule %q must be positive", p.Schedule)
-	} else if err == nil && d > maxPruneInterval {
-		return fmt.Errorf("prune schedule %q must not exceed %s", p.Schedule, maxPruneInterval)
+	if interval <= 0 || interval > maxPruneInterval {
+		return fmt.Errorf("prune interval %q must be positive and at most %s", p.Interval, maxPruneInterval)
 	}
 	grace, err := utils.ParseDuration(p.Grace)
 	if err != nil {
@@ -82,14 +73,11 @@ func (p Prune) validate(strmEnabled bool) error {
 	if grace < minPruneGrace {
 		return fmt.Errorf("prune grace %q must be at least %s", p.Grace, minPruneGrace)
 	}
-	if interval, intervalErr := utils.ParseDuration(p.Schedule); intervalErr == nil && grace < 2*interval {
-		return fmt.Errorf("prune grace %q must be at least twice the schedule %q", p.Grace, p.Schedule)
-	}
-	if p.MaxPerRun < 1 {
-		return fmt.Errorf("prune max_per_run must be at least 1")
+	if grace < 2*interval {
+		return fmt.Errorf("prune grace %q must be at least twice the interval %q", p.Grace, p.Interval)
 	}
 	if len(p.Roots) == 0 {
-		return fmt.Errorf("prune requires at least one root")
+		return errors.New("prune requires at least one root")
 	}
 	for _, r := range p.Roots {
 		if !filepath.IsAbs(r) || filepath.Clean(r) != r || r == "/" {

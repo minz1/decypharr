@@ -24,14 +24,14 @@ func verdictSymbolsGuard(t tree) []string {
 		if touchesUsenet(node) {
 			return "Usenet.Touch was deleted"
 		}
-		if !strings.HasPrefix(s.name, "pkg/usenet/parser/") || isTest(s.name) {
+		if !strings.HasPrefix(s.name, "internal/core/usenet/") || isTest(s.name) {
 			return ""
 		}
 		read := selected(s, node, modulePath+"/internal/nntp", "IsArticleNotFoundError", "IsYencDecodeError", "Error")
 		if read == "" {
 			return ""
 		}
-		return read + " in the parser; branch on the nntp.Answer"
+		return read + " in the NZB pipeline; branch on the nntp.Answer"
 	}))
 }
 

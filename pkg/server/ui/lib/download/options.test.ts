@@ -10,55 +10,33 @@ const stored = (entries: Readonly<Record<string, string>>): Storage => {
   return localStorage;
 };
 
-const options = { category: "sonarr", action: "download", uncached: true, rmTrackerUrls: true, folder: "/data" };
+const options = { category: "sonarr", action: "download", uncached: "true", rmTrackerUrls: true };
 
-describe("loading the saved download options", () => {
-  it("falls back to symlink, unchecked boxes and the configured folder", () => {
-    expect(loadDownloadOptions(stored({}), "/downloads")).toStrictEqual({
+const saved = {
+  downloadCategory: "sonarr",
+  downloadAction: "download",
+  downloadUncached: "true",
+  rmTrackerUrls: "true",
+};
+
+describe("the saved download options", () => {
+  it("leave everything to the profile when nothing is saved", () => {
+    expect(loadDownloadOptions(stored({}))).toStrictEqual({
       category: "",
-      action: "symlink",
-      uncached: false,
+      action: "",
+      uncached: "",
       rmTrackerUrls: false,
-      folder: "/downloads",
     });
   });
 
-  it("reads each option from its legacy key", () => {
-    const storage = stored({
-      downloadCategory: "sonarr",
-      downloadAction: "download",
-      downloadUncached: "true",
-      rmTrackerUrls: "true",
-      downloadFolder: "/data",
-    });
-
-    expect(loadDownloadOptions(storage, "/downloads")).toStrictEqual(options);
+  it("are read from their keys", () => {
+    expect(loadDownloadOptions(stored(saved))).toStrictEqual(options);
   });
 
-  it("treats empty values as unset and only true as checked", () => {
-    const storage = stored({ downloadAction: "", downloadFolder: "", downloadUncached: "yes" });
-
-    expect(loadDownloadOptions(storage, "/downloads")).toMatchObject({
-      action: "symlink",
-      uncached: false,
-      folder: "/downloads",
-    });
-  });
-});
-
-describe("saving the download options", () => {
-  it("writes every option under its legacy key", () => {
+  it("are written under the same keys", () => {
     const storage = stored({});
-    saveDownloadOptions(storage, options, true);
-    const keys = ["downloadCategory", "downloadAction", "downloadUncached", "rmTrackerUrls", "downloadFolder"];
+    saveDownloadOptions(storage, options);
 
-    expect(keys.map((key) => storage.getItem(key))).toStrictEqual(["sonarr", "download", "true", "true", "/data"]);
-  });
-
-  it("leaves the tracker choice alone when the config forces it", () => {
-    const storage = stored({ rmTrackerUrls: "false" });
-    saveDownloadOptions(storage, options, false);
-
-    expect(storage.getItem("rmTrackerUrls")).toBe("false");
+    expect(Object.fromEntries(Object.keys(saved).map((key) => [key, storage.getItem(key)]))).toStrictEqual(saved);
   });
 });

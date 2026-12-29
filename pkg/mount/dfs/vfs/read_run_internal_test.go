@@ -9,10 +9,10 @@ import (
 
 	"github.com/rs/zerolog"
 
-	"github.com/sirrobot01/decypharr/pkg/manager"
+	"github.com/sirrobot01/decypharr/pkg/library"
+	"github.com/sirrobot01/decypharr/pkg/library/librarytest"
 	dfsconfig "github.com/sirrobot01/decypharr/pkg/mount/dfs/config"
 	"github.com/sirrobot01/decypharr/pkg/mount/dfs/vfs/ranges"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 	"github.com/sirrobot01/decypharr/pkg/usenet/fs/reader"
 )
 
@@ -31,10 +31,10 @@ type urgencyBackend struct {
 
 func (b *urgencyBackend) OpenStreamUntrackedForCache(
 	ctx context.Context,
-	entry *storage.Entry,
+	entry *library.Entry,
 	filename string,
 	offset int64,
-) (manager.StreamReader, error) {
+) (library.StreamReader, error) {
 	stream, err := b.bytesBackend.OpenStreamUntrackedForCache(ctx, entry, filename, 0)
 	if err != nil {
 		return nil, err
@@ -46,7 +46,7 @@ func (b *urgencyBackend) OpenStreamUntrackedForCache(
 }
 
 type urgencyStream struct {
-	manager.StreamReader
+	library.StreamReader
 
 	backend *urgencyBackend
 	urgency *reader.Priority
@@ -68,7 +68,7 @@ func (s *urgencyStream) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func newRunItem(t *testing.T, backend Backend, entry *storage.Entry, filename string, size int64) *CacheItem {
+func newRunItem(t *testing.T, backend Backend, entry *library.Entry, filename string, size int64) *CacheItem {
 	t.Helper()
 	cfg := dfsconfig.DefaultFuseConfig()
 	cfg.CacheDir = t.TempDir()
@@ -86,12 +86,8 @@ func newRunItem(t *testing.T, backend Backend, entry *storage.Entry, filename st
 	return item
 }
 
-func runEntry(filename string, size int64) *storage.Entry {
-	return &storage.Entry{
-		InfoHash: "hash",
-		Name:     "Movie",
-		Files:    map[string]*storage.File{filename: {Name: filename, Size: size}},
-	}
+func runEntry(filename string, size int64) *library.Entry {
+	return librarytest.Entry("hash", "Movie", librarytest.File(filename, size))
 }
 
 func TestSourceIsUrgentOnlyWhileAReaderWaits(t *testing.T) {

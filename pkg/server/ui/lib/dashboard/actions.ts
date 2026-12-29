@@ -4,7 +4,7 @@ import { fetcher } from "#ui/lib/common/http";
 import { readJSON } from "#ui/lib/common/json";
 import { createToast } from "#ui/lib/common/toast";
 import { deleteSelectedURL, deleteTorrentURL, parseTorrentPage, torrentsURL } from "#ui/lib/dashboard/model";
-import type { Dashboard, DashboardState, MenuTorrent } from "#ui/lib/dashboard/types";
+import type { Dashboard, DashboardState } from "#ui/lib/dashboard/types";
 import { renderDashboard, renderSelection, renderTorrents } from "#ui/lib/dashboard/view";
 
 const REFRESH_MS = 10_000;
@@ -40,31 +40,31 @@ const sendDelete = async (url: string): Promise<void> => {
   }
 };
 
-const deleteTorrent = async (
-  dashboard: Dashboard,
-  torrent: Pick<MenuTorrent, "hash" | "category">,
-  removeFromDebrid: boolean,
-): Promise<void> => {
-  if (!(await askConfirm("Are you sure you want to delete this torrent?"))) {
+const LIBRARY_NOTE = " This also removes the files from the library and the provider.";
+
+const deleteTorrent = async (dashboard: Dashboard, id: string, removeFromLibrary: boolean): Promise<void> => {
+  const question = `Are you sure you want to delete this entry?${removeFromLibrary ? LIBRARY_NOTE : ""}`;
+  if (!(await askConfirm(question))) {
     return;
   }
   try {
-    await sendDelete(deleteTorrentURL(torrent.hash, torrent.category, removeFromDebrid));
+    await sendDelete(deleteTorrentURL(id, removeFromLibrary));
     createToast("Item deleted successfully");
-    dashboard.state.selected.delete(torrent.hash);
+    dashboard.state.selected.delete(id);
     void loadTorrents(dashboard);
   } catch {
     createToast("Failed to delete entry", "error");
   }
 };
 
-const deleteSelectedTorrents = async (dashboard: Dashboard, removeFromDebrid: boolean): Promise<void> => {
+const deleteSelectedTorrents = async (dashboard: Dashboard, removeFromLibrary: boolean): Promise<void> => {
   const { selected } = dashboard.state;
-  if (selected.size === 0 || !(await askConfirm(`Delete ${selected.size} selected items?`))) {
+  const question = `Delete ${selected.size} selected items?${removeFromLibrary ? LIBRARY_NOTE : ""}`;
+  if (selected.size === 0 || !(await askConfirm(question))) {
     return;
   }
   try {
-    await sendDelete(deleteSelectedURL([...selected], removeFromDebrid));
+    await sendDelete(deleteSelectedURL([...selected], removeFromLibrary));
     createToast(`Deleted ${selected.size} items successfully`);
     selected.clear();
     void loadTorrents(dashboard);
@@ -90,7 +90,7 @@ const toggleSelectAll = (dashboard: Dashboard, checked: boolean): void => {
   const { refs, state } = dashboard;
   if (checked) {
     for (const torrent of state.torrents) {
-      state.selected.add(torrent.infoHash);
+      state.selected.add(torrent.id);
     }
   } else {
     state.selected.clear();
@@ -99,19 +99,19 @@ const toggleSelectAll = (dashboard: Dashboard, checked: boolean): void => {
   renderSelection(refs, state);
 };
 
-const toggleTorrentSelection = (dashboard: Dashboard, hash: string, checked: boolean): void => {
+const toggleTorrentSelection = (dashboard: Dashboard, id: string, checked: boolean): void => {
   if (checked) {
-    dashboard.state.selected.add(hash);
+    dashboard.state.selected.add(id);
   } else {
-    dashboard.state.selected.delete(hash);
+    dashboard.state.selected.delete(id);
   }
   renderSelection(dashboard.refs, dashboard.state);
 };
 
 const showContextMenu = (dashboard: Dashboard, event: MouseEvent, row: HTMLElement): void => {
   const menu = dashboard.refs.contextMenu;
-  const { hash = "", name = "", category = "" } = row.dataset;
-  dashboard.menuTorrent = { hash, name, category };
+  const { id = "", hash = "", name = "" } = row.dataset;
+  dashboard.menuTorrent = { id, hash, name };
   const title = menu.querySelector(".torrent-name");
   if (title !== null) {
     title.textContent = name;
@@ -145,8 +145,8 @@ const runContextAction = async (dashboard: Dashboard, action: string): Promise<v
     "copy-magnet": async () =>
       copyText(`magnet:?xt=urn:btih:${torrent.hash}`, "Magnet link copied to clipboard", "Failed to copy magnet link"),
     "copy-name": async () => copyText(torrent.name, "Torrent name copied to clipboard", "Failed to copy torrent name"),
-    delete: async () => deleteTorrent(dashboard, torrent, false),
-    "delete-debrid": async () => deleteTorrent(dashboard, torrent, true),
+    delete: async () => deleteTorrent(dashboard, torrent.id, false),
+    "delete-library": async () => deleteTorrent(dashboard, torrent.id, true),
   };
   await actions[action]?.();
 };

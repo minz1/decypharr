@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
 // Event represents a notification event to be dispatched.
@@ -15,14 +14,22 @@ type Event struct {
 	// Status indicates the outcome (success, error, warning, pending)
 	Status string
 
-	// Entry is the storage entry related to this event (optional)
-	Entry *storage.Entry
+	// Release is the release this event is about (optional)
+	Release *Release
 
 	// Message is the human-readable notification message
 	Message string
 
 	// Error is the error that occurred, if any
 	Error error
+}
+
+type Release struct {
+	Hash        string
+	Name        string
+	Category    string
+	Provider    string
+	ContentPath string
 }
 
 // Notifier is the interface for sending notifications.

@@ -53,7 +53,7 @@ func productionSleeps() map[string]int {
 func testSleeps() map[string]int {
 	return map[string]int{
 		"cmd/decypharr/build_internal_test.go":               1,
-		"cmd/decypharr/generation_internal_test.go":          2,
+		"cmd/decypharr/generation_internal_test.go":          1,
 		"internal/buffer/buffer_internal_test.go":            2,
 		"internal/nntp/acquire_internal_test.go":             1,
 		"internal/nntp/handoff_internal_test.go":             3,
@@ -62,14 +62,7 @@ func testSleeps() map[string]int {
 		"internal/task/keyed/property_test.go":               3,
 		"internal/task/slice_test.go":                        2,
 		"internal/task/task_test.go":                         1,
-		"pkg/arr/reacquire/service_internal_test.go":         2,
 		"pkg/debrid/types/profile_test.go":                   1,
-		"pkg/manager/entry_property_internal_test.go":        1,
-		"pkg/manager/give_up_internal_test.go":               1,
-		"pkg/manager/holder_property_internal_test.go":       3,
-		"pkg/manager/placement_verdict_internal_test.go":     2,
-		"pkg/manager/placements_internal_test.go":            1,
-		"pkg/manager/status_timeout_internal_test.go":        1,
 		"pkg/mount/dfs/vfs/hotpath_internal_test.go":         3,
 		"pkg/server/start_internal_test.go":                  2,
 		"pkg/usenet/fs/reader/fetcher_internal_test.go":      2,
@@ -77,12 +70,7 @@ func testSleeps() map[string]int {
 	}
 }
 
-func generatedFiles() map[string]int {
-	return map[string]int{
-		"pkg/storage/storage.pb.go": 1,
-		"pkg/usenet/nzb.pb.go":      1,
-	}
-}
+func generatedFiles() map[string]int { return nil }
 
 func syntheticNZBs() map[string]string {
 	return map[string]string{
@@ -107,7 +95,6 @@ func dependencies() map[string]int {
 		"github.com/Tensai75/nzbparser",
 		"github.com/Tensai75/subjectparser",
 		"github.com/anacrolix/torrent",
-		"github.com/cavaliergopher/grab/v3",
 		"github.com/go-chi/chi/v5",
 		"github.com/go-co-op/gocron/v2",
 		"github.com/gorilla/sessions",
@@ -120,7 +107,6 @@ func dependencies() map[string]int {
 		"github.com/rs/zerolog",
 		"github.com/sirrobot01/appendstore",
 		"github.com/sirrobot01/facetfs",
-		"github.com/sirrobot01/hearsay",
 		"github.com/sourcegraph/conc",
 		"github.com/ulikunitz/xz",
 		"github.com/winfsp/cgofuse",

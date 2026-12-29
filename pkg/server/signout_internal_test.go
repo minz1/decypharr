@@ -9,14 +9,14 @@ import (
 	"github.com/gorilla/sessions"
 
 	"github.com/sirrobot01/decypharr/internal/config"
-	"github.com/sirrobot01/decypharr/pkg/manager/managertest"
+	"github.com/sirrobot01/decypharr/pkg/service/servicetest"
 )
 
 const signOutForm = `action="/logout"`
 
 func signedInServer(t *testing.T) (*Server, *http.Cookie) {
 	t.Helper()
-	store := managertest.Store(t, func(cfg *config.Config) { cfg.UseAuth = true })
+	store := servicetest.Config(t, func(cfg *config.Config) { cfg.UseAuth = true })
 	body := storeInitialCredentials(t, store.Get(), "password")
 	s := newTestServer(t, store)
 	s.cookie = sessions.NewCookieStore([]byte(store.Get().SecretKey()))
@@ -50,7 +50,7 @@ func TestSignOutIsOfferedOnlyToASignedInBrowser(t *testing.T) {
 
 func TestRegisterPageOffersNoSignOut(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t, managertest.Store(t, nil))
+	s := newTestServer(t, servicetest.Config(t, nil))
 	w := httptest.NewRecorder()
 	s.RegisterHandler(w, httptest.NewRequest(http.MethodGet, "/register", nil))
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), signOutForm) {
