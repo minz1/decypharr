@@ -47,7 +47,7 @@ func contextGuard(t tree) []string {
 func providerDeleteGuard(t tree) []string {
 	var found []string
 	for _, s := range governed(t) {
-		if strings.HasPrefix(s.name, "pkg/debrid/") || s.name == "pkg/manager/holder_actor.go" {
+		if under(s.name, "pkg/debrid/", coreDir) || s.name == "pkg/manager/holder_actor.go" {
 			continue
 		}
 		found = append(found, deleteSelectors(s)...)

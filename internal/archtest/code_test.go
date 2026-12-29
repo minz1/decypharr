@@ -25,7 +25,15 @@ func appendstoreGuard(t tree) []string {
 }
 
 func dotImportGuard(t tree) []string {
-	guarded := []string{"context", "log", "net/http", "time", appendstorePath, modulePath + "/internal/nntp/answertest"}
+	guarded := []string{
+		"context",
+		"errors",
+		"log",
+		"net/http",
+		"time",
+		appendstorePath,
+		modulePath + "/internal/nntp/answertest",
+	}
 	var out []string
 	for _, s := range t.sources(isGo) {
 		for _, spec := range s.file.Imports {

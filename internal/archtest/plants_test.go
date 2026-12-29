@@ -49,6 +49,7 @@ func plants() map[string]plant {
 	maps.Copy(out, bubblePlants())
 	maps.Copy(out, repoPlants())
 	maps.Copy(out, verdictPlants())
+	maps.Copy(out, corePlants())
 	return out
 }
 
@@ -134,6 +135,10 @@ func prune(c client) error { return c.DeleteTorrent(ctx, "id") }
 
 func later(c client) func(context.Context, string) error { return c.DeleteTorrent }
 `,
+		"internal/core/outbox/x.go": `package outbox
+
+func run(c client) error { return c.DeleteTorrent(ctx, "id") }
+`,
 	}
 }
 
@@ -213,6 +218,7 @@ var f = 6
 
 import (
 	. "context"
+	. "errors"
 	. "github.com/sirrobot01/appendstore"
 	. "github.com/sirrobot01/decypharr/internal/nntp/answertest"
 	. "log"
@@ -223,9 +229,10 @@ import (
 				"pkg/x/x_test.go": "package x_test\n\nimport . \"time\"\n",
 			},
 			want: []string{
-				"pkg/x/x.go:4: dot import of context", "pkg/x/x.go:5: dot import of github.com/sirrobot01/appendstore",
-				"pkg/x/x.go:6: dot import of", "pkg/x/x.go:7: dot import of log",
-				"pkg/x/x.go:8: dot import of net/http", "pkg/x/x_test.go:3: dot import of time",
+				"pkg/x/x.go:4: dot import of context", "pkg/x/x.go:5: dot import of errors",
+				"pkg/x/x.go:6: dot import of github.com/sirrobot01/appendstore",
+				"pkg/x/x.go:7: dot import of", "pkg/x/x.go:8: dot import of log",
+				"pkg/x/x.go:9: dot import of net/http", "pkg/x/x_test.go:3: dot import of time",
 			},
 		},
 		"lint skips, also in a test": {
