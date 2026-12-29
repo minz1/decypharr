@@ -149,7 +149,10 @@ func readsError(info *types.Info, sel *ast.SelectorExpr, u use) bool {
 		}
 	}
 	if typ := info.TypeOf(sel.X); known(typ) {
-		return isError(typ) || isError(types.NewPointer(typ))
+		if isError(typ) || isError(types.NewPointer(typ)) {
+			return true
+		}
+		return name == "Unwrap" && unwrapsError(typ)
 	}
 	switch {
 	case u.call != nil && len(u.call.Args) > 0:
@@ -158,6 +161,24 @@ func readsError(info *types.Info, sel *ast.SelectorExpr, u use) bool {
 		return u.call != nil
 	}
 	return !u.chained
+}
+
+func unwrapsError(typ types.Type) bool {
+	obj, _, _ := types.LookupFieldOrMethod(typ, true, nil, "Unwrap")
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return false
+	}
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Params().Len() != 0 || sig.Results().Len() != 1 {
+		return false
+	}
+	res := sig.Results().At(0).Type()
+	if isError(res) {
+		return true
+	}
+	slice, ok := res.(*types.Slice)
+	return ok && isError(slice.Elem())
 }
 
 func holdsError(info *types.Info, operand ast.Expr) bool {
@@ -170,6 +191,67 @@ func known(typ types.Type) bool { return typ != nil && typ != types.Typ[types.In
 func isError(typ types.Type) bool {
 	contract, ok := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 	return ok && types.Implements(typ, contract)
+}
+
+func verdictDecodeGuard(t tree) []string {
+	t.standard.mu.Lock()
+	defer t.standard.mu.Unlock()
+	guarded := t.sources(func(name string) bool {
+		return isProduction(name) && under(name, coreDir, adapterDir) &&
+			!under(name, coreDir+"store/", coreDir+"outbox/", coreDir+"outcome/")
+	})
+	packages := moduleImporter{t, map[string]*types.Package{}}
+	infos := map[string]*types.Info{}
+	var out []string
+	for _, s := range guarded {
+		dir := path.Dir(s.name)
+		if infos[dir] == nil {
+			infos[dir] = &types.Info{
+				Types: map[ast.Expr]types.TypeAndValue{},
+				Defs:  map[*ast.Ident]types.Object{},
+				Uses:  map[*ast.Ident]types.Object{},
+			}
+			packages.check(dir, false, infos[dir])
+		}
+		out = append(out, verdictDecodes(s, infos[dir])...)
+	}
+	return out
+}
+
+func verdictDecodes(s source, info *types.Info) []string {
+	return messages(inspect([]source{s}, func(s source, node ast.Node) string {
+		switch n := node.(type) {
+		case *ast.SelectorExpr:
+			if n.Sel.Name == "UnmarshalText" && holdsReleaseVerdict(info.TypeOf(n.X)) {
+				return "ReleaseVerdict.UnmarshalText outside store/outbox; mint verdicts from sealed evidence"
+			}
+		case *ast.CallExpr:
+			sel, ok := ast.Unparen(n.Fun).(*ast.SelectorExpr)
+			if !ok || selected(s, sel, "encoding/json", "Unmarshal") == "" || len(n.Args) < 2 {
+				return ""
+			}
+			if holdsReleaseVerdict(info.TypeOf(n.Args[1])) {
+				return "json.Unmarshal into ReleaseVerdict outside store/outbox; mint verdicts from sealed evidence"
+			}
+		}
+		return ""
+	}))
+}
+
+func holdsReleaseVerdict(typ types.Type) bool {
+	if !known(typ) {
+		return false
+	}
+	typ = types.Unalias(typ)
+	if ptr, ok := typ.(*types.Pointer); ok {
+		typ = types.Unalias(ptr.Elem())
+	}
+	named, ok := typ.(*types.Named)
+	if !ok || named.Obj() == nil || named.Obj().Pkg() == nil {
+		return false
+	}
+	return named.Obj().Name() == "ReleaseVerdict" &&
+		named.Obj().Pkg().Path() == modulePath+"/internal/core/outcome/internal/sealed"
 }
 
 func destructiveCallGuard(t tree) []string {

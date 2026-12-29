@@ -5,6 +5,7 @@ import "maps"
 func corePlants() map[string]plant {
 	out := errorPlants()
 	maps.Copy(out, destructivePlants())
+	maps.Copy(out, verdictDecodePlants())
 	return out
 }
 
@@ -53,6 +54,7 @@ func f(err error, target *failure) {
 				"internal/core/outbox/x.go:20: error Unwrap", "internal/core/outbox/x.go:21: error Unwrap",
 				"internal/core/outbox/x.go:22: error Unwrap",
 				"internal/core/outbox/x.go:22: type assertion",
+				"internal/core/outbox/x.go:23: error Unwrap", "internal/core/outbox/x.go:24: error Unwrap",
 			},
 		},
 		"methods of values without a known type": {
@@ -109,7 +111,7 @@ import (
 
 type status struct{ Error string }
 
-func f(err error, failure boundary.Failure, events *slog.Logger, st status, option interface{ Unwrap() int }) {
+func f(err error, failure boundary.Failure, events *slog.Logger, st status, option interface{ Unwrap() int }, single interface{ Unwrap() error }, multi interface{ Unwrap() []error }) {
 	parsed := &url.Error{}
 	_ = err.Error()
 	_ = (failure.Error)()
@@ -120,6 +122,8 @@ func f(err error, failure boundary.Failure, events *slog.Logger, st status, opti
 	_ = parsed.Unwrap()
 	unwrap := parsed.Unwrap; _ = unwrap()
 	_ = parsed.Unwrap().(interface{ Error() string })
+	_ = single.Unwrap()
+	_ = multi.Unwrap()
 	events.Error("delivery failed", "error", err)
 	slog.Error("delivery failed", "error", err)
 	_, _ = st.Error, option.Unwrap()
@@ -247,6 +251,46 @@ func (c *Client) RemoveAll(dir string) error { return os.RemoveAll(dir) }
 			want: []string{
 				"internal/core/arr/x.go:9: DeleteEpisodeFile", "internal/core/arr/x.go:11: DeleteTorrent",
 				"internal/core/arr/x.go:13: RemoveAll",
+			},
+		},
+	}
+}
+
+func verdictDecodePlants() map[string]plant {
+	forged := func(pkg string) string {
+		return "package " + pkg + `
+
+import (
+	"encoding/json"
+
+	"github.com/sirrobot01/decypharr/internal/core/outcome"
+)
+
+func f() {
+	var v outcome.ReleaseVerdict
+	_ = v.UnmarshalText([]byte("articles_missing"))
+	_ = json.Unmarshal([]byte("\"articles_missing\""), &v)
+}
+`
+	}
+	return map[string]plant{
+		"verdict decoded outside store and outbox": {
+			guard: "v3 verdict decoding",
+			files: map[string]string{
+				"internal/core/grab/x.go":               forged("grab"),
+				"internal/core/usenet/x.go":             forged("usenet"),
+				"internal/v3/x.go":                      forged("v3"),
+				"internal/core/store/x.go":              forged("store"),
+				"internal/core/outbox/x.go":             forged("outbox"),
+				"internal/core/grab/x_internal_test.go": forged("grab"),
+			},
+			want: []string{
+				"internal/core/grab/x.go:11: ReleaseVerdict.UnmarshalText",
+				"internal/core/grab/x.go:12: json.Unmarshal into ReleaseVerdict",
+				"internal/core/usenet/x.go:11: ReleaseVerdict.UnmarshalText",
+				"internal/core/usenet/x.go:12: json.Unmarshal into ReleaseVerdict",
+				"internal/v3/x.go:11: ReleaseVerdict.UnmarshalText",
+				"internal/v3/x.go:12: json.Unmarshal into ReleaseVerdict",
 			},
 		},
 	}

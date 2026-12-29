@@ -31,6 +31,7 @@ func guards() map[string]guard {
 		"release files":           releaseFileGuard,
 		"v3 error-chain verdicts": errorChainGuard,
 		"v3 destructive calls":    destructiveCallGuard,
+		"v3 verdict decoding":     verdictDecodeGuard,
 	}
 }
 
