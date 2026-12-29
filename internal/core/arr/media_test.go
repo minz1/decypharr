@@ -1,9 +1,11 @@
 package arr_test
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/arr"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
@@ -38,8 +40,20 @@ func mediaContracts() map[profile.ArrType]mediaContract {
 	}
 }
 
-func reacquireRequest() arr.ReacquireRequest {
-	return arr.ReacquireRequest{FileID: 3, MediaIDs: []int{12, 11, 12}}
+func reacquireProgress() arr.ReacquireProgress {
+	return arr.ReacquireProgress{FileID: 3, MediaIDs: []int{12, 11, 12}}
+}
+
+type checkpoints []arr.ReacquireProgress
+
+func (c *checkpoints) request(progress arr.ReacquireProgress) arr.ReacquireRequest {
+	return arr.ReacquireRequest{
+		Progress: progress,
+		Save: func(_ context.Context, kept arr.ReacquireProgress) arr.DeliveryResult {
+			*c = append(*c, kept)
+			return arr.DeliveryResult{Kind: arr.Delivered}
+		},
+	}
 }
 
 func (c mediaContract) routes(deleteReply, commandReply reply) map[string]reply {
@@ -62,7 +76,9 @@ func TestReacquireDeletesTheFileAndSearches(t *testing.T) {
 			t.Run(string(kind)+" "+name, func(t *testing.T) {
 				t.Parallel()
 				wire := serve(t, contract.routes(deleted, status(http.StatusCreated)))
-				expectKind(t, wire.client(t, kind).Reacquire(t.Context(), reacquireRequest()), arr.Delivered)
+				var saved checkpoints
+				client := wire.client(t, kind)
+				expectKind(t, client.Reacquire(t.Context(), saved.request(reacquireProgress())), arr.Delivered)
 				contract.expectRepair(t, kind, wire)
 			})
 		}
@@ -105,7 +121,9 @@ func TestReacquireStopsAtAFailedStep(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			wire := serve(t, radarr.routes(test.deleted, test.command))
-			expectKind(t, wire.client(t, profile.ArrRadarr).Reacquire(t.Context(), reacquireRequest()), test.want)
+			var saved checkpoints
+			client := wire.client(t, profile.ArrRadarr)
+			expectKind(t, client.Reacquire(t.Context(), saved.request(reacquireProgress())), test.want)
 			if got := wire.routesSeen(); len(got) != test.requests {
 				t.Errorf("requests = %q, want %d", got, test.requests)
 			}
@@ -116,32 +134,130 @@ func TestReacquireStopsAtAFailedStep(t *testing.T) {
 func TestReacquireDeletesNothingItCannotFinishReading(t *testing.T) {
 	t.Parallel()
 	wire := serve(t, map[string]reply{"GET /api/v3/episode": status(http.StatusServiceUnavailable)})
-	expectKind(t, wire.client(t, profile.ArrSonarr).Reacquire(t.Context(), reacquireRequest()), arr.Retryable)
-	if got := wire.routesSeen(); len(got) != 1 {
+	var saved checkpoints
+	client := wire.client(t, profile.ArrSonarr)
+	expectKind(t, client.Reacquire(t.Context(), saved.request(reacquireProgress())), arr.Retryable)
+	if got := wire.routesSeen(); len(got) != 1 || len(saved) != 0 {
+		t.Errorf("requests = %q, saved %+v", got, saved)
+	}
+}
+
+func TestReacquireDeletesNothingItCannotRecord(t *testing.T) {
+	t.Parallel()
+	wire := serve(t, mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated)))
+	client := wire.client(t, profile.ArrSonarr)
+	request := arr.ReacquireRequest{
+		Progress: reacquireProgress(),
+		Save: func(context.Context, arr.ReacquireProgress) arr.DeliveryResult {
+			return arr.DeliveryResult{Kind: arr.Retryable}
+		},
+	}
+	expectKind(t, client.Reacquire(t.Context(), request), arr.Retryable)
+	request.Save = nil
+	expectKind(t, client.Reacquire(t.Context(), request), arr.Permanent)
+	if got := wire.routesSeen(); !slices.Equal(got, []string{"GET /api/v3/episode"}) {
 		t.Errorf("requests = %q", got)
 	}
 }
 
-func TestReacquireSearchesEvenIfMonitoringFails(t *testing.T) {
+func TestAFailedMonitorRestoreRetriesWithoutSearching(t *testing.T) {
 	t.Parallel()
-	routes := mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated))
-	routes["PUT /api/v3/episode/monitor"] = status(http.StatusInternalServerError)
-	wire := serve(t, routes)
-	expectKind(t, wire.client(t, profile.ArrSonarr).Reacquire(t.Context(), reacquireRequest()), arr.Delivered)
+	for _, code := range []int{http.StatusInternalServerError, http.StatusBadRequest, http.StatusNotFound} {
+		routes := mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated))
+		routes["PUT /api/v3/episode/monitor"] = status(code)
+		wire := serve(t, routes)
+		var saved checkpoints
+		client := wire.client(t, profile.ArrSonarr)
+		expectKind(t, client.Reacquire(t.Context(), saved.request(reacquireProgress())), arr.Retryable)
+		last := saved[len(saved)-1]
+		if !last.Deleted || last.MonitoredRestored || slices.Contains(wire.routesSeen(), "POST /api/v3/command") {
+			t.Errorf("HTTP %d left %+v after %q", code, last, wire.routesSeen())
+		}
+	}
+}
+
+func TestReacquireRecordsEachStepBeforeTheNext(t *testing.T) {
+	t.Parallel()
+	wire := serve(t, mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated)))
+	var after []int
+	var saved checkpoints
+	request := saved.request(reacquireProgress())
+	keep := request.Save
+	request.Save = func(ctx context.Context, progress arr.ReacquireProgress) arr.DeliveryResult {
+		after = append(after, len(wire.routesSeen()))
+		return keep(ctx, progress)
+	}
+	expectKind(t, wire.client(t, profile.ArrSonarr).Reacquire(t.Context(), request), arr.Delivered)
+	if !slices.Equal(after, []int{1, 2, 3, 3, 4}) {
+		t.Errorf("saved after %v requests: %q", after, wire.routesSeen())
+	}
+	last := saved[len(saved)-1]
+	if !slices.Equal(saved[0].MonitoredIDs, []int{11}) || !last.Deleted || !last.MonitoredRestored ||
+		!last.SearchSubmitted || last.SearchStartedAt.IsZero() {
+		t.Errorf("saved %+v", saved)
+	}
+}
+
+func TestAReplayedSearchIsSubmittedOnce(t *testing.T) {
+	t.Parallel()
+	started := time.Now().UTC()
+	command := func(name, state, ids string, queued time.Time) string {
+		return `{"name":"` + name + `","status":"` + state + `","queued":"` + queued.Format(time.RFC3339) +
+			`","body":{"episodeIds":` + ids + `}}`
+	}
+	for name, test := range map[string]struct {
+		commands string
+		posted   bool
+	}{
+		"queued":         {command("EpisodeSearch", "queued", "[12,11]", started), false},
+		"completed":      {command("episodesearch", "completed", "[11,12]", started), false},
+		"nothing listed": {"", true},
+		"failed":         {command("EpisodeSearch", "failed", "[11,12]", started), true},
+		"other episodes": {command("EpisodeSearch", "queued", "[11]", started), true},
+		"another search": {command("MoviesSearch", "queued", "[11,12]", started), true},
+		"an old search":  {command("EpisodeSearch", "completed", "[11,12]", started.Add(-time.Hour)), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			routes := mediaContracts()[profile.ArrSonarr].routes(status(http.StatusOK), status(http.StatusCreated))
+			routes["GET /api/v3/command"] = ok("[" + test.commands + "]")
+			wire := serve(t, routes)
+			progress := arr.ReacquireProgress{
+				FileID: 3, MediaIDs: []int{11, 12}, Prepared: true, Deleted: true, MonitoredRestored: true,
+				SearchStartedAt: started,
+			}
+			var saved checkpoints
+			client := wire.client(t, profile.ArrSonarr)
+			expectKind(t, client.Reacquire(t.Context(), saved.request(progress)), arr.Delivered)
+			want := []string{"GET /api/v3/command"}
+			if test.posted {
+				want = append(want, "POST /api/v3/command")
+			}
+			if got := wire.routesSeen(); !slices.Equal(got, want) || !saved[len(saved)-1].SearchSubmitted {
+				t.Errorf("requests = %q, saved %+v", got, saved)
+			}
+			progress.SearchSubmitted = true
+			expectKind(t, client.Reacquire(t.Context(), saved.request(progress)), arr.Delivered)
+			if got := wire.routesSeen(); len(got) != len(want) {
+				t.Errorf("a submitted search was asked about again: %q", got)
+			}
+		})
+	}
 }
 
 func TestMediaCallsRefuseWhatNamesNothing(t *testing.T) {
 	t.Parallel()
 	wire := serve(t, nil)
 	client := wire.client(t, profile.ArrSonarr)
-	for _, request := range []arr.ReacquireRequest{
+	var saved checkpoints
+	for _, progress := range []arr.ReacquireProgress{
 		{MediaIDs: []int{1}}, {FileID: 1}, {FileID: 1, MediaIDs: []int{0, 2}}, {FileID: -1, MediaIDs: []int{1}},
 	} {
-		expectKind(t, client.Reacquire(t.Context(), request), arr.Permanent)
+		expectKind(t, client.Reacquire(t.Context(), saved.request(progress)), arr.Permanent)
 	}
 	expectKind(t, client.DeleteEpisodeFile(t.Context(), 0), arr.Permanent)
 	generic := wire.client(t, "")
-	expectKind(t, generic.Reacquire(t.Context(), reacquireRequest()), arr.Permanent)
+	expectKind(t, generic.Reacquire(t.Context(), saved.request(reacquireProgress())), arr.Permanent)
 	expectKind(t, generic.DeleteEpisodeFile(t.Context(), 3), arr.Permanent)
 	if _, looked := generic.ImportedFiles(t.Context(), hash); looked.Kind != arr.Permanent {
 		t.Errorf("imported files = %+v", looked)

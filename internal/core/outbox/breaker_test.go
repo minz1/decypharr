@@ -61,7 +61,7 @@ func TestTheBreakerPausesReacquireUntilTheWindowSlides(t *testing.T) {
 		h.enqueue(reacquireOf("f1"))
 		stop := h.run(second)
 		defer stop()
-		synctest.Wait()
+		settle()
 		waiting := h.expectState(grab.IntentArrReacquire, store.IntentPending)
 		if !waiting.NextAttemptAt.Equal(state.ClearsAt) || len(h.arr.reacquisitions()) != 0 {
 			t.Fatalf("intent = %+v, reacquired %v", waiting, h.arr.reacquisitions())

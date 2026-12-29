@@ -17,6 +17,8 @@ import (
 	"github.com/sirrobot01/decypharr/internal/core/store"
 )
 
+const lockBackoffSlack = 500 * time.Millisecond
+
 func (h *harness) live(c *outbox.Config) { c.Now = time.Now }
 
 func (h *harness) run(e *outbox.Executor) func() {
@@ -36,6 +38,12 @@ func (h *harness) run(e *outbox.Executor) func() {
 
 func after(d time.Duration) {
 	<-time.After(d)
+	settle()
+}
+
+func settle() {
+	synctest.Wait()
+	<-time.After(lockBackoffSlack)
 	synctest.Wait()
 }
 
@@ -103,13 +111,13 @@ func TestWakeDeliversWithoutWaitingForThePoll(t *testing.T) {
 		e := h.executor(h.live, func(c *outbox.Config) { c.PollInterval = time.Hour })
 		stop := h.run(e)
 		defer stop()
-		synctest.Wait()
+		settle()
 		h.rejected("g1")
 		after(time.Minute)
 		h.expectState(grab.IntentArrFail, store.IntentPending)
 		e.Wake()
 		e.Wake()
-		synctest.Wait()
+		settle()
 		h.expectState(grab.IntentArrFail, store.IntentDone)
 	})
 }
@@ -122,7 +130,7 @@ func TestThePollFindsWhatNothingAnnounced(t *testing.T) {
 		e := h.executor(h.live, func(c *outbox.Config) { c.PollInterval = time.Minute })
 		stop := h.run(e)
 		defer stop()
-		synctest.Wait()
+		settle()
 		h.rejected("g1")
 		after(61 * time.Second)
 		h.expectState(grab.IntentArrFail, store.IntentDone)
@@ -141,7 +149,7 @@ func TestRunRecoversInterruptedIntents(t *testing.T) {
 		h.reopen()
 		stop := h.run(h.executor(h.live))
 		defer stop()
-		synctest.Wait()
+		settle()
 		h.expectState(grab.IntentArrFail, store.IntentDone)
 		if got := h.arr.failures(); len(got) != 1 {
 			t.Errorf("failed %d times", len(got))
@@ -159,7 +167,7 @@ func TestShutdownWaitsForTheHandlerAndKeepsTheWork(t *testing.T) {
 		h.arr.result = arr.Retryable
 		h.arr.onFail = func(ctx context.Context, _ arr.FailGrabRequest) { <-ctx.Done() }
 		stop := h.run(h.executor(h.live, func(c *outbox.Config) { c.MaxAttempts.ArrFail = 1 }))
-		synctest.Wait()
+		settle()
 		stop()
 		if got := h.arr.failures(); len(got) != 1 {
 			t.Errorf("handlers started = %d, want 1", len(got))
@@ -187,7 +195,7 @@ func TestASlowHandlerIsBoundedAndOtherTargetsGoOn(t *testing.T) {
 		h.arr.onFail = func(ctx context.Context, _ arr.FailGrabRequest) { <-ctx.Done() }
 		stop := h.run(h.executor(h.live, func(c *outbox.Config) { c.HandlerTimeout = time.Minute }))
 		defer stop()
-		synctest.Wait()
+		settle()
 		h.expectState(grab.IntentProviderDelete, store.IntentDone)
 		h.expectState(grab.IntentArrFail, store.IntentRunning)
 		after(time.Minute)

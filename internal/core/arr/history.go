@@ -22,6 +22,7 @@ const (
 type FailGrabRequest struct {
 	DownloadID string
 	Verdict    outcome.ReleaseVerdict
+	Confirm    func(context.Context) DeliveryResult
 }
 
 type ImportedFile struct {
@@ -61,6 +62,9 @@ func (c *Client) FailGrab(ctx context.Context, request FailGrabRequest) Delivery
 	if !AuthorizesBlocklist(request.Verdict) {
 		return permanent("no verdict authorizes a blocklist")
 	}
+	if request.Confirm == nil {
+		return permanent("nothing confirms that the blocklist is still wanted")
+	}
 	records, looked := c.history(ctx, request.DownloadID)
 	if !looked.Done() {
 		return looked
@@ -71,6 +75,9 @@ func (c *Client) FailGrab(ctx context.Context, request FailGrabRequest) Delivery
 		return DeliveryResult{Kind: AlreadyHandled, Reason: "the arr already marked the download failed"}
 	case grabbed == 0:
 		return retryable("the arr history holds no grab of this download yet")
+	}
+	if confirmed := request.Confirm(ctx); !confirmed.Done() {
+		return confirmed
 	}
 	path := c.api("history", "failed", strconv.Itoa(grabbed))
 	return c.write(ctx, http.MethodPost, path, nil).goneIsHandled()

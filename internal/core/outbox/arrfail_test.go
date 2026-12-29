@@ -153,6 +153,7 @@ func TestArrResultsDecideTheIntent(t *testing.T) {
 		arr.AuthError:       store.IntentPending,
 		arr.DeliveryInvalid: store.IntentPending,
 		arr.Permanent:       store.IntentDead,
+		arr.Withdrawn:       store.IntentCancelled,
 	} {
 		t.Run(kind.String(), func(t *testing.T) {
 			t.Parallel()

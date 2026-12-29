@@ -57,6 +57,8 @@ func fromDelivery(result arr.DeliveryResult) decision {
 	switch result.Kind {
 	case arr.Delivered, arr.AlreadyHandled:
 		return ack(reason)
+	case arr.Withdrawn:
+		return cancel(reason)
 	case arr.Permanent:
 		return dead(reason)
 	case arr.DeliveryInvalid, arr.Retryable, arr.AuthError:

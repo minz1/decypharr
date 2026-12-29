@@ -15,6 +15,7 @@ const (
 	Retryable
 	Permanent
 	AuthError
+	Withdrawn
 )
 
 func (k DeliveryKind) String() string {
@@ -31,6 +32,8 @@ func (k DeliveryKind) String() string {
 		return "permanent"
 	case AuthError:
 		return "auth_error"
+	case Withdrawn:
+		return "withdrawn"
 	}
 	return "unknown"
 }

@@ -27,6 +27,7 @@ const (
 	providerName = "realdebrid"
 	account      = "acct"
 	sonarr       = "sonarr"
+	radarr       = "radarr"
 )
 
 type clock struct {
@@ -58,6 +59,7 @@ type fakeArr struct {
 	mu         sync.Mutex
 	failed     []arr.FailGrabRequest
 	reacquired []arr.ReacquireRequest
+	restored   []int
 	imports    []arr.ImportedFile
 	lookup     arr.DeliveryKind
 	result     arr.DeliveryKind
@@ -72,6 +74,9 @@ func (f *fakeArr) FailGrab(ctx context.Context, request arr.FailGrabRequest) arr
 	if hook != nil {
 		hook(ctx, request)
 	}
+	if confirmed := request.Confirm(ctx); !confirmed.Done() {
+		return confirmed
+	}
 	return arr.DeliveryResult{Kind: result, Reason: "scripted"}
 }
 
@@ -79,6 +84,15 @@ func (f *fakeArr) ImportedFiles(context.Context, string) ([]arr.ImportedFile, ar
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.imports), arr.DeliveryResult{Kind: f.lookup}
+}
+
+func (f *fakeArr) RestoreMonitoring(_ context.Context, episodeIDs []int) arr.DeliveryResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(episodeIDs) > 0 {
+		f.restored = append(f.restored, episodeIDs...)
+	}
+	return arr.DeliveryResult{Kind: arr.Delivered}
 }
 
 func (f *fakeArr) Reacquire(_ context.Context, request arr.ReacquireRequest) arr.DeliveryResult {
@@ -208,6 +222,12 @@ func registry(tb testing.TB, autoFail bool) profile.Registry {
 			},
 		},
 		{Name: "bindery", Category: "books", DownloadAction: profile.ActionDownload},
+		{
+			Name: radarr, Category: "movies", DownloadAction: profile.ActionSymlink,
+			Arr: &profile.ArrConfig{
+				Type: profile.ArrRadarr, Host: "http://radarr:7878", APIKeyEnv: "KEY", AutoFailBadReleases: autoFail,
+			},
+		},
 	})
 	if err != nil {
 		tb.Fatal(err)
@@ -283,10 +303,15 @@ func (h *harness) enqueue(intent grab.Intent) store.OutboxIntent {
 
 func (h *harness) admit(id string, protocol grab.Protocol) grab.State {
 	h.tb.Helper()
+	return h.admitFor(sonarr, id, protocol)
+}
+
+func (h *harness) admitFor(owner, id string, protocol grab.Protocol) grab.State {
+	h.tb.Helper()
 	st, err := grab.New(grab.NewParams{
 		ID: id, LookupKey: "hash-" + id, Protocol: protocol, ReleaseName: "Release " + id, At: h.clock.Now(),
 		Admission: grab.Admission{
-			ProfileName: sonarr, Category: "tv", DownloadAction: profile.ActionSymlink, OwningArr: sonarr,
+			ProfileName: owner, Category: "tv", DownloadAction: profile.ActionSymlink, OwningArr: owner,
 			DownloadDir: filepath.Join(h.root, "tv", id),
 		},
 	})
@@ -350,6 +375,8 @@ func (h *harness) rejected(id string) grab.State {
 }
 
 type inProcess struct{ handler http.Handler }
+
+func (d inProcess) DoNoRedirect(request *http.Request) (*http.Response, error) { return d.Do(request) }
 
 func (d inProcess) Do(request *http.Request) (*http.Response, error) {
 	if request.Body == nil {

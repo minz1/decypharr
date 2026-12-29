@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -51,7 +52,16 @@ func newBreaker(held *store.Store, config BreakerConfig, now func() time.Time, l
 	return &Breaker{store: held, window: config.Window, threshold: config.Threshold, now: now, log: log}, nil
 }
 
+func bucketKey(bucket string) string {
+	parts := strings.Split(bucket, ":")
+	for i := range parts {
+		parts[i] = strings.ToLower(strings.TrimSpace(parts[i]))
+	}
+	return strings.Join(parts, ":")
+}
+
 func (b *Breaker) Record(ctx context.Context, sighting store.BreakerSighting) (BreakerState, error) {
+	sighting.Bucket = bucketKey(sighting.Bucket)
 	if sighting.SeenAt.IsZero() {
 		sighting.SeenAt = b.now()
 	}
@@ -62,6 +72,7 @@ func (b *Breaker) Record(ctx context.Context, sighting store.BreakerSighting) (B
 }
 
 func (b *Breaker) Check(ctx context.Context, bucket string) (BreakerState, error) {
+	bucket = bucketKey(bucket)
 	sightings, err := b.store.ListBreakerSightings(ctx, bucket, b.now().Add(-b.window))
 	if err != nil {
 		return BreakerState{}, fmt.Errorf("check the breaker of %q: %w", bucket, err)

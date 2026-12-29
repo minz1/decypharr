@@ -62,8 +62,9 @@ type Executor struct {
 	now       func() time.Time
 	log       zerolog.Logger
 	wake      chan struct{}
-	draining  sync.Mutex
-	orphaned  atomic.Bool
+	driving   sync.Mutex
+	orphaning sync.Mutex
+	orphans   map[int64]struct{}
 }
 
 func New(config Config) (*Executor, error) {
@@ -74,7 +75,7 @@ func New(config Config) (*Executor, error) {
 		store: config.Store, profiles: config.Profiles, arrs: map[string]ArrClient{},
 		providers: map[string]ProviderClient{}, root: filepath.Clean(config.DownloadsRoot),
 		batch: config.BatchSize, poll: config.PollInterval, timeout: config.HandlerTimeout,
-		now: config.Now, log: config.Logger, wake: make(chan struct{}, 1),
+		now: config.Now, log: config.Logger, wake: make(chan struct{}, 1), orphans: map[int64]struct{}{},
 	}
 	if err := e.configure(config); err != nil {
 		return nil, fmt.Errorf("outbox executor: %w", err)
@@ -129,47 +130,92 @@ func (e *Executor) Wake() {
 }
 
 func (e *Executor) Run(ctx context.Context) error {
-	if err := e.Recover(ctx); err != nil && ctx.Err() == nil {
+	e.driving.Lock()
+	defer e.driving.Unlock()
+	if err := e.recover(ctx); err != nil && ctx.Err() == nil {
 		return err
 	}
-	for ctx.Err() == nil {
-		wait := e.poll
-		if err := e.Drain(ctx); err == nil {
-			wait = e.untilDue(ctx)
-		} else if ctx.Err() == nil {
-			e.log.Error().Err(err).Msg("Could not drain the outbox")
-		}
-		e.sleep(ctx, wait)
+	if err := e.schedule(ctx, false); ctx.Err() == nil {
+		return err
 	}
 	return nil
 }
 
 func (e *Executor) Recover(ctx context.Context) error {
-	e.draining.Lock()
-	defer e.draining.Unlock()
+	e.driving.Lock()
+	defer e.driving.Unlock()
 	return e.recover(ctx)
 }
 
 func (e *Executor) Drain(ctx context.Context) error {
-	e.draining.Lock()
-	defer e.draining.Unlock()
-	if e.orphaned.Swap(false) {
-		if err := e.recover(ctx); err != nil {
-			e.orphaned.Store(true)
+	e.driving.Lock()
+	defer e.driving.Unlock()
+	return e.schedule(ctx, true)
+}
+
+func (e *Executor) schedule(ctx context.Context, untilIdle bool) error {
+	var (
+		workers sync.WaitGroup
+		running atomic.Int64
+	)
+	defer workers.Wait()
+	for ctx.Err() == nil {
+		busy := running.Load()
+		leased, err := e.lease(ctx)
+		if err != nil && (untilIdle || ctx.Err() != nil) {
 			return err
 		}
-	}
-	for ctx.Err() == nil {
-		leased, err := e.store.LeaseDueIntents(ctx, e.now(), e.batch)
-		if err != nil {
-			return fmt.Errorf("lease due intents: %w", err)
+		for _, held := range leased {
+			running.Add(1)
+			workers.Go(func() {
+				defer e.Wake()
+				defer running.Add(-1)
+				e.dispatch(ctx, held)
+			})
 		}
-		if len(leased) == 0 {
+		switch {
+		case err != nil:
+			e.log.Error().Err(err).Msg("Could not drain the outbox")
+			e.sleep(ctx, e.poll)
+		case len(leased) == e.batch:
+		case untilIdle && busy == 0 && len(leased) == 0:
 			return nil
+		default:
+			e.sleep(ctx, e.untilDue(ctx))
 		}
-		e.deliver(ctx, leased)
 	}
 	return ctx.Err()
+}
+
+func (e *Executor) lease(ctx context.Context) ([]store.OutboxIntent, error) {
+	if err := e.requeueOrphans(ctx); err != nil {
+		return nil, fmt.Errorf("requeue unsettled intents: %w", err)
+	}
+	leased, err := e.store.LeaseDuePerBucket(ctx, e.now(), e.batch)
+	if err != nil {
+		return nil, fmt.Errorf("lease due intents: %w", err)
+	}
+	return leased, nil
+}
+
+func (e *Executor) orphan(id int64) {
+	e.orphaning.Lock()
+	defer e.orphaning.Unlock()
+	e.orphans[id] = struct{}{}
+}
+
+func (e *Executor) requeueOrphans(ctx context.Context) error {
+	e.orphaning.Lock()
+	defer e.orphaning.Unlock()
+	now := e.now()
+	for id := range e.orphans {
+		next := now.Add(e.backoff.Base)
+		if _, _, err := e.store.RetryIntent(ctx, id, next, "the decision could not be stored", now); err != nil {
+			return err
+		}
+		delete(e.orphans, id)
+	}
+	return nil
 }
 
 func (e *Executor) recover(ctx context.Context) error {
@@ -194,38 +240,11 @@ func (e *Executor) sleep(ctx context.Context, wait time.Duration) {
 }
 
 func (e *Executor) untilDue(ctx context.Context) time.Duration {
-	due, found, err := e.store.NextIntentDueAt(ctx)
+	due, found, err := e.store.NextBucketDueAt(ctx)
 	if err != nil || !found {
 		return e.poll
 	}
 	return max(0, min(e.poll, due.Sub(e.now())))
-}
-
-func (e *Executor) deliver(ctx context.Context, leased []store.OutboxIntent) {
-	lanes := map[string][]store.OutboxIntent{}
-	for _, held := range leased {
-		lanes[lane(held.Intent)] = append(lanes[lane(held.Intent)], held)
-	}
-	var running sync.WaitGroup
-	for _, queued := range lanes {
-		running.Go(func() {
-			for _, held := range queued {
-				e.dispatch(ctx, held)
-			}
-		})
-	}
-	running.Wait()
-}
-
-func lane(intent grab.Intent) string {
-	switch intent.Kind {
-	case grab.IntentArrFail, grab.IntentArrReacquire:
-		return "arr:" + intent.Arr
-	case grab.IntentProviderDelete:
-		return "provider:" + intent.Target().Bucket()
-	case grab.IntentDirCleanup:
-	}
-	return "filesystem"
 }
 
 func (e *Executor) dispatch(ctx context.Context, held store.OutboxIntent) {
@@ -270,7 +289,7 @@ func (e *Executor) settle(ctx context.Context, held store.OutboxIntent, chosen d
 		}
 	case actAck, actCancel, actDead:
 	}
-	if stopping && chosen.action != actAck && chosen.action != actCancel {
+	if stopping && chosen.action != actAck && chosen.action != actCancel && chosen.action != actDefer {
 		chosen.action, next = actRetry, now
 	}
 	var err error
@@ -281,12 +300,14 @@ func (e *Executor) settle(ctx context.Context, held store.OutboxIntent, chosen d
 		_, _, err = e.store.CancelIntent(ctx, held.ID, chosen.reason, now)
 	case actDead:
 		_, _, err = e.store.DeadLetterIntent(ctx, held.ID, chosen.reason, now)
-	case actRetry, actDefer:
+	case actDefer:
+		_, _, err = e.store.DeferIntent(ctx, held.ID, next, chosen.reason, now)
+	case actRetry:
 		_, _, err = e.store.RetryIntent(ctx, held.ID, next, chosen.reason, now)
 	}
 	e.report(held, chosen, next)
 	if err != nil {
-		e.orphaned.Store(true)
+		e.orphan(held.ID)
 		e.describe(e.log.WithLevel(zerolog.ErrorLevel), held).Err(err).Str("decision", chosen.action.String()).
 			Msg("Could not store an outbox decision; the intent will be recovered and run again")
 	}

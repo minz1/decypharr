@@ -30,8 +30,10 @@ func record(id int, event string) string {
 }
 
 func failRequest() arr.FailGrabRequest {
-	return arr.FailGrabRequest{DownloadID: hash, Verdict: rejected()}
+	return arr.FailGrabRequest{DownloadID: hash, Verdict: rejected(), Confirm: confirmed}
 }
+
+func confirmed(context.Context) arr.DeliveryResult { return arr.DeliveryResult{Kind: arr.Delivered} }
 
 func versions() map[profile.ArrType]string {
 	return map[profile.ArrType]string{
@@ -57,7 +59,7 @@ func TestFailGrabFailsTheNewestGrab(t *testing.T) {
 				"rejected": rejected(), "missing": outcome.ArticlesMissing(answertest.Missing(t)),
 			}
 			for name, verdict := range verdicts {
-				request := arr.FailGrabRequest{DownloadID: hash, Verdict: verdict}
+				request := arr.FailGrabRequest{DownloadID: hash, Verdict: verdict, Confirm: confirmed}
 				got := wire.client(t, kind).FailGrab(t.Context(), request)
 				if got.Kind != arr.Delivered {
 					t.Fatalf("%s: %+v", name, got)
@@ -100,7 +102,8 @@ func TestFailGrabAsksForTheIDAsGivenWhenTheHexFormIsUnknown(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	client := newClient(t, profile.ArrSonarr, server.URL, &http.Client{})
-	expectKind(t, client.FailGrab(t.Context(), arr.FailGrabRequest{DownloadID: "abcd", Verdict: rejected()}),
+	expectKind(t, client.FailGrab(t.Context(),
+		arr.FailGrabRequest{DownloadID: "abcd", Verdict: rejected(), Confirm: confirmed}),
 		arr.Delivered)
 }
 
@@ -162,8 +165,12 @@ func TestFailGrabNeedsAVerdictAndAnID(t *testing.T) {
 	t.Parallel()
 	wire := serve(t, nil)
 	client := wire.client(t, profile.ArrSonarr)
-	expectKind(t, client.FailGrab(t.Context(), arr.FailGrabRequest{DownloadID: hash}), arr.Permanent)
-	expectKind(t, client.FailGrab(t.Context(), arr.FailGrabRequest{DownloadID: " ", Verdict: rejected()}),
+	expectKind(t, client.FailGrab(t.Context(), arr.FailGrabRequest{DownloadID: hash, Confirm: confirmed}),
+		arr.Permanent)
+	expectKind(t, client.FailGrab(t.Context(), arr.FailGrabRequest{DownloadID: hash, Verdict: rejected()}),
+		arr.Permanent)
+	expectKind(t, client.FailGrab(t.Context(),
+		arr.FailGrabRequest{DownloadID: " ", Verdict: rejected(), Confirm: confirmed}),
 		arr.Permanent)
 	if got := wire.requests(); len(got) != 0 {
 		t.Errorf("requests = %v", got)
@@ -241,6 +248,8 @@ func huge() string {
 
 type following struct{ *http.Client }
 
+func (f following) DoNoRedirect(r *http.Request) (*http.Response, error) { return f.Do(r) }
+
 func TestMutationsNeverFollowARedirect(t *testing.T) {
 	t.Parallel()
 	doers := map[string]func() arr.Doer{
@@ -283,7 +292,7 @@ func TestMutationsNeverFollowARedirect(t *testing.T) {
 	}
 }
 
-func TestARedirectAnotherDoerFollowedIsNotTrusted(t *testing.T) {
+func TestARedirectABrokenDoerFollowedIsNotTrusted(t *testing.T) {
 	t.Parallel()
 	wire := serve(t, map[string]reply{
 		"GET /api/v3/history": {status: http.StatusFound, location: "/elsewhere"},

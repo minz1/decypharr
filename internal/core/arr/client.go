@@ -32,7 +32,8 @@ type onceDoer interface {
 	DoOnce(request *http.Request) (*http.Response, error)
 }
 
-type noRedirectDoer interface {
+type NoRedirectDoer interface {
+	Doer
 	DoNoRedirect(request *http.Request) (*http.Response, error)
 }
 
@@ -75,13 +76,20 @@ func NewClient(config Config) (*Client, error) {
 		"the host carries credentials, a query or a fragment")
 	require(config.Name != "", "no name")
 	require(config.APIKey != "", "no API key")
-	require(!isNil(config.HTTP), "no HTTP client")
+	var doer Doer
+	if isNil(config.HTTP) {
+		require(false, "no HTTP client")
+	} else {
+		safe, ok := withoutRedirects(config.HTTP)
+		require(ok, "the HTTP client may follow redirects")
+		doer = safe
+	}
 	if err = errors.Join(problems...); err != nil {
 		return nil, fmt.Errorf("arr %q: %w", config.Name, err)
 	}
 	return &Client{
 		name: config.Name, kind: config.Type, base: base, apiKey: config.APIKey,
-		http: withoutRedirects(config.HTTP), log: config.Logger.With().Str("arr", config.Name).Logger(),
+		http: doer, log: config.Logger.With().Str("arr", config.Name).Logger(),
 	}, nil
 }
 
@@ -91,14 +99,16 @@ func isNil(value any) bool {
 	return !reflected.IsValid() || slices.Contains(nillable, reflected.Kind()) && reflected.IsNil()
 }
 
-func withoutRedirects(doer Doer) Doer {
-	client, ok := doer.(*http.Client)
-	if !ok {
-		return doer
+func withoutRedirects(doer Doer) (Doer, bool) {
+	switch client := doer.(type) {
+	case *http.Client:
+		clone := *client
+		clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		return &clone, true
+	case NoRedirectDoer:
+		return client, true
 	}
-	clone := *client
-	clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &clone
+	return nil, false
 }
 
 func (c *Client) api(parts ...string) []string {
@@ -183,7 +193,7 @@ func (c *Client) send(request *http.Request) (*http.Response, error) {
 	if single, ok := c.http.(onceDoer); ok && request.Method != http.MethodGet {
 		return single.DoOnce(request)
 	}
-	if direct, ok := c.http.(noRedirectDoer); ok {
+	if direct, ok := c.http.(NoRedirectDoer); ok {
 		return direct.DoNoRedirect(request)
 	}
 	return c.http.Do(request)

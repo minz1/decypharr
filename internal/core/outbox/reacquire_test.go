@@ -17,12 +17,22 @@ const itemID = "c0ffee"
 
 func (h *harness) publish(id string, files ...store.LibraryFile) {
 	h.tb.Helper()
-	_, err := h.store.PublishLibraryItem(h.tb.Context(), store.PublishLibraryItemParams{
+	item, err := h.store.PublishLibraryItem(h.tb.Context(), store.PublishLibraryItemParams{
 		ID: id, Protocol: grab.ProtocolTorrent, Name: "Show", Category: "tv", MountPath: "/mnt/" + id,
 		Active: key(), Files: files,
 		Placements:  []store.LibraryPlacement{{Key: key()}},
 		PublishedAt: h.clock.Now(),
 	})
+	if err != nil {
+		h.tb.Fatal(err)
+	}
+	h.mark(item, true)
+}
+
+func (h *harness) mark(item store.LibraryItemSnapshot, bad bool) {
+	h.tb.Helper()
+	h.clock.CatchUp(item.UpdatedAt)
+	_, err := h.store.MarkLibraryItemBad(h.tb.Context(), item.ID, bad, item.UpdatedAt, h.clock.Now())
 	if err != nil {
 		h.tb.Fatal(err)
 	}
@@ -125,7 +135,7 @@ func TestReacquireDeletesOnlyTheFileItCanName(t *testing.T) {
 				h.expectState(grab.IntentArrReacquire, store.IntentDead)
 				return
 			}
-			if len(got) != 1 || got[0].FileID != test.file {
+			if len(got) != 1 || got[0].Progress.FileID != test.file {
 				t.Errorf("reacquired %+v, want file %d", got, test.file)
 			}
 			h.expectState(grab.IntentArrReacquire, store.IntentDone)
