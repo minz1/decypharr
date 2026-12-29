@@ -126,14 +126,25 @@ func withholdDeferred(
 	stored []storage.BrokenFile,
 	heldBucket string,
 ) rollup {
-	if found.status == storage.HealthBroken || !slices.ContainsFunc(results, isDeferred) {
+	if !slices.ContainsFunc(results, isDeferred) {
 		return found
 	}
-	if previous == storage.HealthHeld {
+	if previous == storage.HealthHeld && found.status != storage.HealthBroken {
 		return rollup{status: storage.HealthHeld, broken: stored, waiting: heldBucket}
 	}
-	found.providers = nil
+	found.providers = slices.DeleteFunc(found.providers, func(provider string) bool {
+		return onlyDeferred(results, provider)
+	})
 	return found
+}
+
+func onlyDeferred(results []fileResult, provider string) bool {
+	deferred := slices.ContainsFunc(results, func(result fileResult) bool {
+		return result.provider == provider && isDeferred(result)
+	})
+	return deferred && !slices.ContainsFunc(results, func(result fileResult) bool {
+		return result.provider == provider && result.broken
+	})
 }
 
 // probeResult is what one probe of an entry found.

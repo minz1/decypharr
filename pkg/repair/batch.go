@@ -102,11 +102,15 @@ func (b *probeBatch) noteProbed(result *probeResult) {
 		}
 		sample := b.samples[provider]
 		sample.probed++
-		if result.health.Status == storage.HealthBroken {
+		if result.health.Status == storage.HealthBroken && hasBrokenOn(result.health.BrokenFiles, provider) {
 			sample.broken++
 		}
 		b.samples[provider] = sample
 	}
+}
+
+func hasBrokenOn(files []storage.BrokenFile, provider string) bool {
+	return slices.ContainsFunc(files, func(file storage.BrokenFile) bool { return file.Provider == provider })
 }
 
 func (b *probeBatch) add(health *storage.EntryHealth, files []storage.BrokenFile, wasHeld bool) {

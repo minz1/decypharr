@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/config"
+	debridTypes "github.com/sirrobot01/decypharr/pkg/debrid/types"
 	"github.com/sirrobot01/decypharr/pkg/storage"
 )
 
@@ -124,5 +125,59 @@ func TestAHeldEntryWhoseReinsertWaitsStaysInTheBacklog(t *testing.T) {
 	}
 	if len(status) != 1 || status[0].State != string(breakerReleasing) {
 		t.Fatalf("breaker = %+v, want the bucket still releasing", status)
+	}
+}
+
+func (f *outageFixture) addToFolder(t *testing.T, i int, provider, file string) {
+	t.Helper()
+	hash, name := outageHash(i), f.entries[0].Name
+	entry := &storage.Entry{
+		InfoHash: hash, Name: name, Protocol: config.ProtocolTorrent, ActiveProvider: provider,
+		Files: map[string]*storage.File{file: {ID: "id-" + file, Name: file, InfoHash: hash}},
+		Providers: map[string]*storage.ProviderEntry{
+			provider: {
+				Provider: provider, ID: provider + "-" + name, Status: debridTypes.TorrentStatusDownloaded,
+				Files: map[string]*storage.ProviderFile{file: {Link: "https://" + provider + "/" + file}},
+			},
+		},
+	}
+	if err := f.store.AddOrUpdate(entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestADeferredProviderInAMixedFolderIsNotCountedForAnother(t *testing.T) {
+	t.Parallel()
+	f := newOutageFixture(t, 1, config.RepairConfig{})
+	f.addToFolder(t, 100, "broken", "broken.mkv")
+	f.addToFolder(t, 101, "fine", "fine.mkv")
+	f.client.set(false, outageHash(0), outageHash(100))
+	f.deferReinserts(outageHash(0))
+	candidates, err := f.service.enumerateCandidates(t.Context(), f.service.cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	batch, err := f.service.probeCandidates(t.Context(), &storage.RepairRun{ID: "run"}, candidates,
+		[]string{f.entries[0].Name}, newErrorCache(), RunOptions{}, true, healPolicy{confirm: true, sweep: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if h := f.health(t, 0); h.FileCount != 3 || h.Status != storage.HealthBroken {
+		t.Fatalf("setup: health = %+v, want a broken folder of three files", h)
+	}
+	for provider, want := range map[string]struct {
+		probed int
+		sample sweepSample
+	}{
+		"rd":     {},
+		"broken": {probed: 1, sample: sweepSample{probed: 1, broken: 1}},
+		"fine":   {probed: 1, sample: sweepSample{probed: 1}},
+	} {
+		if batch.probed[provider] != want.probed || batch.samples[provider] != want.sample {
+			t.Errorf("%s: probed = %d, sample = %+v; want %d, %+v",
+				provider, batch.probed[provider], batch.samples[provider], want.probed, want.sample)
+		}
 	}
 }
