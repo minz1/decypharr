@@ -8,16 +8,34 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 
 	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
-const schemaVersion = 1
+const (
+	schemaVersion  = 1
+	lockPatience   = 10 * time.Second
+	lockPause      = 10 * time.Millisecond
+	lockWaitMillis = 5000
+	primaryCode    = 0xff
+)
 
 //go:embed schema.sql
 var schema string
 
 func Schema() string { return schema }
+
+func tables() []string {
+	return []string{
+		"breaker_sightings", "grabs", "library_files", "library_items", "library_placements",
+		"outbox_intents", "placements", "prune_ledger",
+	}
+}
 
 type Store struct {
 	db *sql.DB
@@ -31,21 +49,36 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open store %s: %w", path, err)
 	}
-	store, err := open(&url.URL{Scheme: "file", Path: full})
-	if err != nil {
+	uri := fileURI(full)
+	if err = prepare(ctx, uri); err != nil {
 		return nil, fmt.Errorf("open store %s: %w", full, err)
 	}
-	if err = store.requireWAL(ctx); err == nil {
-		err = store.initSchema(ctx)
-	}
+	store, err := connect(uri, lockWaitMillis)
 	if err != nil {
-		return nil, fmt.Errorf("open store %s: %w", full, errors.Join(err, store.Close()))
+		return nil, fmt.Errorf("open store %s: %w", full, err)
 	}
 	return store, nil
 }
 
+func prepare(ctx context.Context, uri *url.URL) error {
+	setup, err := connect(uri, 0)
+	if err != nil {
+		return err
+	}
+	err = retryLocked(ctx, func() error {
+		if inspectErr := setup.inspect(ctx); inspectErr != nil {
+			return inspectErr
+		}
+		if walErr := setup.enableWAL(ctx); walErr != nil {
+			return walErr
+		}
+		return setup.initSchema(ctx)
+	})
+	return errors.Join(err, setup.Close())
+}
+
 func OpenMemory(ctx context.Context) (*Store, error) {
-	store, err := open(&url.URL{Scheme: "file", Opaque: ":memory:"})
+	store, err := connect(&url.URL{Scheme: "file", Opaque: ":memory:"}, lockWaitMillis)
 	if err != nil {
 		return nil, fmt.Errorf("open memory store: %w", err)
 	}
@@ -56,32 +89,127 @@ func OpenMemory(ctx context.Context) (*Store, error) {
 	return store, nil
 }
 
-func open(location *url.URL) (*Store, error) {
-	location.RawQuery = url.Values{
-		"_busy_timeout": {"5000"},
+func fileURI(full string) *url.URL {
+	if onDrive(full) {
+		full = "/" + strings.ReplaceAll(full, `\`, "/")
+	}
+	return &url.URL{Scheme: "file", Path: filepath.ToSlash(full)}
+}
+
+func onDrive(full string) bool {
+	const prefix = len(`C:\`)
+	if len(full) < prefix || full[1] != ':' || (full[2] != '\\' && full[2] != '/') {
+		return false
+	}
+	letter := full[0] | ' '
+	return 'a' <= letter && letter <= 'z'
+}
+
+func connect(location *url.URL, busyMillis int) (*Store, error) {
+	dsn := *location
+	dsn.RawQuery = url.Values{
+		"_busy_timeout": {strconv.Itoa(busyMillis)},
 		"_foreign_keys": {"ON"},
-		"_journal_mode": {"WAL"},
 		"_synchronous":  {"NORMAL"},
 		"_txlock":       {"immediate"},
 	}.Encode()
-	connector, err := sqlite.NewConnector(location.String())
+	connector, err := sqlite.NewConnector(dsn.String())
 	if err != nil {
 		return nil, err
 	}
 	return &Store{db: sql.OpenDB(connector)}, nil
 }
 
+func retryLocked(ctx context.Context, work func() error) error {
+	deadline := time.Now().Add(lockPatience)
+	for {
+		err := work()
+		if !locked(err) || !time.Now().Before(deadline) {
+			return err
+		}
+		pause := time.NewTimer(lockPause)
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return errors.Join(ctx.Err(), err)
+		case <-pause.C:
+		}
+	}
+}
+
+func locked(err error) bool {
+	failure, ok := errors.AsType[*sqlite.Error](err)
+	if !ok {
+		return false
+	}
+	code := failure.Code() & primaryCode
+	return code == sqlite3.SQLITE_BUSY || code == sqlite3.SQLITE_LOCKED
+}
+
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) requireWAL(ctx context.Context) error {
+func (s *Store) enableWAL(ctx context.Context) error {
 	var mode string
-	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
-		return fmt.Errorf("read the journal mode: %w", err)
+	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&mode); err != nil {
+		return fmt.Errorf("enable the write-ahead log: %w", err)
 	}
 	if mode != "wal" {
 		return fmt.Errorf("journal mode is %q, want wal", mode)
 	}
 	return nil
+}
+
+func (s *Store) inspect(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin the schema check: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = initialized(ctx, tx)
+	return err
+}
+
+func initialized(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return false, fmt.Errorf("read the schema version: %w", err)
+	}
+	present, err := tableNames(ctx, tx)
+	if err != nil {
+		return false, fmt.Errorf("list the schema: %w", err)
+	}
+	switch version {
+	case 0:
+		if len(present) > 0 {
+			return false, fmt.Errorf("not a decypharr database: no schema version, but it holds %q", present)
+		}
+		return false, nil
+	case schemaVersion:
+		missing := slices.DeleteFunc(tables(), func(table string) bool { return slices.Contains(present, table) })
+		if len(missing) > 0 {
+			return false, fmt.Errorf("not a decypharr database: tables %q are missing", missing)
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("schema version %d is not %d", version, schemaVersion)
+}
+
+func tableNames(ctx context.Context, tx *sql.Tx) ([]string, error) {
+	rows, err := tx.QueryContext(ctx,
+		"SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var names []string
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }
 
 func (s *Store) initSchema(ctx context.Context) error {
@@ -90,16 +218,8 @@ func (s *Store) initSchema(ctx context.Context) error {
 		return fmt.Errorf("begin the schema transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var version int
-	if err = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read the schema version: %w", err)
-	}
-	switch version {
-	case schemaVersion:
-		return nil
-	case 0:
-	default:
-		return fmt.Errorf("schema version %d is not %d", version, schemaVersion)
+	if done, checkErr := initialized(ctx, tx); done || checkErr != nil {
+		return checkErr
 	}
 	if _, err = tx.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("create the schema: %w", err)
