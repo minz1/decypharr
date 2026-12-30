@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/internal/customerror"
@@ -172,7 +174,7 @@ func (l *Library) debrid(entry *Entry, filename string, file store.LibraryFileSn
 			return Link{}, err
 		}
 		resolved, err := l.config.Links.Get(ctx, current, held)
-		if refused := link.GetLinkError(err); refused != nil && refused.IsPermanent() {
+		if permanent(err) {
 			l.broken(entry.ID)
 		}
 		return resolved, err
@@ -184,13 +186,45 @@ func (l *Library) debrid(entry *Entry, filename string, file store.LibraryFileSn
 			_, err := resolve(ctx)
 			return err
 		},
+		onBroken: func() { l.broken(entry.ID) },
 	}, nil
 }
 
+// broken reports an item whose streams cannot be served, at most once per
+// brokenReportRest: every concurrent or repeated read of a broken item lands
+// here, and one report is all the repair path needs.
 func (l *Library) broken(itemID string) {
-	if l.config.OnBroken != nil {
-		l.config.OnBroken(itemID)
+	if l.config.OnBroken == nil || !l.reports.due(itemID, l.now()) {
+		return
 	}
+	l.config.OnBroken(itemID)
+}
+
+// brokenReports remembers when each item was last reported broken.
+type brokenReports struct {
+	mu   sync.Mutex
+	last map[string]time.Time
+}
+
+// due reports whether itemID may be reported at now, and if so records it.
+// Entries older than brokenReportRest are dropped on the way, which keeps the
+// map to the items that broke recently.
+func (r *brokenReports) due(itemID string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.last == nil {
+		r.last = map[string]time.Time{}
+	}
+	for id, at := range r.last {
+		if now.Sub(at) >= brokenReportRest {
+			delete(r.last, id)
+		}
+	}
+	if _, resting := r.last[itemID]; resting {
+		return false
+	}
+	r.last[itemID] = now
+	return true
 }
 
 func retentionFor(owner RewindOwner) usenet.Retention {

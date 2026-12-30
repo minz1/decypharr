@@ -22,26 +22,54 @@ const (
 	// offset via the resume path. Keeps long-lived sessions from pinning
 	// debrid concurrent-connection slots.
 	sessionIdleTimeout = 30 * time.Second
-	// sessionStallTimeout bounds a single blocking Read with no bytes
-	// flowing; matches the vfs downloader no-progress watchdog.
-	sessionStallTimeout = 90 * time.Second
 	// sessionSeekDiscardMax is the largest forward seek served by discarding
 	// bytes from the open body instead of reconnecting.
 	sessionSeekDiscardMax = 256 << 10
-	// sessionMaxResumes bounds recovery attempts within a single Read/Prime
-	// call; any successful byte resets the budget.
-	sessionMaxResumes = 4
-	// sessionMaxThrottleWait caps how long a Retry-After is honored.
-	sessionMaxThrottleWait = 30 * time.Second
+	// sessionSeekDiscardTimeout bounds a forward-seek discard so a stalled edge
+	// cannot hold Seek past a brief wait before dropping the body to reconnect.
+	sessionSeekDiscardTimeout = 2 * time.Second
+
+	// The debrid (HTTP/CDN) recovery budget of one Read/Prime call. It has to
+	// fit inside the FUSE read deadline (hanwen.ReadTimeout, 120s) with room
+	// left for the vfs layer to hand the real failure back to the reader:
+	//
+	//   - each attempt is bounded by debridAttemptTimeout, both the open (link
+	//     resolve, connect, TLS, response headers) and a read with no bytes
+	//     flowing;
+	//   - a call makes at most debridMaxResumes+1 attempts: the original, one
+	//     retry of the same URL, then one on a rotated link;
+	//   - each recovery step between attempts is bounded by
+	//     sessionResumeBaseDelay+sessionRefreshTimeout (backoff, then link
+	//     rotation) or sessionMaxThrottleWait, whichever is longer.
+	//
+	// Worst case: 3*20s + 2*15.5s = 91s, see debridRecoveryWorstCase. Any
+	// successful byte resets the budget.
+	debridAttemptTimeout = 20 * time.Second
+	debridMaxResumes     = 2
+	// sessionRefreshTimeout bounds one link rotation: reject the bad link and
+	// ask the provider for a fresh one.
+	sessionRefreshTimeout = 15 * time.Second
+	// sessionMaxThrottleWait caps how long a Retry-After is honored; a longer
+	// one fails the call instead of sleeping past the FUSE read deadline.
+	sessionMaxThrottleWait = 15 * time.Second
+	// debridRecoveryWorstCase is the longest one debrid Read/Prime call can
+	// spend failing before it returns a [RecoveryError].
+	debridRecoveryWorstCase = (debridMaxResumes+1)*debridAttemptTimeout +
+		debridMaxResumes*max(sessionResumeBaseDelay+sessionRefreshTimeout, sessionMaxThrottleWait)
+
+	// Usenet keeps its own budget: per-segment backbone failover lives inside
+	// the usenet client, and an open demand-reads a segment that may queue
+	// behind other reads for a connection, so neither the open nor a slow read
+	// is cut short as aggressively as a CDN edge.
+	usenetStallTimeout = 90 * time.Second
+	usenetMaxResumes   = 4
+
 	sessionWindowMin       = 8 << 20
 	sessionWindowMax       = 64 << 20
 	sessionWindowGrowth    = 2
 	sessionResumeBaseDelay = 500 * time.Millisecond
 	// sessionBackoffMaxShift caps the doubling of sessionResumeBaseDelay.
 	sessionBackoffMaxShift = 3
-	// sessionErrorBodyDrain is how much of an error body is read so the
-	// connection can be reused.
-	sessionErrorBodyDrain = 512
 )
 
 // StreamReader is a resilient, seekable byte stream over one remote file.
@@ -70,14 +98,90 @@ type cachedRangeReleaser interface {
 	ReleaseCachedRange(off, length int64)
 }
 
+// FailureReporter is an optional capability of a [StreamReader]: it names the
+// transport failure the stream is currently recovering from, or nil once
+// bytes flow again. A caller that stops waiting on the stream (its own
+// deadline fired) reports it instead of a bare deadline error.
+type FailureReporter interface {
+	LastFailure() error
+}
+
+// RecoveryError is returned by a stream Read or Prime that spent its whole
+// recovery budget: the session already retried, rotated the link where it
+// could, and gave up. Err is the failure that ended it. Callers must not
+// retry it in a loop of their own; that multiplies the attempts past the FUSE
+// read deadline. The next Read on the same stream starts a fresh budget.
+type RecoveryError struct {
+	Err       error
+	Attempts  int
+	Refreshed bool
+}
+
+func (e *RecoveryError) Error() string {
+	rotated := ""
+	if e.Refreshed {
+		rotated = ", link rotated"
+	}
+	return fmt.Sprintf("stream recovery gave up after %d attempt(s)%s: %v", e.Attempts, rotated, e.Err)
+}
+
+func (e *RecoveryError) Unwrap() error { return e.Err }
+
+// RecoverySpent reports whether err comes from a stream that already spent
+// its recovery budget, see [RecoveryError].
+func RecoverySpent(err error) bool {
+	_, spent := errors.AsType[*RecoveryError](err)
+	return spent
+}
+
+var (
+	errStreamStalled = errors.New("stream stalled")
+	errOpenTimedOut  = errors.New("stream open timed out")
+)
+
+// sessionBudget bounds the recovery of one Read/Prime call.
+type sessionBudget struct {
+	// openTimeout bounds one open; zero leaves it to the session context.
+	openTimeout  time.Duration
+	stallTimeout time.Duration
+	maxResumes   int
+}
+
+func debridBudget() sessionBudget {
+	return sessionBudget{
+		openTimeout: debridAttemptTimeout, stallTimeout: debridAttemptTimeout, maxResumes: debridMaxResumes,
+	}
+}
+
+// recovery is the recovery progress of one Read/Prime call.
+type recovery struct {
+	// attempt counts the recoveries made so far in this call.
+	attempt int
+	// refreshed records that the transport rotated the link in this call.
+	refreshed bool
+}
+
 // transport supplies protocol-specific connect and recovery for a session.
 type transport interface {
 	// open returns a body positioned at pos reading toward EOF.
 	open(ctx context.Context, pos int64) (io.ReadCloser, error)
 	// recover reacts to a failed open/read: refresh the link, back off, etc.
 	// A nil return means the session may retry; an error is terminal for the
-	// current Read/Prime call.
-	recover(ctx context.Context, err error, attempt int) error
+	// current Read/Prime call. A transport that rotates the link sets
+	// rec.refreshed.
+	recover(ctx context.Context, err error, rec *recovery) error
+}
+
+// budgeted is implemented by transports whose recovery budget differs from
+// the debrid one.
+type budgeted interface {
+	budget() sessionBudget
+}
+
+// exhaustionReporter is implemented by transports that escalate when a
+// Read/Prime call gives up after recovery.
+type exhaustionReporter interface {
+	exhausted(err error, rec recovery)
 }
 
 type session struct {
@@ -87,12 +191,15 @@ type session struct {
 	size   int64
 
 	idleTimeout  time.Duration
+	openTimeout  time.Duration
 	stallTimeout time.Duration
+	maxResumes   int
 
 	mu         sync.Mutex
 	pos        int64
 	body       io.ReadCloser
-	bodyCancel context.CancelFunc
+	bodyCtx    context.Context
+	bodyCancel context.CancelCauseFunc
 	closed     bool
 	// cacheReleaser follows the most recently opened body. It deliberately
 	// survives a body EOF until the caller has published bytes returned by
@@ -109,11 +216,16 @@ type session struct {
 
 	// stall is the per-read watchdog, also persistent. Its callback must not
 	// take s.mu (it fires while Read holds the lock across body.Read); it
-	// invokes stallCancel, which holds the current body's cancel or a no-op.
-	// A firing that slips past Stop cancels a body whose read already
-	// returned; the next Read takes the resume path.
+	// invokes stallCancel, which holds the current body's cancel or a no-op,
+	// with errStreamStalled as the cause. A firing that slips past Stop
+	// cancels a body whose read already returned; the next Read takes the
+	// resume path.
 	stall       *time.Timer
-	stallCancel atomic.Value // context.CancelFunc, never nil once stored
+	stallCancel atomic.Value // context.CancelCauseFunc, never nil once stored
+
+	// failure is the last failed attempt, cleared when bytes flow again. It
+	// is read without s.mu, which Read holds across blocking body reads.
+	failure atomic.Pointer[error]
 
 	resumes atomic.Int64
 	onRead  func(resumes int64)
@@ -122,10 +234,14 @@ type session struct {
 	releaseOnce sync.Once
 }
 
-func noopCancel() {}
+func noopCancel(error) {}
 
 func newSession(ctx context.Context, t transport, size, offset int64) *session {
 	sctx, cancel := context.WithCancel(ctx)
+	budget := debridBudget()
+	if custom, ok := t.(budgeted); ok {
+		budget = custom.budget()
+	}
 	return &session{
 		ctx:          sctx,
 		cancel:       cancel,
@@ -133,8 +249,18 @@ func newSession(ctx context.Context, t transport, size, offset int64) *session {
 		size:         size,
 		pos:          offset,
 		idleTimeout:  sessionIdleTimeout,
-		stallTimeout: sessionStallTimeout,
+		openTimeout:  budget.openTimeout,
+		stallTimeout: budget.stallTimeout,
+		maxResumes:   budget.maxResumes,
 	}
+}
+
+// LastFailure implements [FailureReporter].
+func (s *session) LastFailure() error {
+	if failed := s.failure.Load(); failed != nil {
+		return *failed
+	}
+	return nil
 }
 
 func (s *session) Size() int64 { return s.size }
@@ -170,31 +296,60 @@ func (s *session) Read(p []byte) (int, error) {
 		s.idle.Stop()
 	}
 
-	for attempt := 0; ; attempt++ {
+	var rec recovery
+	for {
 		if err := s.ctx.Err(); err != nil {
 			return 0, err
 		}
-		var err error
-		if s.body == nil {
-			err = s.connectLocked()
-		}
+		readLimit, err := s.prepareReadLocked()
 		if err == nil {
-			n, done, readErr := s.readAttemptLocked(p)
+			n, done, readErr := s.readAttemptLocked(p, readLimit)
 			if done {
 				return n, readErr
 			}
 			err = readErr
 		}
-		if rerr := s.recoverStep(err, &attempt); rerr != nil {
+		if rerr := s.recoverStep(err, &rec); rerr != nil {
 			return 0, rerr
 		}
 	}
 }
 
-// readAttemptLocked reads once from the open body. done reports that Read
-// returns (n, err) as is; otherwise err goes to recovery.
-func (s *session) readAttemptLocked(p []byte) (int, bool, error) {
-	n, err := s.stallGuardedReadLocked(p)
+// prepareReadLocked ensures s.body is open and returns the stall limit for the
+// upcoming read. A body that is already open gets the full stallTimeout; an
+// attempt that opens a fresh body shares openTimeout across connectLocked and
+// its first read so one attempt never exceeds its budget.
+func (s *session) prepareReadLocked() (time.Duration, error) {
+	if s.body != nil {
+		return s.stallTimeout, nil
+	}
+	var openStarted time.Time
+	if s.openTimeout > 0 {
+		openStarted = time.Now()
+	}
+	if err := s.connectLocked(); err != nil {
+		return 0, err
+	}
+	if s.openTimeout <= 0 {
+		return s.stallTimeout, nil
+	}
+	remaining := s.openTimeout - time.Since(openStarted)
+	if remaining <= 0 {
+		s.closeBodyLocked()
+		return 0, link.NewRetryableError(
+			fmt.Errorf("%w: attempt budget %s exhausted", errStreamStalled, s.openTimeout), "stalled",
+		)
+	}
+	if s.stallTimeout > 0 && s.stallTimeout < remaining {
+		return s.stallTimeout, nil
+	}
+	return remaining, nil
+}
+
+// readAttemptLocked reads once from the open body under limit. done reports
+// that Read returns (n, err) as is; otherwise err goes to recovery.
+func (s *session) readAttemptLocked(p []byte, limit time.Duration) (int, bool, error) {
+	n, err := s.stallGuardedReadLocked(p, limit)
 	if n > len(p) {
 		// Every consumer copies through a buffer sized to len(p); a body
 		// that over-reports makes them slice past it. Drop the body and
@@ -211,24 +366,52 @@ func (s *session) readAttemptLocked(p []byte) (int, bool, error) {
 	return 0, errors.Is(err, io.EOF), err
 }
 
-// stallGuardedReadLocked reads once from the body: if no bytes flow for
-// stallTimeout the body context is cancelled and the read errors.
-func (s *session) stallGuardedReadLocked(p []byte) (int, error) {
-	s.stallCancel.Store(s.bodyCancel)
-	if s.stall == nil {
-		s.stall = time.AfterFunc(s.stallTimeout, s.stallFired)
-	} else {
-		s.stall.Reset(s.stallTimeout)
-	}
+// stallGuardedReadLocked reads once from the body: if no bytes flow for limit
+// the body context is cancelled and the read fails with a stall error instead
+// of the bare cancellation.
+func (s *session) stallGuardedReadLocked(p []byte, limit time.Duration) (int, error) {
+	s.armStallLocked(limit)
 	n, err := s.body.Read(p)
-	s.stall.Stop()
-	s.stallCancel.Store(context.CancelFunc(noopCancel))
-	return n, err
+	return n, s.disarmStallLocked(err, limit)
+}
+
+func (s *session) armStallLocked(limit time.Duration) {
+	if limit <= 0 {
+		return
+	}
+	cancel := s.bodyCancel
+	if cancel == nil {
+		cancel = noopCancel
+	}
+	s.stallCancel.Store(cancel)
+	if s.stall == nil {
+		s.stall = time.AfterFunc(limit, s.stallFired)
+	} else {
+		s.stall.Reset(limit)
+	}
+}
+
+func (s *session) disarmStallLocked(err error, limit time.Duration) error {
+	if limit <= 0 {
+		return err
+	}
+	if s.stall != nil {
+		s.stall.Stop()
+	}
+	s.stallCancel.Store(context.CancelCauseFunc(noopCancel))
+	if err != nil && s.bodyCtx != nil && errors.Is(context.Cause(s.bodyCtx), errStreamStalled) {
+		// The cancellation is the watchdog's, not the caller's: report what
+		// happened. The cancel error is left out of the chain so that nobody
+		// above mistakes the stall for a cancelled read.
+		return link.NewRetryableError(fmt.Errorf("%w: no data for %s", errStreamStalled, limit), "stalled")
+	}
+	return err
 }
 
 // deliveredLocked settles the body after a read that returned bytes: the
 // bytes go to the caller and the next Read deals with any error.
 func (s *session) deliveredLocked(err error) {
+	s.failure.Store(nil)
 	if err != nil {
 		s.closeBodyLocked()
 	} else {
@@ -258,30 +441,46 @@ func (s *session) emptyReadErrLocked(err error) error {
 }
 
 // recoverStep consults the transport about err. It returns nil when the
-// session should retry (counting a resume), or the terminal error.
+// session should retry (counting a resume), or the terminal error: the
+// caller's cancellation as is, anything else as a [RecoveryError].
 //
 // Caller holds s.mu; the lock is released across the transport recovery
-// (link refresh and backoff sleeps can take tens of seconds). The body is
-// always nil at this point, so a Seek landing meanwhile just moves s.pos,
-// which the post-recovery reconnect targets.
-func (s *session) recoverStep(err error, attempt *int) error {
+// (link refresh and backoff sleeps can take seconds). The body is always nil
+// at this point, so a Seek landing meanwhile just moves s.pos, which the
+// post-recovery reconnect targets.
+func (s *session) recoverStep(err error, rec *recovery) error {
 	if cerr := s.ctx.Err(); cerr != nil {
 		return cerr
 	}
-	if *attempt >= sessionMaxResumes {
-		return err
+	s.failure.Store(&err)
+	if rec.attempt >= s.maxResumes {
+		return s.giveUpLocked(err, rec)
 	}
 	s.mu.Unlock()
-	rerr := s.t.recover(s.ctx, err, *attempt)
+	rerr := s.t.recover(s.ctx, err, rec)
 	s.mu.Lock()
 	if s.closed {
 		return os.ErrClosed
 	}
 	if rerr != nil {
-		return rerr
+		if cerr := s.ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return s.giveUpLocked(rerr, rec)
 	}
+	rec.attempt++
 	s.resumes.Add(1)
 	return nil
+}
+
+// giveUpLocked ends a Read/Prime call whose recovery is spent: the transport
+// may escalate (report the item broken), and the caller learns that retrying
+// on top would only repeat what the session already did.
+func (s *session) giveUpLocked(err error, rec *recovery) error {
+	if reporter, ok := s.t.(exhaustionReporter); ok {
+		reporter.exhausted(err, *rec)
+	}
+	return &RecoveryError{Err: err, Attempts: rec.attempt + 1, Refreshed: rec.refreshed}
 }
 
 func (s *session) Prime() error {
@@ -293,7 +492,8 @@ func (s *session) Prime() error {
 	if s.body != nil || s.pos >= s.size {
 		return nil
 	}
-	for attempt := 0; ; attempt++ {
+	var rec recovery
+	for {
 		if err := s.ctx.Err(); err != nil {
 			return err
 		}
@@ -302,7 +502,7 @@ func (s *session) Prime() error {
 			s.armIdleLocked()
 			return nil
 		}
-		if rerr := s.recoverStep(err, &attempt); rerr != nil {
+		if rerr := s.recoverStep(err, &rec); rerr != nil {
 			return rerr
 		}
 	}
@@ -332,7 +532,9 @@ func (s *session) Seek(offset int64, whence int) (int64, error) {
 		return next, nil
 	}
 	if s.body != nil && next > s.pos && next-s.pos <= sessionSeekDiscardMax {
-		if _, err := io.CopyN(io.Discard, s.body, next-s.pos); err != nil {
+		if err := s.discardLocked(next - s.pos); err != nil {
+			// A stalled or failed discard drops the body; the next Read
+			// reopens at next.
 			s.closeBodyLocked()
 		}
 	} else {
@@ -340,6 +542,19 @@ func (s *session) Seek(offset int64, whence int) (int64, error) {
 	}
 	s.pos = next
 	return next, nil
+}
+
+// discardLocked skips n bytes of the open body under the stall watchdog,
+// bounded by sessionSeekDiscardTimeout, so a stalled edge cannot hold a Seek
+// until the caller's own deadline.
+func (s *session) discardLocked(n int64) error {
+	limit := s.stallTimeout
+	if limit <= 0 || limit > sessionSeekDiscardTimeout {
+		limit = sessionSeekDiscardTimeout
+	}
+	s.armStallLocked(limit)
+	_, err := io.CopyN(io.Discard, s.body, n)
+	return s.disarmStallLocked(err, limit)
 }
 
 func (s *session) Close() error {
@@ -381,18 +596,37 @@ func (s *session) bindClose(onClose func()) {
 	context.AfterFunc(s.ctx, s.release)
 }
 
+// connectLocked opens the body at s.pos. A watchdog bounds the open (link
+// resolve, connect, response headers) by openTimeout, so a blackholed edge
+// fails the attempt with a typed timeout instead of hanging until the
+// caller's own deadline.
 func (s *session) connectLocked() error {
-	bctx, cancel := context.WithCancel(s.ctx)
+	bctx, cancel := context.WithCancelCause(s.ctx)
+	var watchdog *time.Timer
+	if s.openTimeout > 0 {
+		watchdog = time.AfterFunc(s.openTimeout, func() { cancel(errOpenTimedOut) })
+	}
 	body, err := s.t.open(bctx, s.pos)
+	if watchdog != nil && !watchdog.Stop() {
+		// The watchdog fired: whatever open returned is a casualty of it.
+		if body != nil {
+			_ = body.Close()
+		}
+		cancel(nil)
+		if cerr := s.ctx.Err(); cerr != nil {
+			return cerr
+		}
+		return link.NewRetryableError(fmt.Errorf("%w after %s", errOpenTimedOut, s.openTimeout), "open_timeout")
+	}
 	if err != nil {
-		cancel()
+		cancel(nil)
 		return err
 	}
 	s.body = body
 	if releaser, ok := body.(cachedRangeReleaser); ok {
 		s.cacheReleaser = releaser
 	}
-	s.bodyCancel = cancel
+	s.bodyCtx, s.bodyCancel = bctx, cancel
 	return nil
 }
 
@@ -402,17 +636,17 @@ func (s *session) closeBodyLocked() {
 		s.body = nil
 	}
 	if s.bodyCancel != nil {
-		s.bodyCancel()
+		s.bodyCancel(nil)
 		s.bodyCancel = nil
 	}
 }
 
 // stallFired runs on the timer goroutine while a Read may be holding s.mu
 // across a blocking body read — so it must not lock; it only cancels the
-// current body context (or no-ops).
+// current body context (or no-ops), naming the stall as the cause.
 func (s *session) stallFired() {
-	if c, ok := s.stallCancel.Load().(context.CancelFunc); ok && c != nil {
-		c()
+	if c, ok := s.stallCancel.Load().(context.CancelCauseFunc); ok && c != nil {
+		c(errStreamStalled)
 	}
 }
 
@@ -443,8 +677,12 @@ type httpTransport struct {
 	client  *http.Client
 	getLink func(ctx context.Context) (Link, error)
 	refresh func(ctx context.Context, bad Link, cause *link.Error) error
-	size    int64
-	window  int64
+	// onBroken reports the item for repair once streaming it is hopeless:
+	// recovery ran out after a rotated link, or the provider refused a fresh
+	// one for good. The library rate-limits it per item.
+	onBroken func()
+	size     int64
+	window   int64
 
 	mu   sync.Mutex
 	last Link
@@ -556,8 +794,11 @@ func (t *httpTransport) openRangeWithLink(
 		return nil, link.NewPermanentError(
 			fmt.Errorf("server ignored range request at offset %d", pos), "no_range_support")
 	default:
+		// Classify from the status line and headers alone. The error body
+		// is closed unread: a CDN that stalls it must not hold the open
+		// past its watchdog and turn a 429 Retry-After or an X-Error code
+		// into a retryable timeout.
 		status, header := resp.StatusCode, resp.Header
-		_, _ = io.CopyN(io.Discard, resp.Body, sessionErrorBodyDrain)
 		_ = resp.Body.Close()
 		if code := header.Get("X-Error"); code != "" {
 			return nil, link.ErrorCodeToLinkError(code)
@@ -566,8 +807,13 @@ func (t *httpTransport) openRangeWithLink(
 	}
 }
 
-func (t *httpTransport) recover(ctx context.Context, err error, attempt int) error {
-	if customErr, ok := errors.AsType[*customerror.Error](err); ok && customErr.IsPermanent() {
+// recover reacts to a failed attempt. A transient failure (timeout, stall,
+// reset, 5xx) earns one retry of the same URL, which rides out a dropped
+// connection or a one-off edge hiccup; a second one rotates the link instead
+// of hammering an edge that may be dead, so the provider either hands out a
+// working edge or says the file is gone.
+func (t *httpTransport) recover(ctx context.Context, err error, rec *recovery) error {
+	if permanent(err) {
 		return err
 	}
 	lerr := link.GetLinkError(err)
@@ -575,28 +821,75 @@ func (t *httpTransport) recover(ctx context.Context, err error, attempt int) err
 		lerr = link.ClassifyTransportError(err)
 	}
 	switch {
-	case lerr.IsPermanent():
-		return err
 	case lerr.ShouldBackoff():
 		if lerr.RetryAfter > sessionMaxThrottleWait {
 			return err
 		}
 		wait := lerr.RetryAfter
 		if wait <= 0 {
-			wait = sessionBackoff(attempt)
+			wait = sessionBackoff(rec.attempt)
 		}
 		return sleepCtx(ctx, wait)
 	case lerr.ShouldRefetch(), lerr.ShouldDisableAccount():
-		t.mu.Lock()
-		bad := t.last
-		t.mu.Unlock()
-		if bad.URL == "" {
-			return nil // nothing to invalidate; next open re-fetches
+		return t.rotate(ctx, lerr, rec)
+	case rec.attempt == 0:
+		return sleepCtx(ctx, sessionBackoff(rec.attempt))
+	default:
+		if serr := sleepCtx(ctx, sessionBackoff(rec.attempt)); serr != nil {
+			return serr
 		}
-		return t.refresh(ctx, bad, lerr)
-	default: // retryable: same link, short backoff
-		return sleepCtx(ctx, sessionBackoff(attempt))
+		return t.rotate(ctx, lerr, rec)
 	}
+}
+
+// rotate rejects the link that failed and asks for a fresh one, within
+// sessionRefreshTimeout. A refusal that is final reports the item broken and
+// ends the call; a transient one does not, since the next open asks again.
+func (t *httpTransport) rotate(ctx context.Context, cause *link.Error, rec *recovery) error {
+	t.mu.Lock()
+	bad := t.last
+	t.mu.Unlock()
+	if bad.URL == "" {
+		return nil // nothing to invalidate; next open re-fetches
+	}
+	rctx, cancel := context.WithTimeout(ctx, sessionRefreshTimeout)
+	defer cancel()
+	err := t.refresh(rctx, bad, cause)
+	switch {
+	case err == nil:
+		rec.refreshed = true
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case permanent(err):
+		t.broken()
+		return err
+	default:
+		return nil
+	}
+}
+
+// exhausted implements exhaustionReporter: a call that ran out of recovery
+// even on a rotated link means the item no longer streams.
+func (t *httpTransport) exhausted(_ error, rec recovery) {
+	if rec.refreshed {
+		t.broken()
+	}
+}
+
+func (t *httpTransport) broken() {
+	if t.onBroken != nil {
+		t.onBroken()
+	}
+}
+
+// permanent reports whether err is a confirmed, final refusal.
+func permanent(err error) bool {
+	if customErr, ok := errors.AsType[*customerror.Error](err); ok && customErr.IsPermanent() {
+		return true
+	}
+	lerr := link.GetLinkError(err)
+	return lerr != nil && lerr.IsPermanent()
 }
 
 // usenetTransport serves a session body by pulling directly from a usenet
@@ -702,17 +995,17 @@ func (t *usenetTransport) open(ctx context.Context, pos int64) (io.ReadCloser, e
 	}, nil
 }
 
-func (t *usenetTransport) recover(ctx context.Context, err error, attempt int) error {
-	if t.markArticleNotFound(err) {
+func (t *usenetTransport) recover(ctx context.Context, err error, rec *recovery) error {
+	if t.markArticleNotFound(err) || permanent(err) {
 		return err
 	}
-	if customErr, ok := errors.AsType[*customerror.Error](err); ok && customErr.IsPermanent() {
-		return err
-	}
-	if lerr := link.GetLinkError(err); lerr != nil && lerr.IsPermanent() {
-		return err
-	}
-	return sleepCtx(ctx, sessionBackoff(attempt))
+	return sleepCtx(ctx, sessionBackoff(rec.attempt))
+}
+
+// budget implements budgeted: a Usenet open performs a segment read that may
+// queue for a connection, so it is not cut short like a CDN open.
+func (t *usenetTransport) budget() sessionBudget {
+	return sessionBudget{stallTimeout: usenetStallTimeout, maxResumes: usenetMaxResumes}
 }
 
 func (t *usenetTransport) markArticleNotFound(err error) bool {

@@ -625,8 +625,8 @@ func (t *scriptedTransport) open(ctx context.Context, pos int64) (io.ReadCloser,
 	return t.openFn(ctx, pos)
 }
 
-func (t *scriptedTransport) recover(ctx context.Context, err error, attempt int) error {
-	return t.recoverFn(ctx, err, attempt)
+func (t *scriptedTransport) recover(ctx context.Context, err error, rec *recovery) error {
+	return t.recoverFn(ctx, err, rec.attempt)
 }
 
 // A provider's 404 for the link is final: the session asks once, not once per resume.

@@ -22,6 +22,10 @@ const (
 	defaultLinkLifetime = 72 * time.Hour
 	accountRest         = time.Hour
 	maxHeldLinks        = 8192
+	// linkResolveTimeout bounds one shared link-resolution flight (poll and
+	// unrestrict) so a hung provider call cannot strand the flight key after
+	// its callers time out.
+	linkResolveTimeout = sessionRefreshTimeout
 )
 
 type LinkAccount struct {
@@ -113,7 +117,9 @@ func (l *Links) Get(ctx context.Context, entry *Entry, file store.LibraryFileSna
 		if known, found := l.known(key); found {
 			return known, nil
 		}
-		return l.resolve(ctx, key, entry, file)
+		resolveCtx, cancel := context.WithTimeout(ctx, linkResolveTimeout)
+		defer cancel()
+		return l.resolve(resolveCtx, key, entry, file)
 	})
 	return resolved, err
 }

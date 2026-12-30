@@ -95,7 +95,9 @@ func (f *DirectStreamFile) ReadAtContext(ctx context.Context, p []byte, off int6
 				return n, nil
 			}
 		}
-		if isPermanentReadError(err) {
+		// A session that spent its recovery budget already retried and
+		// rotated the link; reopening would run that whole cycle again.
+		if isPermanentReadError(err) || library.RecoverySpent(err) {
 			return 0, err
 		}
 		lastErr = err

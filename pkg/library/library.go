@@ -25,6 +25,9 @@ const (
 	reloadRetry         = 5 * time.Second
 	maxPreviewSamples   = 20
 	defaultPreviewCount = 5
+	// brokenReportRest is how long an item reported broken is not reported
+	// again, however many of its reads fail meanwhile.
+	brokenReportRest = 5 * time.Minute
 )
 
 var ErrNotFound = errors.New("the library has no such entry")
@@ -61,6 +64,7 @@ type Library struct {
 	news    <-chan runtime.LibraryChange
 	cancel  func()
 	streams streams
+	reports brokenReports
 
 	writing sync.Mutex
 	current atomic.Pointer[index]

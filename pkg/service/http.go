@@ -18,21 +18,31 @@ import (
 )
 
 const (
+	// The stream transport's own timeouts sit inside the library session's
+	// per-attempt open budget (20s, see pkg/library), so a dead edge fails an
+	// attempt with the transport's specific error (TLS handshake timeout,
+	// timeout awaiting response headers) before the session's watchdog has to
+	// cut it, and the session still has room to retry and rotate the link
+	// within the FUSE read deadline.
 	streamDialTimeout         = 5 * time.Second
 	streamKeepAlive           = 30 * time.Second
 	streamTLSSessionCacheSize = 200
-	streamTLSHandshakeTimeout = 20 * time.Second
+	streamTLSHandshakeTimeout = 10 * time.Second
 	streamMaxIdleConns        = 1000
 	streamMaxConnsPerHost     = 500
-	streamAnswerTimeout       = 30 * time.Second
+	streamAnswerTimeout       = 15 * time.Second
 	streamIdleConnTimeout     = 120 * time.Second
 	streamMaxHeaderBytes      = 1 << 20
 	streamWriteBufferSize     = 32 << 10
 	streamReadBufferSize      = 256 << 10
 
-	speedTestDownloadTimeout = 60 * time.Second
-	maxSpeedTestRedirects    = 5
-	speedTestMaxIdlePerHost  = 4
+	// The speed test is not bound by the FUSE read deadline, so it keeps the
+	// transport timeouts it always had instead of the tighter streaming ones.
+	speedTestTLSHandshakeTimeout = 20 * time.Second
+	speedTestAnswerTimeout       = 30 * time.Second
+	speedTestDownloadTimeout     = 60 * time.Second
+	maxSpeedTestRedirects        = 5
+	speedTestMaxIdlePerHost      = 4
 )
 
 func streamingClient(base *tls.Config, limiter *bandwidth.Limiter) *http.Client {
@@ -67,12 +77,12 @@ func speedTestDownloadClient(base *tls.Config, limiter *bandwidth.Limiter, proxy
 	}
 	transport := &http.Transport{
 		TLSClientConfig:        clientTLS,
-		TLSHandshakeTimeout:    streamTLSHandshakeTimeout,
+		TLSHandshakeTimeout:    speedTestTLSHandshakeTimeout,
 		MaxIdleConnsPerHost:    speedTestMaxIdlePerHost,
 		IdleConnTimeout:        streamIdleConnTimeout,
 		DialContext:            dialer.DialContext,
 		MaxResponseHeaderBytes: streamMaxHeaderBytes,
-		ResponseHeaderTimeout:  streamAnswerTimeout,
+		ResponseHeaderTimeout:  speedTestAnswerTimeout,
 		ForceAttemptHTTP2:      true,
 	}
 	switch {

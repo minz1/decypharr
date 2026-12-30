@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
@@ -131,4 +133,70 @@ func TestAnAccountProblemKeepsTheLocator(t *testing.T) {
 	if states[1].Disabled || !states[1].InUse || states[1].LinksCount != 1 {
 		t.Fatalf("states[1] = %+v, want disabled=false in_use=true links=1", states[1])
 	}
+}
+
+type blockingOwner struct {
+	polls     atomic.Int32
+	firstDone chan struct{}
+	locator   string
+}
+
+func (o *blockingOwner) Poll(ctx context.Context, placement outcome.PlacementContext) provider.PollResult {
+	if o.polls.Add(1) == 1 {
+		<-ctx.Done()
+		close(o.firstDone)
+		return provider.PollResult{Observation: outcome.TransientError(placement, ctx.Err().Error())}
+	}
+	filesJSON, err := provider.EncodeFiles([]provider.File{{Name: testFile, Path: testFile, Size: 10, Link: o.locator}})
+	if err != nil {
+		return provider.PollResult{Observation: outcome.TransientError(placement, err.Error())}
+	}
+	return provider.PollResult{Observation: outcome.Ready(placement), FilesJSON: filesJSON}
+}
+
+// Fix #7: a hung provider poll in a detached shared flight must time out at
+// linkResolveTimeout instead of stranding the flight key forever after its
+// first caller times out.
+func TestHungProviderPollDoesNotStrandSharedLinkFlight(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		downloads := &fakeResolver{name: "rd", answer: readyAt("http://cdn")}
+		links := linksOf(nil, downloads)
+		owner := &blockingOwner{firstDone: make(chan struct{}), locator: "fresh"}
+		links.owners["rd"] = owner
+
+		item := torrentItem("hash1", "Movie", "rd", "1")
+		item.Placements[0].FilesJSON = "" // force Poll
+		entry := NewEntry(item)
+		file := fileOf(t, entry)
+
+		begin := time.Now()
+		const callerTimeout = 5 * time.Second
+		caller1Ctx, cancel := context.WithTimeout(t.Context(), callerTimeout)
+		defer cancel()
+
+		_, err := links.Get(caller1Ctx, entry, file)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("caller 1 = %v, want context.DeadlineExceeded", err)
+		}
+		if elapsed := time.Since(begin); elapsed != callerTimeout {
+			t.Fatalf("caller 1 returned after %s, want %s", elapsed, callerTimeout)
+		}
+
+		// The shared flight survives caller 1's timeout, then terminates on its
+		// own bounded linkResolveTimeout instead of hanging forever.
+		<-owner.firstDone
+		if elapsed := time.Since(begin); elapsed != linkResolveTimeout {
+			t.Fatalf("hung flight ended after %s, want %s", elapsed, linkResolveTimeout)
+		}
+		synctest.Wait()
+
+		got, err := links.Get(t.Context(), entry, file)
+		if err != nil || got.URL != "http://cdn/fresh" {
+			t.Fatalf("caller 2 = %q, %v; want http://cdn/fresh", got.URL, err)
+		}
+		if polls := owner.polls.Load(); polls != 2 {
+			t.Errorf("owner polls = %d, want 2", polls)
+		}
+	})
 }

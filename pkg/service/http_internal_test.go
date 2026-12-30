@@ -36,3 +36,29 @@ func TestAStreamRequestThatIsNeverAnsweredTimesOut(t *testing.T) {
 		}
 	})
 }
+
+// The speed test is not bound by the FUSE read deadline: it keeps its original
+// 20s handshake and 30s answer timeouts, while streaming stays at 10s and 15s.
+func TestTheSpeedTestKeepsItsOwnTransportTimeouts(t *testing.T) {
+	t.Parallel()
+	client := speedTestDownloadClient(nil, nil, "")
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("speed test transport is a %T, want *http.Transport", client.Transport)
+	}
+	if got, want := transport.TLSHandshakeTimeout, 20*time.Second; got != want {
+		t.Errorf("speed test TLS handshake timeout = %s, want %s", got, want)
+	}
+	if got, want := transport.ResponseHeaderTimeout, 30*time.Second; got != want {
+		t.Errorf("speed test answer timeout = %s, want %s", got, want)
+	}
+
+	streaming := streamingTransport(&tls.Config{MinVersion: tls.VersionTLS12})
+	defer streaming.CloseIdleConnections()
+	if got, want := streaming.TLSHandshakeTimeout, 10*time.Second; got != want {
+		t.Errorf("streaming TLS handshake timeout = %s, want %s", got, want)
+	}
+	if got, want := streaming.ResponseHeaderTimeout, 15*time.Second; got != want {
+		t.Errorf("streaming answer timeout = %s, want %s", got, want)
+	}
+}
