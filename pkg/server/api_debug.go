@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,11 @@ import (
 	"github.com/sirrobot01/decypharr/internal/task/keyed"
 	"github.com/sirrobot01/decypharr/internal/utils"
 	"github.com/sirrobot01/decypharr/pkg/service"
+)
+
+const (
+	defaultOutboxLimit = 100
+	maxOutboxLimit     = 500
 )
 
 type debugTask struct {
@@ -92,14 +98,43 @@ type outboxView struct {
 	UpdatedAt time.Time         `json:"updated_at"`
 }
 
-func (s *Server) handleDebugOutbox(w http.ResponseWriter, r *http.Request) {
+func parseOutboxFilter(r *http.Request) (store.OutboxFilter, string) {
+	query := r.URL.Query()
 	filter := store.OutboxFilter{
-		GrabID: r.URL.Query().Get("grab_id"), ItemID: r.URL.Query().Get("item_id"),
+		GrabID: query.Get("grab_id"),
+		ItemID: query.Get("item_id"),
+		Limit:  defaultOutboxLimit,
 	}
-	for state := range strings.FieldsSeq(r.URL.Query().Get("state")) {
+	for state := range strings.FieldsSeq(query.Get("state")) {
 		filter.States = append(filter.States, store.IntentState(state))
 	}
-	held, err := s.service.Runtime.OutboxIntents(r.Context(), filter)
+	for kind := range strings.FieldsSeq(query.Get("kind")) {
+		filter.Kinds = append(filter.Kinds, grab.IntentKind(kind))
+	}
+	if rawLimit := strings.TrimSpace(query.Get("limit")); rawLimit != "" {
+		limit, err := strconv.Atoi(rawLimit)
+		if err != nil || limit <= 0 {
+			return store.OutboxFilter{}, "limit must be a positive integer"
+		}
+		filter.Limit = min(limit, maxOutboxLimit)
+	}
+	if rawOffset := strings.TrimSpace(query.Get("offset")); rawOffset != "" {
+		offset, err := strconv.Atoi(rawOffset)
+		if err != nil || offset < 0 {
+			return store.OutboxFilter{}, "offset must be a non-negative integer"
+		}
+		filter.Offset = offset
+	}
+	return filter, ""
+}
+
+func (s *Server) handleDebugOutbox(w http.ResponseWriter, r *http.Request) {
+	filter, badParam := parseOutboxFilter(r)
+	if badParam != "" {
+		s.sendJSONError(w, badParam, http.StatusBadRequest)
+		return
+	}
+	held, total, err := s.service.Runtime.OutboxIntentsPage(r.Context(), filter)
 	if err != nil {
 		s.sendJSONError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -113,6 +148,9 @@ func (s *Server) handleDebugOutbox(w http.ResponseWriter, r *http.Request) {
 			NextAt: owed.NextAttemptAt, LastError: owed.LastError, CreatedAt: owed.CreatedAt, UpdatedAt: owed.UpdatedAt,
 		})
 	}
+	w.Header().Set("X-Total-Count", strconv.Itoa(total))
+	w.Header().Set("X-Limit", strconv.Itoa(filter.Limit))
+	w.Header().Set("X-Offset", strconv.Itoa(filter.Offset))
 	utils.JSONResponse(w, out, http.StatusOK)
 }
 

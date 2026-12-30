@@ -21,7 +21,8 @@ const (
 	schemaV1       = 1
 	schemaV2       = 2
 	schemaV3       = 3
-	SchemaVersion  = schemaV3
+	schemaV4       = 4
+	SchemaVersion  = schemaV4
 	ApplicationID  = 0x44435033 // "DCP3"
 	schemaVersion  = SchemaVersion
 	applicationID  = ApplicationID
@@ -197,7 +198,7 @@ func initialized(ctx context.Context, tx *sql.Tx) (int, error) {
 			return 0, fmt.Errorf("not a decypharr database: no schema version, but it holds %q", present)
 		}
 		return 0, nil
-	case schemaV1, schemaV2, schemaVersion:
+	case schemaV1, schemaV2, schemaV3, schemaVersion:
 		if appID != applicationID {
 			return 0, fmt.Errorf("not a decypharr database: application id 0x%x is not 0x%x", appID, applicationID)
 		}
@@ -351,6 +352,11 @@ func runMigrations(ctx context.Context, tx *sql.Tx, version int) error {
 			return err
 		}
 	}
+	if version < schemaV4 {
+		if err := migrateV3ToV4(ctx, tx); err != nil {
+			return err
+		}
+	}
 	return verifyForeignKeys(ctx, tx)
 }
 
@@ -428,6 +434,80 @@ CREATE INDEX idx_grabs_lookup_key ON grabs(lookup_key);
 CREATE INDEX idx_grabs_phase ON grabs(phase);`
 	if _, err := tx.ExecContext(ctx, rebuildGrabs); err != nil {
 		return fmt.Errorf("migrate grabs to v3: %w", err)
+	}
+	return nil
+}
+
+func migrateV3ToV4(ctx context.Context, tx *sql.Tx) error {
+	for _, column := range []struct {
+		name string
+		ddl  string
+	}{
+		{"broken", `ALTER TABLE library_files ADD COLUMN broken INTEGER NOT NULL DEFAULT 0 CHECK (broken IN (0, 1))`},
+		{"broken_reason", `ALTER TABLE library_files ADD COLUMN broken_reason TEXT NOT NULL DEFAULT ''`},
+		{
+			"reacquire_requested_at_ns",
+			`ALTER TABLE library_files ADD COLUMN reacquire_requested_at_ns INTEGER NOT NULL DEFAULT 0 ` +
+				`CHECK (reacquire_requested_at_ns >= 0)`,
+		},
+	} {
+		present, err := hasColumn(ctx, tx, "library_files", column.name)
+		if err != nil {
+			return fmt.Errorf("inspect library_files columns: %w", err)
+		}
+		if !present {
+			if _, err = tx.ExecContext(ctx, column.ddl); err != nil {
+				return fmt.Errorf("migrate library_files (%s) to v4: %w", column.name, err)
+			}
+		}
+	}
+	const backfillFiles = `
+WITH ranked AS (
+    SELECT
+        oi.item_id,
+        oi.payload_json ->> '$.file_id' AS file_id,
+        coalesce(oi.payload_json ->> '$.reason', '') AS broken_reason,
+        CASE WHEN oi.created_at_ns > 0 THEN oi.created_at_ns ELSE max(oi.updated_at_ns, 1) END AS requested_at_ns,
+        ROW_NUMBER() OVER (
+            PARTITION BY oi.item_id, oi.payload_json ->> '$.file_id'
+            ORDER BY oi.created_at_ns DESC, oi.id DESC
+        ) AS rn
+    FROM outbox_intents oi
+    JOIN library_items li ON li.id = oi.item_id AND li.bad != 0
+    WHERE oi.kind = 'arr_reacquire'
+      AND oi.payload_json ->> '$.file_id' IS NOT NULL
+      AND oi.payload_json ->> '$.file_id' != ''
+      AND coalesce(oi.payload_json ->> '$.recovered', 0) = 0
+)
+UPDATE library_files
+SET broken = 1,
+    broken_reason = ranked.broken_reason,
+    reacquire_requested_at_ns = ranked.requested_at_ns
+FROM ranked
+WHERE ranked.rn = 1
+  AND library_files.deleted = 0
+  AND library_files.item_id = ranked.item_id
+  AND library_files.file_id = ranked.file_id`
+	if _, err := tx.ExecContext(ctx, backfillFiles); err != nil {
+		return fmt.Errorf("backfill library_files health to v4: %w", err)
+	}
+	const backfillLegacyBad = `
+WITH legacy_bad AS MATERIALIZED (
+    SELECT li.id
+    FROM library_items li
+    WHERE li.bad != 0
+      AND NOT EXISTS (
+          SELECT 1
+          FROM library_files lf
+          WHERE lf.item_id = li.id AND lf.deleted = 0 AND lf.broken != 0
+      )
+)
+UPDATE library_files
+SET broken = 1
+WHERE deleted = 0
+  AND item_id IN (SELECT id FROM legacy_bad)`
+	if _, err := tx.ExecContext(ctx, backfillLegacyBad); err != nil {
+		return fmt.Errorf("backfill legacy bad library_files to v4: %w", err)
 	}
 	return nil
 }

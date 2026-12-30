@@ -191,6 +191,11 @@ func TestEveryOperationReportsAClosedStore(t *testing.T) {
 		"GetIntent":             func() error { _, _, e := s.GetIntent(ctx, 1); return e },
 		"ArrFailStillCurrent":   func() error { _, e := s.ArrFailStillCurrent(ctx, 1); return e },
 		"ListIntents":           func() error { _, e := s.ListIntents(ctx, OutboxFilter{}); return e },
+		"CountIntents":          func() error { _, e := s.CountIntents(ctx, OutboxFilter{}); return e },
+		"PruneTerminalIntents": func() error {
+			_, e := s.PruneTerminalIntents(ctx, PruneIntentsParams{DoneBefore: now})
+			return e
+		},
 		"RecordBreakerSighting": func() error { _, e := s.RecordBreakerSighting(ctx, BreakerSighting{}); return e },
 		"ListBreakerSightings":  func() error { _, e := s.ListBreakerSightings(ctx, "b", now); return e },
 		"MarkUnreferenced":      func() error { _, e := s.MarkUnreferenced(ctx, "i", now); return e },

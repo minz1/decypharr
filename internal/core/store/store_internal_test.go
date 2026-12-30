@@ -269,7 +269,7 @@ func TestOpenRefusesAnUnrelatedDatabaseUntouched(t *testing.T) {
 		"app id only":   {[]string{"PRAGMA application_id = 42"}, "application id 0x2a"},
 		"our version":   {[]string{"CREATE TABLE movies (id)", "PRAGMA user_version = 1"}, "application id 0x0"},
 		"old schema":    {[]string{Schema(), "PRAGMA user_version = 1"}, "application id 0x0"},
-		"later version": {[]string{"CREATE TABLE grabs (id)", "PRAGMA user_version = 4"}, "schema version 4 is not 3"},
+		"later version": {[]string{"CREATE TABLE grabs (id)", "PRAGMA user_version = 5"}, "schema version 5 is not 4"},
 		"one table missing": {
 			[]string{Schema(), "DROP TABLE prune_ledger", setAppID, "PRAGMA user_version = 1"},
 			`["prune_ledger"] are missing`,
@@ -300,6 +300,14 @@ func TestOpenRefusesAnUnrelatedDatabaseUntouched(t *testing.T) {
 	}
 }
 
+func dropV4FileColumns() []string {
+	return []string{
+		"ALTER TABLE library_files DROP COLUMN broken",
+		"ALTER TABLE library_files DROP COLUMN broken_reason",
+		"ALTER TABLE library_files DROP COLUMN reacquire_requested_at_ns",
+	}
+}
+
 func TestOpenMigratesV1DatabaseToCurrentAndRecoversOutbox(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "v1.db")
@@ -310,9 +318,10 @@ func TestOpenMigratesV1DatabaseToCurrentAndRecoversOutbox(t *testing.T) {
 		"'articles_missing', 'provider_rejected'",
 		1,
 	)
-	raw := rawFile(t, path,
-		v1Schema,
-		"ALTER TABLE outbox_intents DROP COLUMN checkpoint_json",
+	statements := append(
+		[]string{v1Schema, "ALTER TABLE outbox_intents DROP COLUMN checkpoint_json"},
+		dropV4FileColumns()...)
+	statements = append(statements,
 		setAppID,
 		"PRAGMA user_version = 1",
 		`INSERT INTO outbox_intents (
@@ -321,12 +330,16 @@ func TestOpenMigratesV1DatabaseToCurrentAndRecoversOutbox(t *testing.T) {
 		) VALUES ('dir_cleanup', 'dir_cleanup:g1', 'local', 'g1',
 			'{"kind":"dir_cleanup","grab_id":"g1","download_dir":"/tmp/x"}', 'running', 1, 0, 1, 1)`,
 	)
+	raw := rawFile(t, path, statements...)
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)
 	}
 	s := openFile(t, path)
-	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"3"}) {
-		t.Fatalf("user_version = %q, want [3]", got)
+	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"4"}) {
+		t.Fatalf("user_version = %q, want [4]", got)
+	}
+	if fk := column(t, s.db, "PRAGMA foreign_key_check"); len(fk) != 0 {
+		t.Fatalf("foreign_key_check = %q, want empty", fk)
 	}
 	recovered, err := s.RecoverRunningIntents(t.Context(), time.Now().UTC())
 	if err != nil {
@@ -337,7 +350,7 @@ func TestOpenMigratesV1DatabaseToCurrentAndRecoversOutbox(t *testing.T) {
 	}
 }
 
-func TestOpenMigratesV2DatabaseToV3AndAcceptsContentRejected(t *testing.T) {
+func TestOpenMigratesV2DatabaseToCurrentAndAcceptsContentRejected(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "v2.db")
 	setAppID := fmt.Sprintf("PRAGMA application_id = %d", applicationID)
@@ -347,11 +360,9 @@ func TestOpenMigratesV2DatabaseToV3AndAcceptsContentRejected(t *testing.T) {
 		"'articles_missing', 'provider_rejected'",
 		1,
 	)
-	raw := rawFile(t, path,
-		v2Schema,
-		setAppID,
-		"PRAGMA user_version = 2",
-	)
+	statements := append([]string{v2Schema}, dropV4FileColumns()...)
+	statements = append(statements, setAppID, "PRAGMA user_version = 2")
+	raw := rawFile(t, path, statements...)
 	var seed []entry
 	for _, item := range validRows() {
 		if item.table == "grabs" || item.table == "placements" {
@@ -366,22 +377,203 @@ func TestOpenMigratesV2DatabaseToV3AndAcceptsContentRejected(t *testing.T) {
 	}
 
 	s := openFile(t, path)
-	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"3"}) {
-		t.Fatalf("user_version = %q, want [3]", got)
+	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"4"}) {
+		t.Fatalf("user_version = %q, want [4]", got)
+	}
+	if fk := column(t, s.db, "PRAGMA foreign_key_check"); len(fk) != 0 {
+		t.Fatalf("foreign_key_check = %q, want empty", fk)
 	}
 	if got := column(t, s.db, "SELECT id FROM grabs"); !slices.Equal(got, []string{"g"}) {
-		t.Fatalf("grabs after v2->v3 migration = %q, want [g]", got)
+		t.Fatalf("grabs after v2->v4 migration = %q, want [g]", got)
 	}
 	if got := column(t, s.db, "SELECT provider_torrent_id FROM placements"); !slices.Equal(got, []string{"ABC"}) {
-		t.Fatalf("placements after v2->v3 migration = %q, want [ABC]", got)
+		t.Fatalf("placements after v2->v4 migration = %q, want [ABC]", got)
 	}
 	if err := update(t, s, "grabs.failure_verdict", "content_rejected"); err != nil {
-		t.Fatalf("update grabs.failure_verdict = content_rejected after v2->v3 migration: %v", err)
+		t.Fatalf("update grabs.failure_verdict = content_rejected after v2->v4 migration: %v", err)
 	}
 	// Verify foreign keys remain enforced after migration.
 	if _, err := s.db.ExecContext(t.Context(),
 		"UPDATE grabs SET active_attempt_id = 999 WHERE id = 'g'"); err == nil {
-		t.Error("foreign keys were not enforced after v2->v3 migration")
+		t.Error("foreign keys were not enforced after v2->v4 migration")
+	}
+}
+
+func TestOpenMigratesV3DatabaseToV4AndBackfillsBrokenFiles(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "v3.db")
+	setAppID := fmt.Sprintf("PRAGMA application_id = %d", applicationID)
+	statements := append([]string{Schema()}, dropV4FileColumns()...)
+	statements = append(statements,
+		setAppID,
+		"PRAGMA user_version = 3",
+		`INSERT INTO library_items (
+			id, protocol, name, category, mount_path, nzb_meta_id, bad, created_at_ns, updated_at_ns
+		) VALUES
+			('bad-item', 'nzb', 'BadShow', 'tv', '/mnt/BadShow', 'm1', 1, 100, 100),
+			('good-item', 'nzb', 'GoodShow', 'tv', '/mnt/GoodShow', 'm2', 0, 100, 100),
+			('legacy-bad', 'nzb', 'LegacyBad', 'tv', '/mnt/LegacyBad', 'm3', 1, 100, 100)`,
+		`INSERT INTO library_files (file_id, item_id, name, rel_path, size_bytes, deleted) VALUES
+			('f-broken', 'bad-item', 'e1.mkv', 'e1.mkv', 10, 0),
+			('f-recovered', 'bad-item', 'e2.mkv', 'e2.mkv', 10, 0),
+			('f-deleted', 'bad-item', 'e3.mkv', 'e3.mkv', 10, 1),
+			('f-other-kind', 'bad-item', 'e4.mkv', 'e4.mkv', 10, 0),
+			('f-healthy', 'good-item', 'g1.mkv', 'g1.mkv', 10, 0),
+			('f-legacy-1', 'legacy-bad', 'l1.mkv', 'l1.mkv', 10, 0),
+			('f-legacy-2', 'legacy-bad', 'l2.mkv', 'l2.mkv', 10, 0),
+			('f-legacy-del', 'legacy-bad', 'l3.mkv', 'l3.mkv', 10, 1)`,
+		`INSERT INTO outbox_intents (
+			kind, dedupe_key, target_bucket, item_id, payload_json, state,
+			attempts, next_attempt_ns, created_at_ns, updated_at_ns
+		) VALUES
+			('arr_reacquire', 'arr_reacquire:bad-item:f-broken:r1', 'sonarr:usenet', 'bad-item',
+				'{"kind":"arr_reacquire","item_id":"bad-item","file_id":"f-broken","occurrence":"r1","arr":"sonarr","provider":"usenet","reason":"older error"}',
+				'done', 1, 500, 500, 500),
+			('arr_reacquire', 'arr_reacquire:bad-item:f-broken:r2', 'sonarr:usenet', 'bad-item',
+				'{"kind":"arr_reacquire","item_id":"bad-item","file_id":"f-broken","occurrence":"r2","arr":"sonarr","provider":"usenet","reason":"same time earlier id"}',
+				'done', 1, 1000, 1000, 1000),
+			('arr_reacquire', 'arr_reacquire:bad-item:f-broken:r3', 'sonarr:usenet', 'bad-item',
+				'{"kind":"arr_reacquire","item_id":"bad-item","file_id":"f-broken","occurrence":"r3","arr":"sonarr","provider":"usenet","reason":"articles missing"}',
+				'done', 1, 1000, 1000, 1000),
+			('arr_reacquire', 'arr_reacquire:bad-item:f-recovered:r1', 'sonarr:usenet', 'bad-item',
+				'{"kind":"arr_reacquire","item_id":"bad-item","file_id":"f-recovered","occurrence":"r1","arr":"sonarr","provider":"usenet","reason":"gone","recovered":true}',
+				'done', 1, 800, 800, 900),
+			('arr_reacquire', 'arr_reacquire:bad-item:f-deleted:r1', 'sonarr:usenet', 'bad-item',
+				'{"kind":"arr_reacquire","item_id":"bad-item","file_id":"f-deleted","occurrence":"r1","arr":"sonarr","provider":"usenet","reason":"gone"}',
+				'done', 1, 800, 800, 800),
+			('dir_cleanup', 'dir_cleanup:bad-item:f-other-kind', 'local', 'bad-item',
+				'{"kind":"dir_cleanup","item_id":"bad-item","file_id":"f-other-kind","reason":"not a reacquire"}',
+				'done', 1, 900, 900, 900),
+			('arr_reacquire', 'arr_reacquire:good-item:f-healthy:r1', 'sonarr:usenet', 'good-item',
+				'{"kind":"arr_reacquire","item_id":"good-item","file_id":"f-healthy","occurrence":"r1","arr":"sonarr","provider":"usenet","reason":"stale"}',
+				'done', 1, 800, 800, 800)`,
+	)
+	raw := rawFile(t, path, statements...)
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s := openFile(t, path)
+	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"4"}) {
+		t.Fatalf("user_version = %q, want [4]", got)
+	}
+	if fk := column(t, s.db, "PRAGMA foreign_key_check"); len(fk) != 0 {
+		t.Fatalf("foreign_key_check = %q, want empty", fk)
+	}
+
+	want := map[string]struct {
+		broken bool
+		reason string
+		reqAt  time.Time
+	}{
+		"f-broken":     {true, "articles missing", time.Unix(0, 1000).UTC()},
+		"f-recovered":  {false, "", time.Time{}},
+		"f-deleted":    {false, "", time.Time{}},
+		"f-other-kind": {false, "", time.Time{}},
+		"f-healthy":    {false, "", time.Time{}},
+		"f-legacy-1":   {true, "", time.Time{}},
+		"f-legacy-2":   {true, "", time.Time{}},
+		"f-legacy-del": {false, "", time.Time{}},
+	}
+	for id, exp := range want {
+		got, found, err := s.GetLibraryFile(t.Context(), id)
+		if err != nil || !found {
+			t.Fatalf("GetLibraryFile(%q) = %v, %v", id, found, err)
+		}
+		if got.Broken != exp.broken || got.BrokenReason != exp.reason || !got.ReacquireRequestedAt.Equal(exp.reqAt) {
+			t.Errorf("file %q = (broken=%v, reason=%q, reqAt=%v), want (broken=%v, reason=%q, reqAt=%v)",
+				id, got.Broken, got.BrokenReason, got.ReacquireRequestedAt, exp.broken, exp.reason, exp.reqAt)
+		}
+	}
+}
+
+func seedV3ScaleDatabase(tb testing.TB, path string, totalFiles int) {
+	tb.Helper()
+	setAppID := fmt.Sprintf("PRAGMA application_id = %d", applicationID)
+	statements := append([]string{Schema()}, dropV4FileColumns()...)
+	statements = append(statements, setAppID, "PRAGMA user_version = 3")
+	raw := rawFile(tb, path, statements...)
+	tx, err := raw.db.BeginTx(tb.Context(), nil)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	for i := range totalFiles {
+		itemID := fmt.Sprintf("item-%04d", i)
+		fileID := fmt.Sprintf("file-%04d", i)
+		if _, err = tx.ExecContext(tb.Context(), `INSERT INTO library_items (
+				id, protocol, name, category, mount_path, nzb_meta_id, bad, created_at_ns, updated_at_ns
+			) VALUES (?, 'nzb', ?, 'tv', ?, ?, 1, 100, 100)`,
+			itemID, itemID, "/mnt/"+itemID, "m-"+itemID); err != nil {
+			tb.Fatal(err)
+		}
+		if _, err = tx.ExecContext(tb.Context(), `INSERT INTO library_files (
+				file_id, item_id, name, rel_path, size_bytes, deleted
+			) VALUES (?, ?, 'ep.mkv', 'ep.mkv', 100, 0)`, fileID, itemID); err != nil {
+			tb.Fatal(err)
+		}
+		olderTS := int64(1000 + i)
+		newerTS := int64(5000 + i)
+		for _, occ := range []struct {
+			suffix string
+			reason string
+			ts     int64
+		}{
+			{"r1", fmt.Sprintf("old-%d", i), olderTS},
+			{"r2", fmt.Sprintf("new-%d", i), newerTS},
+		} {
+			const payloadFmt = `{"kind":"arr_reacquire","item_id":%q,"file_id":%q,` +
+				`"occurrence":%q,"arr":"sonarr","provider":"usenet","reason":%q}`
+			payload := fmt.Sprintf(payloadFmt, itemID, fileID, occ.suffix, occ.reason)
+			if _, err = tx.ExecContext(tb.Context(), `INSERT INTO outbox_intents (
+					kind, dedupe_key, target_bucket, item_id, payload_json, state,
+					attempts, next_attempt_ns, created_at_ns, updated_at_ns
+				) VALUES ('arr_reacquire', ?, 'sonarr:usenet', ?, ?, 'done', 1, ?, ?, ?)`,
+				fmt.Sprintf("arr_reacquire:%s:%s:%s", itemID, fileID, occ.suffix),
+				itemID, payload, occ.ts, occ.ts, occ.ts); err != nil {
+				tb.Fatal(err)
+			}
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		tb.Fatal(err)
+	}
+	if err = raw.Close(); err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func TestOpenMigratesV3ToV4BackfillScale(t *testing.T) {
+	t.Parallel()
+	const totalFiles = 1000
+	path := filepath.Join(t.TempDir(), "v3-scale.db")
+	seedV3ScaleDatabase(t, path, totalFiles)
+
+	start := time.Now()
+	s := openFile(t, path)
+	elapsed := time.Since(start)
+	t.Logf("v3->v4 migration of %d bad files with %d intents took %v", totalFiles, totalFiles*2, elapsed)
+	if elapsed > 5*time.Second {
+		t.Errorf("v3->v4 migration took %v, want single-pass CTE well under 5s", elapsed)
+	}
+
+	items, err := s.ListLibraryItems(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != totalFiles {
+		t.Fatalf("items = %d, want %d", len(items), totalFiles)
+	}
+	for i, item := range items {
+		wantReason := fmt.Sprintf("new-%d", i)
+		wantReqAt := time.Unix(0, int64(5000+i)).UTC()
+		if len(item.Files) != 1 {
+			t.Fatalf("item %s files = %d, want 1", item.ID, len(item.Files))
+		}
+		f := item.Files[0]
+		if !f.Broken || f.BrokenReason != wantReason || !f.ReacquireRequestedAt.Equal(wantReqAt) {
+			t.Fatalf("file %s = (broken=%v, reason=%q, reqAt=%v), want (true, %q, %v)",
+				f.ID, f.Broken, f.BrokenReason, f.ReacquireRequestedAt, wantReason, wantReqAt)
+		}
 	}
 }
 

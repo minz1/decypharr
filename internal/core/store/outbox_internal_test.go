@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -454,5 +455,181 @@ func TestALaterOccurrenceIsNotHeldBackByAnEarlierOne(t *testing.T) {
 				t.Errorf("leased %q, want only the later occurrence", summary(leased))
 			}
 		})
+	}
+}
+
+func TestListAndCountIntentsPaginate(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	for i := range 5 {
+		enqueue(t, s, reacquire(fmt.Sprintf("f-%d", i), i+1))
+	}
+	if _, err := s.ListIntents(t.Context(), OutboxFilter{Limit: -1}); err == nil {
+		t.Error("negative limit was accepted")
+	}
+	if _, err := s.ListIntents(t.Context(), OutboxFilter{Offset: -1}); err == nil {
+		t.Error("negative offset was accepted")
+	}
+	total, err := s.CountIntents(t.Context(), OutboxFilter{Limit: 1, Offset: 3})
+	if err != nil || total != 5 {
+		t.Fatalf("CountIntents = %d, %v; want 5", total, err)
+	}
+	page1 := listed(t, s, OutboxFilter{Limit: 2, Offset: 0})
+	page2 := listed(t, s, OutboxFilter{Limit: 2, Offset: 2})
+	page3 := listed(t, s, OutboxFilter{Limit: 2, Offset: 4})
+	if len(page1) != 2 || len(page2) != 2 || len(page3) != 1 {
+		t.Fatalf("page lengths = %d, %d, %d; want 2, 2, 1", len(page1), len(page2), len(page3))
+	}
+	if page1[0].Intent.FileID != "f-0" || page2[0].Intent.FileID != "f-2" || page3[0].Intent.FileID != "f-4" {
+		t.Errorf("pages = %q, %q, %q", summary(page1), summary(page2), summary(page3))
+	}
+}
+
+func TestListIntentsPageReturnsConsistentTotalAndPage(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	for i := range 5 {
+		enqueue(t, s, reacquire(fmt.Sprintf("f-%d", i), i+1))
+	}
+	for i := range 3 {
+		enqueue(t, s, OutboxIntent{
+			Intent: grab.Intent{
+				Kind:        grab.IntentDirCleanup,
+				GrabID:      fmt.Sprintf("g-%d", i),
+				DownloadDir: fmt.Sprintf("/tmp/g-%d", i),
+				Reason:      "cleanup",
+			},
+			CreatedAt:     clockAt(10 + i),
+			NextAttemptAt: clockAt(10 + i),
+		})
+	}
+	if _, _, err := s.ListIntentsPage(t.Context(), OutboxFilter{Limit: -1}); err == nil {
+		t.Error("negative limit was accepted by ListIntentsPage")
+	}
+	if _, _, err := s.ListIntentsPage(t.Context(), OutboxFilter{Offset: -1}); err == nil {
+		t.Error("negative offset was accepted by ListIntentsPage")
+	}
+
+	page, total, err := s.ListIntentsPage(t.Context(), OutboxFilter{Limit: 3, Offset: 2})
+	if err != nil || total != 8 || len(page) != 3 {
+		t.Fatalf("unfiltered page = (%d items, total=%d, err=%v), want (3, 8, nil)", len(page), total, err)
+	}
+	if page[0].Intent.FileID != "f-2" || page[2].Intent.FileID != "f-4" {
+		t.Errorf("unfiltered page items = %q", summary(page))
+	}
+
+	kindPage, kindTotal, err := s.ListIntentsPage(t.Context(), OutboxFilter{
+		Kinds:  []grab.IntentKind{grab.IntentDirCleanup},
+		Limit:  2,
+		Offset: 1,
+	})
+	if err != nil || kindTotal != 3 || len(kindPage) != 2 {
+		t.Fatalf("filtered page = (%d items, total=%d, err=%v), want (2, 3, nil)", len(kindPage), kindTotal, err)
+	}
+	if kindPage[0].Intent.GrabID != "g-1" || kindPage[1].Intent.GrabID != "g-2" {
+		t.Errorf("filtered page items = %q", summary(kindPage))
+	}
+
+	emptyPage, emptyTotal, err := s.ListIntentsPage(t.Context(), OutboxFilter{
+		Kinds:  []grab.IntentKind{grab.IntentArrReacquire},
+		Limit:  2,
+		Offset: 10,
+	})
+	if err != nil || emptyTotal != 5 || len(emptyPage) != 0 {
+		t.Fatalf("past-end page = (%d items, total=%d, err=%v), want (0, 5, nil)", len(emptyPage), emptyTotal, err)
+	}
+}
+
+func mustMove(tb testing.TB, moved bool, err error) {
+	tb.Helper()
+	if err != nil || !moved {
+		tb.Fatalf("move intent: moved=%v err=%v", moved, err)
+	}
+}
+
+func checkPruneMembership(tb testing.TB, s *Store, wantKept, wantGone []string) {
+	tb.Helper()
+	remaining := listed(tb, s, OutboxFilter{})
+	gotKeys := make([]string, 0, len(remaining))
+	for _, owed := range remaining {
+		gotKeys = append(gotKeys, owed.Intent.DedupeKey())
+	}
+	for _, key := range wantKept {
+		if !slices.Contains(gotKeys, key) {
+			tb.Errorf("expected %q to survive pruning, remaining = %q", key, gotKeys)
+		}
+	}
+	for _, key := range wantGone {
+		if slices.Contains(gotKeys, key) {
+			tb.Errorf("expected %q to be pruned, remaining = %q", key, gotKeys)
+		}
+	}
+}
+
+func TestPruneTerminalIntentsRespectsTTLsAndProtectsActiveArrFail(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+
+	// Active failed grab creates a current arr_fail intent (at t=3).
+	st := rejected(t, s, "g-failed")
+	arrFail := listed(t, s, OutboxFilter{GrabID: st.ID, Kinds: []grab.IntentKind{grab.IntentArrFail}})
+	if len(arrFail) != 1 {
+		t.Fatalf("arr_fail intents = %+v, want 1", arrFail)
+	}
+
+	pending := enqueue(t, s, reacquire("f-pending", 10))
+	running := enqueue(t, s, reacquire("f-running", 11))
+	doneOld := enqueue(t, s, reacquire("f-done-old", 12))
+	doneFresh := enqueue(t, s, reacquire("f-done-fresh", 13))
+	cancelledOld := enqueue(t, s, reacquire("f-cancel-old", 14))
+	deadMid := enqueue(t, s, reacquire("f-dead-mid", 15))
+	deadOld := enqueue(t, s, reacquire("f-dead-old", 16))
+
+	lease(t, s, 20, 20)
+	_, moved, err := s.AckIntent(t.Context(), arrFail[0].ID, clockAt(20))
+	mustMove(t, moved, err)
+	_, moved, err = s.RetryIntent(t.Context(), pending.ID, clockAt(20), "retry", clockAt(20))
+	mustMove(t, moved, err)
+	_, moved, err = s.AckIntent(t.Context(), doneOld.ID, clockAt(100))
+	mustMove(t, moved, err)
+	_, moved, err = s.AckIntent(t.Context(), doneFresh.ID, clockAt(300))
+	mustMove(t, moved, err)
+	_, moved, err = s.CancelIntent(t.Context(), cancelledOld.ID, "cancelled", clockAt(100))
+	mustMove(t, moved, err)
+	_, moved, err = s.DeadLetterIntent(t.Context(), deadMid.ID, "dead", clockAt(100))
+	mustMove(t, moved, err)
+	_, moved, err = s.DeadLetterIntent(t.Context(), deadOld.ID, "dead", clockAt(50))
+	mustMove(t, moved, err)
+
+	// Prune done/cancelled <= t=200 and dead <= t=60.
+	removed, err := s.PruneTerminalIntents(t.Context(), PruneIntentsParams{
+		DoneBefore: clockAt(200), DeadBefore: clockAt(60),
+	})
+	if err != nil || removed != 3 {
+		t.Fatalf("PruneTerminalIntents = %d, %v; want 3", removed, err)
+	}
+	checkPruneMembership(t, s,
+		[]string{
+			arrFail[0].Intent.DedupeKey(), pending.Intent.DedupeKey(), running.Intent.DedupeKey(),
+			doneFresh.Intent.DedupeKey(), deadMid.Intent.DedupeKey(),
+		},
+		[]string{doneOld.Intent.DedupeKey(), cancelledOld.Intent.DedupeKey(), deadOld.Intent.DedupeKey()},
+	)
+
+	// Once the failed grab is deleted, its aged terminal arr_fail intent can be pruned.
+	commit(t, s, st, grab.DeleteRequested{At: clockAt(25)})
+	if _, err = s.DeleteGrab(t.Context(), st.ID); err != nil {
+		t.Fatal(err)
+	}
+	removed, err = s.PruneTerminalIntents(t.Context(), PruneIntentsParams{
+		DoneBefore: clockAt(200), DeadBefore: clockAt(60),
+	})
+	if err != nil || removed != 1 {
+		t.Fatalf("removed after deleting failed grab = %d, %v; want 1", removed, err)
+	}
+	if leftover := listed(t, s, OutboxFilter{
+		GrabID: st.ID, Kinds: []grab.IntentKind{grab.IntentArrFail},
+	}); len(leftover) != 0 {
+		t.Errorf("arr_fail survived after failed grab deletion: %+v", leftover)
 	}
 }

@@ -34,11 +34,14 @@ type itemRow struct {
 }
 
 type fileRow struct {
-	item    string
-	name    string
-	relPath string
-	size    int64
-	deleted bool
+	item                 string
+	name                 string
+	relPath              string
+	size                 int64
+	deleted              bool
+	broken               bool
+	brokenReason         string
+	reacquireRequestedAt int64
 }
 
 type placementKey struct {
@@ -216,11 +219,13 @@ func stored(ctx context.Context, tx *sql.Tx) (contents, error) {
 	if err != nil {
 		return out, err
 	}
-	err = query(ctx, tx, `SELECT file_id, item_id, name, rel_path, size_bytes, deleted FROM library_files`,
+	err = query(ctx, tx, `SELECT file_id, item_id, name, rel_path, size_bytes, deleted,
+		broken, broken_reason, reacquire_requested_at_ns FROM library_files`,
 		func(rows *sql.Rows) error {
 			var id string
 			var row fileRow
-			scanErr := rows.Scan(&id, &row.item, &row.name, &row.relPath, &row.size, &row.deleted)
+			scanErr := rows.Scan(&id, &row.item, &row.name, &row.relPath, &row.size, &row.deleted,
+				&row.broken, &row.brokenReason, &row.reacquireRequestedAt)
 			out.files[id] = row
 			return scanErr
 		})
@@ -257,7 +262,10 @@ func expected(items []Item) contents {
 			created: unixNanos(params.PublishedAt), updated: unixNanos(item.UpdatedAt),
 		}
 		for _, file := range params.Files {
-			out.files[file.ID] = fileRow{params.ID, file.Name, file.RelPath, file.SizeBytes, file.Deleted}
+			out.files[file.ID] = fileRow{
+				item: params.ID, name: file.Name, relPath: file.RelPath,
+				size: file.SizeBytes, deleted: file.Deleted, broken: item.Bad && !file.Deleted,
+			}
 		}
 		for _, p := range params.Placements {
 			out.placements[placementKey{params.ID, p.Key.Provider, p.Key.AccountID}] =

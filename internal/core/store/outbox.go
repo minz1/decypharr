@@ -54,6 +54,13 @@ type OutboxFilter struct {
 	Kinds  []grab.IntentKind
 	GrabID string
 	ItemID string
+	Limit  int
+	Offset int
+}
+
+type PruneIntentsParams struct {
+	DoneBefore time.Time
+	DeadBefore time.Time
 }
 
 const (
@@ -241,23 +248,122 @@ func (s *Store) GetIntent(ctx context.Context, id int64) (OutboxIntent, bool, er
 	return first(found, err)
 }
 
+const outboxWhere = `WHERE (:states = '[]' OR state IN (SELECT value FROM json_each(:states)))
+	AND (:kinds = '[]' OR kind IN (SELECT value FROM json_each(:kinds)))
+	AND (:grab = '' OR grab_id = :grab) AND (:item = '' OR item_id = :item)`
+
+func encodeOutboxFilter(filter OutboxFilter) (string, string, error) {
+	states, err := jsonList(filter.States)
+	if err != nil {
+		return "", "", err
+	}
+	kinds, err := jsonList(filter.Kinds)
+	if err != nil {
+		return "", "", err
+	}
+	return states, kinds, nil
+}
+
+func listIntentsTx(
+	ctx context.Context, tx *sql.Tx, filter OutboxFilter, states, kinds string,
+) ([]OutboxIntent, error) {
+	if filter.Limit < 0 {
+		return nil, fmt.Errorf("the limit %d is negative", filter.Limit)
+	}
+	if filter.Offset < 0 {
+		return nil, fmt.Errorf("the offset %d is negative", filter.Offset)
+	}
+	limit := filter.Limit
+	if limit == 0 {
+		limit = -1
+	}
+	return collect(ctx, tx, scanIntent, selectIntents+outboxWhere+`
+		ORDER BY created_at_ns, id
+		LIMIT :limit OFFSET :offset`,
+		sql.Named("states", states), sql.Named("kinds", kinds),
+		sql.Named("grab", filter.GrabID), sql.Named("item", filter.ItemID),
+		sql.Named("limit", limit), sql.Named("offset", filter.Offset))
+}
+
+func countIntentsTx(ctx context.Context, tx *sql.Tx, filter OutboxFilter, states, kinds string) (int, error) {
+	return count(ctx, tx, `SELECT count(*) FROM outbox_intents `+outboxWhere,
+		sql.Named("states", states), sql.Named("kinds", kinds),
+		sql.Named("grab", filter.GrabID), sql.Named("item", filter.ItemID))
+}
+
 func (s *Store) ListIntents(ctx context.Context, filter OutboxFilter) ([]OutboxIntent, error) {
 	return reading(ctx, s, "list intents", func(tx *sql.Tx) ([]OutboxIntent, error) {
-		states, err := jsonList(filter.States)
+		states, kinds, err := encodeOutboxFilter(filter)
 		if err != nil {
 			return nil, err
 		}
-		kinds, err := jsonList(filter.Kinds)
+		return listIntentsTx(ctx, tx, filter, states, kinds)
+	})
+}
+
+func (s *Store) CountIntents(ctx context.Context, filter OutboxFilter) (int, error) {
+	return reading(ctx, s, "count intents", func(tx *sql.Tx) (int, error) {
+		states, kinds, err := encodeOutboxFilter(filter)
 		if err != nil {
-			return nil, err
+			return 0, err
 		}
-		return collect(ctx, tx, scanIntent, selectIntents+`
-			WHERE (:states = '[]' OR state IN (SELECT value FROM json_each(:states)))
-				AND (:kinds = '[]' OR kind IN (SELECT value FROM json_each(:kinds)))
-				AND (:grab = '' OR grab_id = :grab) AND (:item = '' OR item_id = :item)
-			ORDER BY created_at_ns, id`,
-			sql.Named("states", states), sql.Named("kinds", kinds),
-			sql.Named("grab", filter.GrabID), sql.Named("item", filter.ItemID))
+		return countIntentsTx(ctx, tx, filter, states, kinds)
+	})
+}
+
+func (s *Store) ListIntentsPage(ctx context.Context, filter OutboxFilter) ([]OutboxIntent, int, error) {
+	type page struct {
+		intents []OutboxIntent
+		total   int
+	}
+	res, err := reading(ctx, s, "list intents page", func(tx *sql.Tx) (page, error) {
+		states, kinds, err := encodeOutboxFilter(filter)
+		if err != nil {
+			return page{}, err
+		}
+		intents, err := listIntentsTx(ctx, tx, filter, states, kinds)
+		if err != nil {
+			return page{}, err
+		}
+		total, err := countIntentsTx(ctx, tx, filter, states, kinds)
+		if err != nil {
+			return page{}, err
+		}
+		return page{intents: intents, total: total}, nil
+	})
+	return res.intents, res.total, err
+}
+
+func (s *Store) PruneTerminalIntents(ctx context.Context, params PruneIntentsParams) (int64, error) {
+	return writing(ctx, s, "prune terminal intents", func(tx *sql.Tx) (int64, error) {
+		if err := errors.Join(
+			datedIfSet(params.DoneBefore, "done cutoff"),
+			datedIfSet(params.DeadBefore, "dead cutoff"),
+		); err != nil {
+			return 0, err
+		}
+		if params.DoneBefore.IsZero() && params.DeadBefore.IsZero() {
+			return 0, nil
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM outbox_intents
+			WHERE (
+				(:done_before > 0 AND state IN ('done', 'cancelled') AND updated_at_ns <= :done_before)
+				OR (:dead_before > 0 AND state = 'dead' AND updated_at_ns <= :dead_before)
+			)
+			AND NOT (
+				kind = 'arr_fail' AND EXISTS (
+					SELECT 1 FROM grabs AS g
+					WHERE g.id = outbox_intents.grab_id
+						AND g.phase = 'failed'
+						AND outbox_intents.dedupe_key = 'arr_fail:' || g.id || ':' || g.failure_seq
+				)
+			)`,
+			sql.Named("done_before", nanos(params.DoneBefore)),
+			sql.Named("dead_before", nanos(params.DeadBefore)))
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
 	})
 }
 

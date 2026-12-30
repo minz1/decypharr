@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sirrobot01/decypharr/internal/core/arr"
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
@@ -60,12 +61,21 @@ func TestADeletedGrabStaysUntilWhatItOwesIsDone(t *testing.T) {
 	})
 }
 
-func TestOnlyFailedGrabsNoArrOwnsExpire(t *testing.T) {
+func TestFailedGrabsExpireAfterRetentionAndTerminalArrFail(t *testing.T) {
 	t.Parallel()
 	simulate(t, func(h *harness) {
 		h.config.Timing.FailedRetention = 24 * time.Hour
+		h.config.Timing.OutboxDoneRetention = 48 * time.Hour
+		h.config.Timing.OutboxDeadRetention = 72 * time.Hour
 		h.config.Timing.Housekeeping, h.config.Outbox.PollInterval = time.Hour, time.Hour
+		h.config.Outbox.Backoff.Base = time.Hour
+		h.config.Outbox.Backoff.Cap = 2 * time.Hour
+		h.config.Outbox.MaxAttempts.ArrFail = 100
 		h.rd.onSubmit = refusing(outcome.ProviderRejected, "infringing file")
+		// Keep arr_fail pending while Arr is unreachable.
+		h.arr.onFail = func(_ context.Context, _ arr.FailGrabRequest) arr.DeliveryResult {
+			return arr.DeliveryResult{Kind: arr.Retryable, Reason: "arr unreachable"}
+		}
 	}, func(t *testing.T, h *harness) {
 		owned := h.add(torrentOf(hash))
 		personal := torrentOf(otherHash)
@@ -74,16 +84,77 @@ func TestOnlyFailedGrabsNoArrOwnsExpire(t *testing.T) {
 		uploaded := torrentOf(thirdHash)
 		uploaded.Manual = true
 		manual := h.add(uploaded)
+
 		after(23 * time.Hour)
 		for _, id := range []string{owned, loose, manual} {
 			h.expect(id, grab.PhaseFailed)
 		}
+
+		// Manual/unowned grabs expire after FailedRetention; owned grab stays while arr_fail is pending.
 		after(3 * time.Hour)
 		if !h.gone(loose) || !h.gone(manual) {
 			t.Error("a manual failure outlived the retention")
 		}
-		after(30 * 24 * time.Hour)
 		h.expect(owned, grab.PhaseFailed)
+		h.wantIntents(
+			store.OutboxFilter{GrabID: owned, Kinds: []grab.IntentKind{grab.IntentArrFail}},
+			"arr_fail pending",
+		)
+
+		// Even well past FailedRetention, an in-flight arr_fail prevents expiration.
+		after(72 * time.Hour)
+		h.expect(owned, grab.PhaseFailed)
+
+		// Once Arr recovers and arr_fail finishes, retention starts from arr_fail completion.
+		h.arr.script(func() { h.arr.onFail = nil })
+		after(3 * time.Hour)
+		h.wantIntents(store.OutboxFilter{GrabID: owned, Kinds: []grab.IntentKind{grab.IntentArrFail}}, "arr_fail done")
+		h.expect(owned, grab.PhaseFailed)
+
+		// Before FailedRetention after arr_fail finished, owned grab still exists.
+		after(18 * time.Hour)
+		h.expect(owned, grab.PhaseFailed)
+
+		// After FailedRetention from arr_fail completion, owned grab expires and is reaped.
+		after(8 * time.Hour)
+		if !h.gone(owned) {
+			t.Error("an Arr-owned failed grab outlived retention after arr_fail completed")
+		}
+
+		// After OutboxDoneRetention from arr_fail completion, the terminal arr_fail intent is pruned.
+		after(48 * time.Hour)
+		h.wantIntents(store.OutboxFilter{GrabID: owned})
+	})
+}
+
+func TestDeadArrFailGrabExpiresAndPrunesAfterDeadRetention(t *testing.T) {
+	t.Parallel()
+	simulate(t, func(h *harness) {
+		h.config.Timing.FailedRetention = 24 * time.Hour
+		h.config.Timing.OutboxDoneRetention = 24 * time.Hour
+		h.config.Timing.OutboxDeadRetention = 96 * time.Hour
+		h.config.Timing.Housekeeping, h.config.Outbox.PollInterval = time.Hour, time.Hour
+		h.config.Outbox.MaxAttempts.ArrFail = 1
+		h.rd.onSubmit = refusing(outcome.ProviderRejected, "infringing file")
+		h.arr.onFail = func(_ context.Context, _ arr.FailGrabRequest) arr.DeliveryResult {
+			return arr.DeliveryResult{Kind: arr.Permanent, Reason: "bad api key"}
+		}
+	}, func(t *testing.T, h *harness) {
+		owned := h.add(torrentOf(hash))
+		after(2 * time.Hour)
+		h.expect(owned, grab.PhaseFailed)
+		h.wantIntents(store.OutboxFilter{GrabID: owned, Kinds: []grab.IntentKind{grab.IntentArrFail}}, "arr_fail dead")
+
+		// Grab expires after FailedRetention even though arr_fail dead-lettered, but dead intent survives until DeadRetention.
+		after(26 * time.Hour)
+		if !h.gone(owned) {
+			t.Fatal("failed grab with dead arr_fail did not expire after FailedRetention")
+		}
+		h.wantIntents(store.OutboxFilter{GrabID: owned, Kinds: []grab.IntentKind{grab.IntentArrFail}}, "arr_fail dead")
+
+		// After OutboxDeadRetention, dead arr_fail is pruned too.
+		after(80 * time.Hour)
+		h.wantIntents(store.OutboxFilter{GrabID: owned})
 	})
 }
 

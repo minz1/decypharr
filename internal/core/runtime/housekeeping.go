@@ -99,9 +99,15 @@ func (r *Runtime) Housekeep(ctx context.Context) error {
 	return errors.Join(
 		r.wakeUnfinished(ctx),
 		r.expireFailed(ctx),
+		r.pruneIntents(ctx),
 		r.collectPayloads(ctx),
 		r.collectManifests(ctx),
 	)
+}
+
+type arrFailKey struct {
+	grabID string
+	seq    int
 }
 
 func (r *Runtime) expireFailed(ctx context.Context) error {
@@ -109,10 +115,15 @@ func (r *Runtime) expireFailed(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	inFlight, currentFail, err := r.arrFailStates(ctx, failed)
+	if err != nil {
+		return err
+	}
 	var problems []error
+	now := r.now()
 	for _, snapshot := range failed {
 		st := snapshot.State
-		if st.Admission.OwningArr != "" || r.now().Before(st.FailureAt.Add(r.timing.FailedRetention)) {
+		if !r.shouldExpireFailed(st, inFlight, currentFail, now) {
 			continue
 		}
 		problems = append(problems, r.commander.Delete(ctx, st.ID, api.DeleteOptions{
@@ -120,6 +131,73 @@ func (r *Runtime) expireFailed(ctx context.Context) error {
 		}))
 	}
 	return errors.Join(problems...)
+}
+
+func (r *Runtime) arrFailStates(
+	ctx context.Context, failed []store.GrabSnapshot,
+) (map[string]bool, map[arrFailKey]store.OutboxIntent, error) {
+	hasOwned := false
+	for _, snapshot := range failed {
+		if snapshot.State.Admission.OwningArr != "" {
+			hasOwned = true
+			break
+		}
+	}
+	if !hasOwned {
+		return nil, nil, nil
+	}
+	intents, err := r.store.ListIntents(ctx, store.OutboxFilter{
+		Kinds: []grab.IntentKind{grab.IntentArrFail},
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	inFlight := make(map[string]bool)
+	currentFail := make(map[arrFailKey]store.OutboxIntent, len(intents))
+	for _, owed := range intents {
+		if owed.State == store.IntentPending || owed.State == store.IntentRunning {
+			inFlight[owed.Intent.GrabID] = true
+		}
+		currentFail[arrFailKey{owed.Intent.GrabID, owed.Intent.FailureSeq}] = owed
+	}
+	return inFlight, currentFail, nil
+}
+
+func (r *Runtime) shouldExpireFailed(
+	st grab.State,
+	inFlight map[string]bool,
+	currentFail map[arrFailKey]store.OutboxIntent,
+	now time.Time,
+) bool {
+	anchor := st.FailureAt
+	if st.Admission.OwningArr != "" {
+		if inFlight[st.ID] {
+			return false
+		}
+		if owed, ok := currentFail[arrFailKey{st.ID, st.FailureSeq}]; ok && owed.UpdatedAt.After(anchor) {
+			anchor = owed.UpdatedAt
+		}
+	}
+	return !now.Before(anchor.Add(r.timing.FailedRetention))
+}
+
+func (r *Runtime) pruneIntents(ctx context.Context) error {
+	now := r.now()
+	var params store.PruneIntentsParams
+	if doneBefore := now.Add(-r.timing.OutboxDoneRetention); doneBefore.Unix() > 0 {
+		params.DoneBefore = doneBefore
+	}
+	if deadBefore := now.Add(-r.timing.OutboxDeadRetention); deadBefore.Unix() > 0 {
+		params.DeadBefore = deadBefore
+	}
+	if params.DoneBefore.IsZero() && params.DeadBefore.IsZero() {
+		return nil
+	}
+	removed, err := r.store.PruneTerminalIntents(ctx, params)
+	if removed > 0 {
+		r.log.Info().Int64("intents", removed).Msg("Pruned aged terminal outbox intents")
+	}
+	return err
 }
 
 func (r *Runtime) collectPayloads(ctx context.Context) error {

@@ -219,6 +219,38 @@ func TestKeepsBadFlagAndFillsWhatTheLibraryNeverStored(t *testing.T) {
 	}
 }
 
+func TestMigratingLegacyBadItemMarksLiveFilesBroken(t *testing.T) {
+	t.Parallel()
+	opts := options(t, record(torrent(movieHash, fields{
+		"bad": true,
+		"files": placements{
+			"a.mkv":   file("a.mkv", "aaaa000000000001", 100),
+			"b.mkv":   file("b.mkv", "bbbb000000000002", 200),
+			"del.nfo": {"name": "del.nfo", "id": "cccc000000000003", "size": int64(5), "deleted": true},
+		},
+		"providers": placements{
+			"realdebrid": placement("realdebrid", "RD1", "downloaded", created, "a.mkv", "b.mkv"),
+		},
+	})))
+
+	report := run(t, opts)
+	if !report.Verified || report.MigratedItems != 1 || report.MigratedFiles != 3 {
+		t.Fatalf("report: %s", report.Format())
+	}
+
+	got := item(t, open(t, opts.ToDB), movieHash)
+	if !got.Bad || len(got.Files) != 3 {
+		t.Fatalf("item: %+v", got)
+	}
+	for _, f := range got.Files {
+		wantBroken := !f.Deleted
+		if f.Broken != wantBroken || f.BrokenReason != "" || !f.ReacquireRequestedAt.IsZero() {
+			t.Errorf("file %s (deleted=%v): broken=%v reason=%q reqAt=%v, want broken=%v reason=\"\" reqAt=zero",
+				f.Name, f.Deleted, f.Broken, f.BrokenReason, f.ReacquireRequestedAt, wantBroken)
+		}
+	}
+}
+
 func TestDryRunReportsWithoutTouchingTheTarget(t *testing.T) {
 	t.Parallel()
 	opts := options(t,

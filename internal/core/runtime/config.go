@@ -70,27 +70,29 @@ type Config struct {
 }
 
 type Timing struct {
-	Deadlines       grab.Deadlines
-	Poll            time.Duration
-	RetryBase       time.Duration
-	RetryMax        time.Duration
-	ReapBase        time.Duration
-	ReapMax         time.Duration
-	AccountPause    time.Duration
-	SubmitTimeout   time.Duration
-	SubmitGrace     time.Duration
-	PollTimeout     time.Duration
-	ProbeTimeout    time.Duration
-	DownloadStall   time.Duration
-	StoreTimeout    time.Duration
-	StopTimeout     time.Duration
-	Housekeeping    time.Duration
-	FailedRetention time.Duration
-	OrphanMinAge    time.Duration
-	PruneRetention  time.Duration
-	PruneInterval   time.Duration
-	RepairInterval  time.Duration
-	SwitchGrace     time.Duration
+	Deadlines           grab.Deadlines
+	Poll                time.Duration
+	RetryBase           time.Duration
+	RetryMax            time.Duration
+	ReapBase            time.Duration
+	ReapMax             time.Duration
+	AccountPause        time.Duration
+	SubmitTimeout       time.Duration
+	SubmitGrace         time.Duration
+	PollTimeout         time.Duration
+	ProbeTimeout        time.Duration
+	DownloadStall       time.Duration
+	StoreTimeout        time.Duration
+	StopTimeout         time.Duration
+	Housekeeping        time.Duration
+	FailedRetention     time.Duration
+	OutboxDoneRetention time.Duration
+	OutboxDeadRetention time.Duration
+	OrphanMinAge        time.Duration
+	PruneRetention      time.Duration
+	PruneInterval       time.Duration
+	RepairInterval      time.Duration
+	SwitchGrace         time.Duration
 }
 
 type Limits struct {
@@ -102,32 +104,34 @@ type Limits struct {
 }
 
 const (
-	defaultSubmitting      = 10 * time.Minute
-	defaultPreparing       = time.Hour
-	defaultThrottled       = time.Minute
-	defaultThrottledMax    = 30 * time.Minute
-	defaultStalled         = 6 * time.Hour
-	defaultAwaitingLinks   = time.Hour
-	defaultPoll            = 10 * time.Second
-	defaultRetryBase       = 5 * time.Second
-	defaultRetryMax        = 5 * time.Minute
-	defaultReapBase        = time.Second
-	defaultReapMax         = time.Minute
-	defaultAccountPause    = 5 * time.Minute
-	defaultSubmitTimeout   = 2 * time.Minute
-	defaultSubmitGrace     = 15 * time.Second
-	defaultPollTimeout     = time.Minute
-	defaultProbeTimeout    = time.Minute
-	defaultDownloadStall   = 2 * time.Minute
-	defaultStoreTimeout    = 15 * time.Second
-	defaultStopTimeout     = 45 * time.Second
-	defaultHousekeeping    = 10 * time.Minute
-	defaultFailedRetention = 72 * time.Hour
-	defaultOrphanMinAge    = 24 * time.Hour
-	defaultPruneInterval   = time.Hour
-	defaultSwitchGrace     = 10 * time.Minute
-	addSettle              = 90 * time.Second
-	stopShare              = 2
+	defaultSubmitting          = 10 * time.Minute
+	defaultPreparing           = time.Hour
+	defaultThrottled           = time.Minute
+	defaultThrottledMax        = 30 * time.Minute
+	defaultStalled             = 6 * time.Hour
+	defaultAwaitingLinks       = time.Hour
+	defaultPoll                = 10 * time.Second
+	defaultRetryBase           = 5 * time.Second
+	defaultRetryMax            = 5 * time.Minute
+	defaultReapBase            = time.Second
+	defaultReapMax             = time.Minute
+	defaultAccountPause        = 5 * time.Minute
+	defaultSubmitTimeout       = 2 * time.Minute
+	defaultSubmitGrace         = 15 * time.Second
+	defaultPollTimeout         = time.Minute
+	defaultProbeTimeout        = time.Minute
+	defaultDownloadStall       = 2 * time.Minute
+	defaultStoreTimeout        = 15 * time.Second
+	defaultStopTimeout         = 45 * time.Second
+	defaultHousekeeping        = 10 * time.Minute
+	defaultFailedRetention     = 72 * time.Hour
+	defaultOutboxDoneRetention = 7 * 24 * time.Hour
+	defaultOutboxDeadRetention = 30 * 24 * time.Hour
+	defaultOrphanMinAge        = 24 * time.Hour
+	defaultPruneInterval       = time.Hour
+	defaultSwitchGrace         = 10 * time.Minute
+	addSettle                  = 90 * time.Second
+	stopShare                  = 2
 
 	defaultDirMode  = fs.ModeSetgid | 0o770
 	defaultFileMode = 0o660
@@ -165,6 +169,8 @@ func (t Timing) withDefaults() (Timing, error) {
 		"stop timeout":            {&t.StopTimeout, defaultStopTimeout},
 		"housekeeping interval":   {&t.Housekeeping, defaultHousekeeping},
 		"failed retention":        {&t.FailedRetention, defaultFailedRetention},
+		"outbox done retention":   {&t.OutboxDoneRetention, defaultOutboxDoneRetention},
+		"outbox dead retention":   {&t.OutboxDeadRetention, defaultOutboxDeadRetention},
 		"orphan minimum age":      {&t.OrphanMinAge, defaultOrphanMinAge},
 		"prune interval":          {&t.PruneInterval, defaultPruneInterval},
 		"switch grace":            {&t.SwitchGrace, defaultSwitchGrace},

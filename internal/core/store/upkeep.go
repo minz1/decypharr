@@ -130,7 +130,7 @@ func (s *Store) SwitchLibraryItem(
 					return err
 				}
 			}
-			return recoverReacquires(ctx, tx, item.ID, nil, now)
+			return clearAndRecover(ctx, tx, item.ID, nil, now)
 		})
 }
 
@@ -156,9 +156,15 @@ func retirePlacement(
 	return err
 }
 
+type BrokenLibraryFile struct {
+	FileID string
+	Reason string
+}
+
 type LibraryHealth struct {
 	ItemID            string
 	Bad               bool
+	Broken            []BrokenLibraryFile
 	Healthy           []string
 	ExpectedUpdatedAt time.Time
 	UpdatedAt         time.Time
@@ -178,12 +184,73 @@ func (s *Store) RecordLibraryHealth(ctx context.Context, seen LibraryHealth) (Li
 				if !seen.Bad {
 					recovered = nil
 				}
-				if err := recoverReacquires(ctx, tx, seen.ItemID, recovered, now); err != nil {
+				if err := clearAndRecover(ctx, tx, seen.ItemID, recovered, now); err != nil {
 					return err
 				}
 			}
-			return insertItemIntents(ctx, tx, seen.ItemID, seen.Owed)
+			if err := insertItemIntents(ctx, tx, seen.ItemID, seen.Owed); err != nil {
+				return err
+			}
+			if seen.Bad {
+				return markBrokenFiles(ctx, tx, seen.ItemID, seen.Broken, seen.Owed)
+			}
+			return nil
 		})
+}
+
+func clearAndRecover(ctx context.Context, tx *sql.Tx, itemID string, fileIDs []string, now time.Time) error {
+	if err := clearBrokenFiles(ctx, tx, itemID, fileIDs); err != nil {
+		return err
+	}
+	return recoverReacquires(ctx, tx, itemID, fileIDs, now)
+}
+
+func clearBrokenFiles(ctx context.Context, tx *sql.Tx, itemID string, fileIDs []string) error {
+	files, err := jsonList(fileIDs)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE library_files
+		SET broken = 0, broken_reason = '', reacquire_requested_at_ns = 0
+		WHERE item_id = :item
+			AND (:files = '[]' OR file_id IN (SELECT value FROM json_each(:files)))`,
+		sql.Named("item", itemID), sql.Named("files", files))
+	return err
+}
+
+func markBrokenFiles(
+	ctx context.Context, tx *sql.Tx, itemID string, broken []BrokenLibraryFile, owed []OutboxIntent,
+) error {
+	for _, file := range broken {
+		if file.FileID == "" {
+			return errors.New("a broken library file has no id")
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE library_files
+			SET broken = 1,
+				broken_reason = CASE WHEN :reason != '' THEN :reason ELSE broken_reason END
+			WHERE item_id = :item AND file_id = :file AND deleted = 0`,
+			sql.Named("reason", file.Reason), sql.Named("item", itemID), sql.Named("file", file.FileID)); err != nil {
+			return err
+		}
+	}
+	for _, intent := range owed {
+		if intent.Intent.Kind != grab.IntentArrReacquire || intent.Intent.FileID == "" {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE library_files
+			SET broken = 1,
+				broken_reason = CASE WHEN :reason != '' THEN :reason ELSE broken_reason END,
+				reacquire_requested_at_ns = CASE
+					WHEN reacquire_requested_at_ns = 0 THEN :req_at
+					ELSE reacquire_requested_at_ns
+				END
+			WHERE item_id = :item AND file_id = :file AND deleted = 0`,
+			sql.Named("reason", intent.Intent.Reason), sql.Named("req_at", nanos(intent.CreatedAt)),
+			sql.Named("item", itemID), sql.Named("file", intent.Intent.FileID)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func recoverReacquires(ctx context.Context, tx *sql.Tx, itemID string, fileIDs []string, now time.Time) error {

@@ -201,6 +201,11 @@ func TestSwitchLibraryItem(t *testing.T) {
 		len(item.Files) != len(first.Files) {
 		t.Fatalf("switched to %+v, %v", item, err)
 	}
+	for _, file := range item.Files {
+		if file.Broken || file.BrokenReason != "" || !file.ReacquireRequestedAt.IsZero() {
+			t.Errorf("switched file %q still marked broken: %+v", file.ID, file)
+		}
+	}
 	var deleted []grab.PlacementKey
 	for _, owed := range listed(t, s, OutboxFilter{ItemID: "i"}) {
 		if owed.Intent.Kind == grab.IntentArrReacquire {
@@ -218,6 +223,76 @@ func TestSwitchLibraryItem(t *testing.T) {
 	publish(t, s, publishedNZB("n"))
 	_, err = switched(func(p *SwitchLibraryItemParams) { p.ItemID, p.ExpectedUpdatedAt = "n", clockAt(3) })
 	wantConflict(t, err, "a switch of an NZB")
+}
+
+func TestRecordLibraryHealthTracksPerFileBrokenState(t *testing.T) {
+	t.Parallel()
+	s := memoryStore(t)
+	params := published("i")
+	for idx := range params.Files {
+		params.Files[idx].Deleted = false
+	}
+	first := publish(t, s, params)
+
+	broken, err := s.RecordLibraryHealth(t.Context(), LibraryHealth{
+		ItemID:            "i",
+		Bad:               true,
+		Broken:            []BrokenLibraryFile{{FileID: "i-a", Reason: "manual missing"}},
+		ExpectedUpdatedAt: first.UpdatedAt,
+		UpdatedAt:         clockAt(5),
+		Owed:              []OutboxIntent{reacquire("i-b", 5)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileByID := func(item LibraryItemSnapshot, id string) LibraryFileSnapshot {
+		for _, f := range item.Files {
+			if f.ID == id {
+				return f
+			}
+		}
+		t.Fatalf("file %q not found in %+v", id, item.Files)
+		return LibraryFileSnapshot{}
+	}
+	fa, fb := fileByID(broken, "i-a"), fileByID(broken, "i-b")
+	if !fa.Broken || fa.BrokenReason != "manual missing" || !fa.ReacquireRequestedAt.IsZero() {
+		t.Errorf("i-a = %+v, want broken with reason and zero reacquire time", fa)
+	}
+	if !fb.Broken || fb.BrokenReason != why || !fb.ReacquireRequestedAt.Equal(clockAt(5)) {
+		t.Errorf("i-b = %+v, want broken with reason %q and reacquire at %v", fb, why, clockAt(5))
+	}
+
+	partial, err := s.RecordLibraryHealth(t.Context(), LibraryHealth{
+		ItemID:            "i",
+		Bad:               true,
+		Healthy:           []string{"i-a"},
+		ExpectedUpdatedAt: broken.UpdatedAt,
+		UpdatedAt:         clockAt(10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fa, fb = fileByID(partial, "i-a"), fileByID(partial, "i-b")
+	if fa.Broken || fa.BrokenReason != "" || !fa.ReacquireRequestedAt.IsZero() {
+		t.Errorf("recovered i-a = %+v, want cleared", fa)
+	}
+	if !fb.Broken || fb.BrokenReason != why || !fb.ReacquireRequestedAt.Equal(clockAt(5)) {
+		t.Errorf("still-broken i-b = %+v, want preserved", fb)
+	}
+
+	recovered, err := s.RecordLibraryHealth(t.Context(), LibraryHealth{
+		ItemID:            "i",
+		Bad:               false,
+		ExpectedUpdatedAt: partial.UpdatedAt,
+		UpdatedAt:         clockAt(15),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb = fileByID(recovered, "i-b")
+	if recovered.Bad || fb.Broken || fb.BrokenReason != "" || !fb.ReacquireRequestedAt.IsZero() {
+		t.Errorf("recovered item/file = %v / %+v, want healthy and cleared", recovered.Bad, fb)
+	}
 }
 
 func checkRecovered(tb testing.TB, held []OutboxIntent, want []bool) {

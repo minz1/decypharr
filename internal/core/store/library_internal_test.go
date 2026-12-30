@@ -74,8 +74,8 @@ func TestPublishLibraryItem(t *testing.T) {
 		t.Errorf("published %+v", item)
 	}
 	want := []LibraryFileSnapshot{
-		{LibraryFile{ID: "i-a", Name: "a.mkv", RelPath: "Season 1/a.mkv", SizeBytes: 1, Deleted: true}, "i"},
-		{LibraryFile{ID: "i-b", Name: "b.mkv", RelPath: "b.mkv", SizeBytes: 2}, "i"},
+		{ID: "i-a", Name: "a.mkv", RelPath: "Season 1/a.mkv", SizeBytes: 1, Deleted: true, ItemID: "i"},
+		{ID: "i-b", Name: "b.mkv", RelPath: "b.mkv", SizeBytes: 2, ItemID: "i"},
 	}
 	if !slices.Equal(item.Files, want) {
 		t.Errorf("files = %+v, want %+v", item.Files, want)

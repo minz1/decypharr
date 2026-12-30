@@ -44,7 +44,10 @@ type PublishLibraryItemParams struct {
 type LibraryFileSnapshot struct {
 	LibraryFile
 
-	ItemID string
+	ItemID               string
+	Broken               bool
+	BrokenReason         string
+	ReacquireRequestedAt time.Time
 }
 
 type LibraryPlacementSnapshot struct {
@@ -79,7 +82,8 @@ func MountFolder(mountPath, itemID string) string {
 const (
 	selectItems = `SELECT id, protocol, name, category, mount_path, active_provider, active_account_id,
 		active_torrent_id, nzb_meta_id, bad, created_at_ns, updated_at_ns FROM library_items `
-	selectFiles = `SELECT file_id, item_id, name, rel_path, size_bytes, deleted FROM library_files `
+	selectFiles = `SELECT file_id, item_id, name, rel_path, size_bytes, deleted,
+		broken, broken_reason, reacquire_requested_at_ns FROM library_files `
 )
 
 func (s *Store) PublishLibraryItem(
@@ -361,8 +365,13 @@ func scanItem(row scanner) (LibraryItemSnapshot, error) {
 }
 
 func scanFile(row scanner) (LibraryFileSnapshot, error) {
-	var out LibraryFileSnapshot
-	err := row.Scan(&out.ID, &out.ItemID, &out.Name, &out.RelPath, &out.SizeBytes, &out.Deleted)
+	var (
+		out         LibraryFileSnapshot
+		reacquireAt int64
+	)
+	err := row.Scan(&out.ID, &out.ItemID, &out.Name, &out.RelPath, &out.SizeBytes, &out.Deleted,
+		&out.Broken, &out.BrokenReason, &reacquireAt)
+	out.ReacquireRequestedAt = instant(reacquireAt)
 	return out, err
 }
 
@@ -452,7 +461,8 @@ func (s *Store) DeleteLibraryFile(ctx context.Context, params DeleteLibraryFileP
 				return err
 			}
 			if _, err := tx.ExecContext(ctx,
-				"UPDATE library_files SET deleted = 1 WHERE item_id = :item AND file_id = :file",
+				`UPDATE library_files SET deleted = 1, broken = 0, broken_reason = '',
+					reacquire_requested_at_ns = 0 WHERE item_id = :item AND file_id = :file`,
 				sql.Named("item", item.ID), sql.Named("file", params.FileID)); err != nil {
 				return err
 			}

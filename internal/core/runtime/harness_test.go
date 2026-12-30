@@ -44,9 +44,22 @@ type fakeArr struct {
 	failed     []arr.FailGrabRequest
 	reacquired []arr.ReacquireRequest
 	imports    []arr.ImportedFile
+	onFail     func(ctx context.Context, request arr.FailGrabRequest) arr.DeliveryResult
+}
+
+func (f *fakeArr) script(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
 }
 
 func (f *fakeArr) FailGrab(ctx context.Context, request arr.FailGrabRequest) arr.DeliveryResult {
+	f.mu.Lock()
+	hook := f.onFail
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(ctx, request)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if confirmed := request.Confirm(ctx); !confirmed.Done() {

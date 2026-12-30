@@ -153,6 +153,19 @@ func publish(ctx context.Context, db *store.Store, item Item) error {
 	if !item.Bad && !item.UpdatedAt.After(item.Params.PublishedAt) {
 		return nil
 	}
-	_, err = db.MarkLibraryItemBad(ctx, item.Params.ID, item.Bad, stored.UpdatedAt, item.UpdatedAt)
+	health := store.LibraryHealth{
+		ItemID:            item.Params.ID,
+		Bad:               item.Bad,
+		ExpectedUpdatedAt: stored.UpdatedAt,
+		UpdatedAt:         item.UpdatedAt,
+	}
+	if item.Bad {
+		for _, file := range item.Params.Files {
+			if !file.Deleted {
+				health.Broken = append(health.Broken, store.BrokenLibraryFile{FileID: file.ID})
+			}
+		}
+	}
+	_, err = db.RecordLibraryHealth(ctx, health)
 	return err
 }

@@ -24,6 +24,14 @@ func (r *Runtime) OutboxIntents(ctx context.Context, filter store.OutboxFilter) 
 	return r.store.ListIntents(ctx, filter)
 }
 
+func (r *Runtime) CountOutboxIntents(ctx context.Context, filter store.OutboxFilter) (int, error) {
+	return r.store.CountIntents(ctx, filter)
+}
+
+func (r *Runtime) OutboxIntentsPage(ctx context.Context, filter store.OutboxFilter) ([]store.OutboxIntent, int, error) {
+	return r.store.ListIntentsPage(ctx, filter)
+}
+
 func (r *Runtime) BreakerSightings(
 	ctx context.Context, bucket string, since time.Time,
 ) ([]store.BreakerSighting, error) {

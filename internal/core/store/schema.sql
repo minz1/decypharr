@@ -83,12 +83,15 @@ CREATE TABLE library_items (
 ) STRICT;
 
 CREATE TABLE library_files (
-    file_id            TEXT NOT NULL PRIMARY KEY CHECK (file_id != ''),
-    item_id            TEXT NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
-    name               TEXT NOT NULL CHECK (name != ''),
-    rel_path           TEXT NOT NULL CHECK (rel_path != ''),
-    size_bytes         INTEGER NOT NULL,
-    deleted            INTEGER NOT NULL DEFAULT 0,
+    file_id                    TEXT NOT NULL PRIMARY KEY CHECK (file_id != ''),
+    item_id                    TEXT NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+    name                       TEXT NOT NULL CHECK (name != ''),
+    rel_path                   TEXT NOT NULL CHECK (rel_path != ''),
+    size_bytes                 INTEGER NOT NULL,
+    deleted                    INTEGER NOT NULL DEFAULT 0,
+    broken                     INTEGER NOT NULL DEFAULT 0 CHECK (broken IN (0, 1)),
+    broken_reason              TEXT NOT NULL DEFAULT '',
+    reacquire_requested_at_ns  INTEGER NOT NULL DEFAULT 0 CHECK (reacquire_requested_at_ns >= 0),
     UNIQUE (item_id, name)
 ) STRICT;
 

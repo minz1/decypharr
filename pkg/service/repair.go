@@ -218,6 +218,9 @@ func (s *Service) ItemHealth(ctx context.Context, name string) (ItemHealth, erro
 }
 
 func (s *Service) itemHealth(ctx context.Context, entry *library.Entry) (ItemHealth, error) {
+	if !entry.Bad {
+		return describe(entry, nil), nil
+	}
 	owed, err := s.reacquires(ctx, entry.ID)
 	if err != nil {
 		return ItemHealth{}, err
@@ -226,9 +229,13 @@ func (s *Service) itemHealth(ctx context.Context, entry *library.Entry) (ItemHea
 }
 
 func (s *Service) Health(ctx context.Context, status string) ([]ItemHealth, error) {
-	owed, err := s.reacquires(ctx, "")
-	if err != nil {
-		return nil, err
+	var owed map[string]reacquires
+	if status != HealthHealthy {
+		var err error
+		owed, err = s.reacquires(ctx, "")
+		if err != nil {
+			return nil, err
+		}
 	}
 	out := []ItemHealth{}
 	for _, entry := range s.Library.All() {
@@ -277,12 +284,18 @@ func describe(entry *library.Entry, owed reacquires) ItemHealth {
 		return out
 	}
 	for _, file := range files {
-		if intent, broken := owed[file.ID]; broken {
-			out.BrokenFiles = append(out.BrokenFiles, BrokenFile{
-				FileID: file.ID, FileName: file.Name, Size: file.SizeBytes, Reason: intent.Intent.Reason,
-				Arr: intent.Intent.Arr, Delivery: intent.State, LastError: intent.LastError,
-			})
+		intent, hasIntent := owed[file.ID]
+		if !file.Broken && !hasIntent {
+			continue
 		}
+		broken := BrokenFile{
+			FileID: file.ID, FileName: file.Name, Size: file.SizeBytes,
+			Reason: cmp.Or(file.BrokenReason, intent.Intent.Reason, noKnownReason),
+		}
+		if hasIntent {
+			broken.Arr, broken.Delivery, broken.LastError = intent.Intent.Arr, intent.State, intent.LastError
+		}
+		out.BrokenFiles = append(out.BrokenFiles, broken)
 	}
 	out.BrokenCount, out.FailureReason = len(out.BrokenFiles), noKnownReason
 	if out.BrokenCount > 0 {

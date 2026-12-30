@@ -158,17 +158,14 @@ func (r *Runtime) sight(
 	ctx context.Context, source store.SightingSource, seen *finding, report *RepairReport,
 ) error {
 	item := seen.item
-	asked, err := r.asked(ctx, item)
-	if err != nil {
-		return err
-	}
+	brokenFiles, requested := askedFiles(item)
 	for _, fileID := range seen.good {
-		if asked[fileID] {
+		if brokenFiles[fileID] || requested[fileID] {
 			seen.recovered = append(seen.recovered, fileID)
 		}
 	}
 	for _, file := range seen.missing {
-		if asked[file.FileID()] && !slices.Contains(seen.recovered, file.FileID()) {
+		if (brokenFiles[file.FileID()] || requested[file.FileID()]) && !slices.Contains(seen.recovered, file.FileID()) {
 			seen.recovered = append(seen.recovered, file.FileID())
 		}
 	}
@@ -182,7 +179,7 @@ func (r *Runtime) sight(
 			owner.Name, servedBy, item.ID, file.FileID(), "repair:"+report.RunID, file.Reason())
 		intent.LibraryPlacement, intent.NZBMetaID = item.Active, item.NZBMetaID
 		seen.bucket = intent.TargetBucket()
-		if !asked[file.FileID()] && !seen.backup.Key.Named() {
+		if !requested[file.FileID()] && !seen.backup.Key.Named() {
 			seen.owed = append(seen.owed, store.OutboxIntent{Intent: intent, CreatedAt: r.now()})
 		}
 	}
@@ -199,20 +196,46 @@ func (r *Runtime) sight(
 	return nil
 }
 
-func (r *Runtime) asked(ctx context.Context, item store.LibraryItemSnapshot) (map[string]bool, error) {
+func askedFiles(item store.LibraryItemSnapshot) (map[string]bool, map[string]bool) {
+	broken := map[string]bool{}
+	requested := map[string]bool{}
 	if !item.Bad {
-		return map[string]bool{}, nil
+		return broken, requested
 	}
-	held, err := r.store.ListIntents(ctx, store.OutboxFilter{
-		ItemID: item.ID, Kinds: []grab.IntentKind{grab.IntentArrReacquire},
-	})
-	files := map[string]bool{}
-	for _, intent := range held {
-		if !intent.Intent.Recovered {
-			files[intent.Intent.FileID] = true
+	for _, file := range item.Files {
+		if file.Deleted {
+			continue
+		}
+		if file.Broken {
+			broken[file.ID] = true
+		}
+		if !file.ReacquireRequestedAt.IsZero() {
+			requested[file.ID] = true
 		}
 	}
-	return files, err
+	return broken, requested
+}
+
+func brokenFilesChanged(item store.LibraryItemSnapshot, broken []store.BrokenLibraryFile) bool {
+	if len(broken) == 0 {
+		return false
+	}
+	existing := make(map[string]store.LibraryFileSnapshot, len(item.Files))
+	for _, file := range item.Files {
+		if !file.Deleted {
+			existing[file.ID] = file
+		}
+	}
+	for _, file := range broken {
+		prev, found := existing[file.FileID]
+		if !found {
+			continue
+		}
+		if !prev.Broken || (file.Reason != "" && prev.BrokenReason != file.Reason) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *Runtime) record(ctx context.Context, seen finding, report *RepairReport) error {
@@ -235,13 +258,19 @@ func (r *Runtime) record(ctx context.Context, seen finding, report *RepairReport
 	case !seen.healthy:
 		report.Unknown = append(report.Unknown, item.ID)
 	}
+	brokenFiles := make([]store.BrokenLibraryFile, 0, len(seen.broken))
+	for _, file := range seen.broken {
+		brokenFiles = append(brokenFiles, store.BrokenLibraryFile{
+			FileID: file.FileID(), Reason: file.Reason(),
+		})
+	}
 	bad := broken || item.Bad && !seen.healthy
-	if bad == item.Bad && len(seen.owed)+len(seen.recovered) == 0 {
+	if bad == item.Bad && len(seen.owed)+len(seen.recovered) == 0 && !brokenFilesChanged(item, brokenFiles) {
 		return nil
 	}
 	if _, err := r.store.RecordLibraryHealth(ctx, store.LibraryHealth{
-		ItemID: item.ID, Bad: bad, Healthy: seen.recovered, ExpectedUpdatedAt: item.UpdatedAt,
-		UpdatedAt: latest(r.now(), item.UpdatedAt), Owed: seen.owed,
+		ItemID: item.ID, Bad: bad, Broken: brokenFiles, Healthy: seen.recovered,
+		ExpectedUpdatedAt: item.UpdatedAt, UpdatedAt: latest(r.now(), item.UpdatedAt), Owed: seen.owed,
 	}); err != nil {
 		return err
 	}
