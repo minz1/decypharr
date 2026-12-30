@@ -312,6 +312,20 @@ func refused(tb testing.TB, got ran, reason string) {
 	}
 }
 
+func contentRejected(tb testing.TB, got ran, reason string) {
+	tb.Helper()
+	if got.ReleaseVerdict.Kind() != outcome.VerdictContentRejected || got.Retryable {
+		tb.Fatalf("verdict = %v retryable = %v, want content_rejected non-retryable (%s)",
+			got.ReleaseVerdict, got.Retryable, got.FailureReason)
+	}
+	if !strings.Contains(got.FailureReason, reason) || got.NZBMetaID != "" || len(got.Files) != 0 {
+		tb.Fatalf("result = %+v, want failure containing %q", got.PipelineResult, reason)
+	}
+	if len(got.writer.written) != 0 {
+		tb.Fatal("a failed release stored a manifest")
+	}
+}
+
 func articlesMissing(tb testing.TB, got ran) {
 	tb.Helper()
 	want := outcome.ArticlesMissing(answertest.Missing(tb))

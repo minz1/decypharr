@@ -116,5 +116,5 @@ func TestSplitPlainWithAGapIsALayoutError(t *testing.T) {
 	s := newSite(t)
 	s.post("Movie.mkv.001", video(testPart))
 	s.post("Movie.mkv.003", video(testPart))
-	refused(t, s.run("Film.nzb"), "a split file is missing a part")
+	contentRejected(t, s.run("Film.nzb"), "a split file is missing a part")
 }

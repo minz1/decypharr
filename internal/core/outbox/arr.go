@@ -195,17 +195,21 @@ func foldedPath(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, `\`, "/"))
 }
 
-func anchoredRel(dropped string, anchors []string) (string, bool) {
+func matchAnchored(dropped, rel string, anchors []string) (bool, bool) {
+	anchored := false
 	for _, anchor := range anchors {
 		if anchor == "" {
 			continue
 		}
 		marker := "/" + anchor + "/"
 		if _, after, ok := strings.CutLast(dropped, marker); ok {
-			return after, true
+			anchored = true
+			if after == rel {
+				return true, true
+			}
 		}
 	}
-	return "", false
+	return false, anchored
 }
 
 func commonImportDir(imports []arr.ImportedFile) string {
@@ -235,8 +239,8 @@ func commonImportDir(imports []arr.ImportedFile) string {
 }
 
 func names(dropped, rel, commonDir string, anchors []string) bool {
-	if sub, anchored := anchoredRel(dropped, anchors); anchored {
-		return sub == rel
+	if matched, anchored := matchAnchored(dropped, rel, anchors); anchored {
+		return matched
 	}
 	if !strings.Contains(rel, "/") {
 		if commonDir != "" && strings.HasPrefix(dropped, commonDir) {

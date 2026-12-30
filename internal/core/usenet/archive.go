@@ -125,7 +125,7 @@ func (r *run) screenPrefix(c *candidate, set volumeSet, base *articleReader, err
 	if archive.FaultOf(err) == archive.FaultPassword {
 		return c.rejected(lockedRelease)
 	}
-	return c.rejected(unscreenedRelease)
+	return c.faulted(unscreenedRelease)
 }
 
 func (l *listing) open(c *candidate, set volumeSet) error {

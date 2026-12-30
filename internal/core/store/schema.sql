@@ -20,7 +20,7 @@ CREATE TABLE grabs (
     failure_seq        INTEGER NOT NULL DEFAULT 0,
     failure_reason     TEXT NOT NULL DEFAULT '',
     failure_verdict    TEXT NOT NULL DEFAULT '' CHECK (
-        failure_verdict IN ('', 'articles_missing', 'provider_rejected')
+        failure_verdict IN ('', 'articles_missing', 'provider_rejected', 'content_rejected')
     ),
     failure_at_ns      INTEGER NOT NULL DEFAULT 0,
     active_attempt_id  INTEGER DEFAULT NULL CHECK (active_attempt_id IS NULL OR active_attempt_id > 0),

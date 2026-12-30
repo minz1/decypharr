@@ -580,81 +580,185 @@ func assertMixedSymlinksAndPayloads(
 	}
 }
 
-func TestAmbiguousNumberingAndBudgetTimeoutFailPlainlyWithoutBlocklistPrefix(t *testing.T) {
+func TestContentRejectionAuthorizesArrFailWhileBudgetTimeoutStaysPlain(t *testing.T) {
 	t.Parallel()
-	t.Run("ambiguous segment numbering 1 1 3", func(t *testing.T) {
-		t.Parallel()
-		rig := newNNTPRig(t, 0,
-			nntpProviderSpec{backbone: "backbone-a"},
-			nntpProviderSpec{backbone: "backbone-b"},
-		)
-		s := rig.stack
-		s.start()
+	t.Run("ambiguous segment numbering 1 1 3", testContentRejectedAmbiguousNumbering)
+	t.Run("compressed archive", testContentRejectedCompressedArchive)
+	t.Run("no eligible release files", testContentRejectedNoEligibleFiles)
+	t.Run("probe budget timeout", testBudgetTimeoutStaysPlainFailure)
+}
 
-		builder := &nzbBuilder{prefix: "ambig"}
-		builder.add("Show.S01E01.mkv", headerFixture("\x1a\x45\xdf\xa3", 3*nzbPartSize), []int{1, 1, 3})
-		// Seed Sonarr history for the expected nzoID so suppressing Arr delivery is genuinely exercised.
-		const expectedID = "grab-1"
-		s.arr.grabbed(expectedID)
-		// Deliberately publish nothing to fake NNTP so every provider answers 430; ambiguity must still
-		// withhold ArticlesMissing.
-		nzoID := s.sabAdd("Show.S01E01.Ambiguous.nzb", tvCategory, builder.document())
-		if nzoID != expectedID {
-			t.Fatalf("sabAdd nzoID = %q, want %q", nzoID, expectedID)
-		}
-		s.waitMoved("ambiguous NZB fails", func() bool {
-			held, found := s.grab(nzoID)
-			return found && held.State.Phase == grab.PhaseFailed
-		})
-		assertPlainSABFailure(t, rig, nzoID, reasonAmbiguousSegments)
-	})
+func testContentRejectedAmbiguousNumbering(t *testing.T) {
+	t.Parallel()
+	rig := newNNTPRig(t, 0,
+		nntpProviderSpec{backbone: "backbone-a"},
+		nntpProviderSpec{backbone: "backbone-b"},
+	)
+	builder := &nzbBuilder{prefix: "ambig"}
+	builder.add("Show.S01E01.mkv", headerFixture("\x1a\x45\xdf\xa3", 3*nzbPartSize), []int{1, 1, 3})
+	// Deliberately publish nothing to fake NNTP so every provider answers 430; ambiguity must still
+	// report VerdictContentRejected (never ArticlesMissing).
+	nzoID := submitAndWaitNZBFailed(t, rig.stack, "Show.S01E01.Ambiguous.nzb", builder.document())
+	assertContentRejectedSABFailure(t, rig, nzoID, reasonAmbiguousSegments)
+}
 
-	t.Run("probe budget timeout", func(t *testing.T) {
-		t.Parallel()
-		release := make(chan struct{})
-		stalledHit := make(chan struct{})
-		var hitOnce sync.Once
+func testContentRejectedCompressedArchive(t *testing.T) {
+	t.Parallel()
+	rig := newNNTPRig(t, 0, nntpProviderSpec{backbone: "backbone-a"})
+	builder := &nzbBuilder{prefix: "deflated"}
+	builder.add("Show.S01E01.zip", makeDeflatedZIP(t, "Show.S01E01.mkv"), nil)
+	builder.publish(rig.servers...)
+	nzoID := submitAndWaitNZBFailed(t, rig.stack, "Show.S01E01.Compressed.nzb", builder.document())
+	assertContentRejectedSABFailure(t, rig, nzoID, "")
+}
 
-		builder := &nzbBuilder{prefix: "timeout"}
-		builder.add("Show.S01E01.mkv", headerFixture("\x1a\x45\xdf\xa3", 2*nzbPartSize), nil)
-		stalled := builder.add("Show.S01E02.mkv", headerFixture("\x1a\x45\xdf\xa3", 2*nzbPartSize), nil)
+func testContentRejectedNoEligibleFiles(t *testing.T) {
+	t.Parallel()
+	rig := newNNTPRig(t, 0, nntpProviderSpec{backbone: "backbone-a"})
+	builder := &nzbBuilder{prefix: "nfo-only"}
+	builder.add("readme.nfo", []byte("release notes only"), nil)
+	builder.publish(rig.servers...)
+	nzoID := submitAndWaitNZBFailed(t, rig.stack, "Show.S01E01.NFOOnly.nzb", builder.document())
+	assertContentRejectedSABFailure(t, rig, nzoID, verdict.ReasonNothingLeft)
+}
 
-		stallOnSecond := func(command, msgID string) string {
-			if command != "STAT" && command != "BODY" {
-				return ""
-			}
-			for _, id := range stalled.ids {
-				if strings.Contains(msgID, id) {
-					hitOnce.Do(func() { close(stalledHit) })
-					<-release
-					return ""
-				}
-			}
+func testBudgetTimeoutStaysPlainFailure(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	stalledHit := make(chan struct{})
+	var hitOnce sync.Once
+
+	builder := &nzbBuilder{prefix: "timeout"}
+	builder.add("Show.S01E01.mkv", headerFixture("\x1a\x45\xdf\xa3", 2*nzbPartSize), nil)
+	stalled := builder.add("Show.S01E02.mkv", headerFixture("\x1a\x45\xdf\xa3", 2*nzbPartSize), nil)
+
+	stallOnSecond := func(command, msgID string) string {
+		if command != "STAT" && command != "BODY" {
 			return ""
 		}
-		rig := newNNTPRig(t, nzbBudget,
-			nntpProviderSpec{backbone: "backbone-a", reply: stallOnSecond},
-			nntpProviderSpec{backbone: "backbone-b", reply: stallOnSecond},
-		)
-		// Register release cleanup AFTER newNNTPRig so LIFO cleanup unblocks handlers before srv.Close().
-		t.Cleanup(func() { close(release) })
-		s := rig.stack
-		s.limits.UsenetAttempts = 1
-		s.start()
-
-		const expectedID = "grab-1"
-		s.arr.grabbed(expectedID)
-		nzoID := s.sabAdd("Show.S01.BudgetTimeout.nzb", tvCategory, builder.document())
-		if nzoID != expectedID {
-			t.Fatalf("sabAdd nzoID = %q, want %q", nzoID, expectedID)
+		for _, id := range stalled.ids {
+			if strings.Contains(msgID, id) {
+				hitOnce.Do(func() { close(stalledHit) })
+				<-release
+				return ""
+			}
 		}
-		waitSignal(t, "stalled NNTP request reaches fake server", nzbWaitLimit, stalledHit)
-		s.waitMoved("budget-timed-out NZB fails", func() bool {
-			held, found := s.grab(nzoID)
-			return found && held.State.Phase == grab.PhaseFailed
-		})
-		assertPlainSABFailure(t, rig, nzoID, verdict.ReasonBudgetExpired)
+		return ""
+	}
+	rig := newNNTPRig(t, nzbBudget,
+		nntpProviderSpec{backbone: "backbone-a", reply: stallOnSecond},
+		nntpProviderSpec{backbone: "backbone-b", reply: stallOnSecond},
+	)
+	// Register release cleanup AFTER newNNTPRig so LIFO cleanup unblocks handlers before srv.Close().
+	t.Cleanup(func() { close(release) })
+	s := rig.stack
+	s.limits.UsenetAttempts = 1
+	s.start()
+
+	const expectedID = "grab-1"
+	s.arr.grabbed(expectedID)
+	nzoID := s.sabAdd("Show.S01.BudgetTimeout.nzb", tvCategory, builder.document())
+	if nzoID != expectedID {
+		t.Fatalf("sabAdd nzoID = %q, want %q", nzoID, expectedID)
+	}
+	waitSignal(t, "stalled NNTP request reaches fake server", nzbWaitLimit, stalledHit)
+	s.waitMoved("budget-timed-out NZB fails", func() bool {
+		held, found := s.grab(nzoID)
+		return found && held.State.Phase == grab.PhaseFailed
 	})
+	assertPlainSABFailure(t, rig, nzoID, verdict.ReasonBudgetExpired)
+}
+
+func makeDeflatedZIP(t *testing.T, name string) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	zw := zip.NewWriter(&compressed)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+	if err != nil {
+		t.Fatalf("create deflated zip header: %v", err)
+	}
+	if _, err = w.Write(headerFixture("\x1a\x45\xdf\xa3", 2*nzbPartSize)); err != nil {
+		t.Fatalf("write deflated zip payload: %v", err)
+	}
+	if err = zw.Close(); err != nil {
+		t.Fatalf("close deflated zip: %v", err)
+	}
+	return compressed.Bytes()
+}
+
+func submitAndWaitNZBFailed(t *testing.T, s *stack, nzbName string, doc []byte) string {
+	t.Helper()
+	s.start()
+	const expectedID = "grab-1"
+	s.arr.grabbed(expectedID)
+	nzoID := s.sabAdd(nzbName, tvCategory, doc)
+	if nzoID != expectedID {
+		t.Fatalf("sabAdd nzoID = %q, want %q", nzoID, expectedID)
+	}
+	s.waitMoved(nzbName+" fails", func() bool {
+		held, found := s.grab(nzoID)
+		return found && held.State.Phase == grab.PhaseFailed
+	})
+	return nzoID
+}
+
+func assertContentRejectedSABFailure(t *testing.T, rig *nntpRig, nzoID, wantReason string) {
+	t.Helper()
+	s := rig.stack
+	assertFailedGrabVerdict(t, rig, nzoID, outcome.VerdictContentRejected, wantReason)
+	assertNonMissingSABHistory(t, s, nzoID, wantReason)
+	s.waitOutbox("arr_fail intent delivers for "+nzoID, func() bool {
+		for _, intent := range s.intents(grab.IntentArrFail) {
+			if intent.Intent.GrabID == nzoID && intent.State == store.IntentDone {
+				return true
+			}
+		}
+		return false
+	})
+	if failed := s.arr.allFailed(); failed[nzoID] != 1 {
+		t.Errorf("Sonarr failed = %v, want %q delivered once on VerdictContentRejected", failed, nzoID)
+	}
+}
+
+func assertFailedGrabVerdict(
+	t *testing.T, rig *nntpRig, nzoID string, wantKind outcome.VerdictKind, wantReason string,
+) {
+	t.Helper()
+	s := rig.stack
+	held, found := s.grab(nzoID)
+	if !found || held.State.Phase != grab.PhaseFailed {
+		t.Fatalf("grab %s = %+v (found %t), want failed", nzoID, held.State, found)
+	}
+	if held.State.FailureVerdict.Kind() != wantKind {
+		t.Errorf("grab %s verdict = %s, want %s", nzoID, held.State.FailureVerdict, wantKind)
+	}
+	if wantReason != "" && held.State.FailureReason != wantReason {
+		t.Errorf("grab %s failure_reason = %q, want %q", nzoID, held.State.FailureReason, wantReason)
+	}
+	if _, exists := s.item(nzoID); exists {
+		t.Errorf("failed grab %s published a library item", nzoID)
+	}
+	if exists, err := rig.manifests.Exists(nzoID); err != nil || exists {
+		t.Errorf("failed grab %s left a .meta manifest (exists=%t, err=%v)", nzoID, exists, err)
+	}
+}
+
+func assertNonMissingSABHistory(t *testing.T, s *stack, nzoID, wantReason string) {
+	t.Helper()
+	slot, found := s.sabHistorySlot(nzoID)
+	if !found || slot.Status != sabFailedStatus {
+		t.Fatalf("SAB history for %s = %+v (found %t), want Failed", nzoID, slot, found)
+	}
+	if wantReason != "" && slot.FailMessage != wantReason {
+		t.Errorf("SAB history fail_message = %q, want %q", slot.FailMessage, wantReason)
+	}
+	if wantReason == "" && slot.FailMessage == "" {
+		t.Errorf("SAB history fail_message is empty for %s", nzoID)
+	}
+	if strings.HasPrefix(slot.FailMessage, sabArticlesMissingLabel) ||
+		strings.Contains(strings.ToLower(slot.FailMessage), sabMissingFragment) {
+		t.Errorf("SAB history fail_message %q must not carry the ArticlesMissing blocklist prefix", slot.FailMessage)
+	}
 }
 
 func assertPlainSABFailure(t *testing.T, rig *nntpRig, nzoID, wantReason string) {

@@ -71,7 +71,7 @@ func classify(status int) DeliveryKind {
 
 func AuthorizesBlocklist(verdict outcome.ReleaseVerdict) bool {
 	switch verdict.Kind() {
-	case outcome.VerdictArticlesMissing, outcome.VerdictProviderRejected:
+	case outcome.VerdictArticlesMissing, outcome.VerdictProviderRejected, outcome.VerdictContentRejected:
 		return true
 	case outcome.VerdictNone:
 	}

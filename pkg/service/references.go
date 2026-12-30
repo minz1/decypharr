@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog"
+
 	"github.com/sirrobot01/decypharr/internal/core/runtime"
 	"github.com/sirrobot01/decypharr/internal/core/store"
 	"github.com/sirrobot01/decypharr/pkg/library"
@@ -36,6 +38,7 @@ type lookupFunc func(folder, file string) []string
 type references struct {
 	roots []string
 	mount string
+	log   zerolog.Logger
 
 	mu       sync.Mutex
 	library  *library.Library
@@ -64,8 +67,12 @@ type PruneCandidate struct {
 	EligibleAt        time.Time `json:"eligible_at"`
 }
 
-func newReferences(roots []string, mountPath string) *references {
-	return &references{roots: roots, mount: filepath.Clean(mountPath)}
+func newReferences(roots []string, mountPath string, log ...zerolog.Logger) *references {
+	logger := zerolog.Nop()
+	if len(log) > 0 {
+		logger = log[0]
+	}
+	return &references{roots: roots, mount: filepath.Clean(mountPath), log: logger}
 }
 
 func (r *references) follow(held *library.Library) {
@@ -142,13 +149,36 @@ func (r *references) forgetBaseline() {
 
 func (r *references) pruned(report runtime.PruneReport, err error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.last.RanAt, r.last.Aborted = time.Now(), ""
 	if err != nil {
 		r.last.Aborted = err.Error()
 	}
 	r.last.Marked, r.last.Cleared = len(report.Marked), len(report.Cleared)
 	r.last.Deleted, r.last.Unknown = len(report.Retired), len(report.Unknown)
+	status := r.last
+	r.mu.Unlock()
+
+	if err != nil {
+		r.log.Warn().Err(err).
+			Int("links", status.Links).
+			Int("referenced", status.Referenced).
+			Int("dangling", status.Dangling).
+			Int("marked", status.Marked).
+			Int("cleared", status.Cleared).
+			Int("retired", status.Deleted).
+			Int("unknown", status.Unknown).
+			Msg("Prune pass finished with errors")
+		return
+	}
+	r.log.Info().
+		Int("links", status.Links).
+		Int("referenced", status.Referenced).
+		Int("dangling", status.Dangling).
+		Int("marked", status.Marked).
+		Int("cleared", status.Cleared).
+		Int("retired", status.Deleted).
+		Int("unknown", status.Unknown).
+		Msg("Prune pass completed")
 }
 
 func (r *references) status() PruneStatus {

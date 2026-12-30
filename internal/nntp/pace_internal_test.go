@@ -50,4 +50,32 @@ func TestEndingThePaceQueuesAWaitingRequestAsPlayback(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatalf("request after its pace ended: %v", err)
 	}
+	snap := c.admission[WorkloadStreamPrefetch].snapshot()
+	if snap.failed != 0 {
+		t.Errorf("stream_prefetch failed = %d, want 0 after pace promotion", snap.failed)
+	}
+	if snap.canceled != 1 {
+		t.Errorf("stream_prefetch canceled = %d, want 1 after pace promotion", snap.canceled)
+	}
+}
+
+func TestCanceledWaiterNeverCountsAsAdmissionFailure(t *testing.T) {
+	t.Parallel()
+	pp := newTestPool(1)
+	c := newAcquireTestClient(t, pp)
+	// Do not fill pp.slots; let scanEligible attempt getOrCreateFromPool on an
+	// already-canceled context so any dial error must be classified as canceled.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err := c.waitForConnection(ctx, WorkloadStreamPrefetch, []*ProviderPool{pp}, nil)
+	if err == nil {
+		t.Fatal("waitForConnection succeeded on canceled context")
+	}
+	snap := c.admission[WorkloadStreamPrefetch].snapshot()
+	if snap.failed != 0 {
+		t.Errorf("failed = %d, want 0 on canceled context", snap.failed)
+	}
+	if snap.canceled != 1 {
+		t.Errorf("canceled = %d, want 1 on canceled context", snap.canceled)
+	}
 }

@@ -2,6 +2,7 @@ package outcome
 
 import (
 	"github.com/sirrobot01/decypharr/internal/core/outcome/internal/sealed"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/gate"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 )
 
@@ -73,11 +74,19 @@ const (
 	VerdictNone             = sealed.VerdictNone
 	VerdictArticlesMissing  = sealed.VerdictArticlesMissing
 	VerdictProviderRejected = sealed.VerdictProviderRejected
+	VerdictContentRejected  = sealed.VerdictContentRejected
 )
 
 func ArticlesMissing(answer nntp.Answer) ReleaseVerdict {
 	if answer.Kind() == nntp.AnswerMissing {
 		return sealed.NewVerdict(VerdictArticlesMissing)
+	}
+	return ReleaseVerdict{}
+}
+
+func ContentRejected(result gate.Result) ReleaseVerdict {
+	if result.Status() == gate.StatusRejected {
+		return sealed.NewVerdict(VerdictContentRejected)
 	}
 	return ReleaseVerdict{}
 }

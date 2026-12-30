@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/gate"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 )
@@ -144,8 +145,12 @@ func TestOnlyAProviderRejectionCondemnsTheRelease(t *testing.T) {
 func TestReleaseVerdictNames(t *testing.T) {
 	t.Parallel()
 	rejected := outcome.VerdictOnRelease(outcome.ProviderRejected(named(), why))
+	content := outcome.ContentRejected(gate.Rejected(why))
 	for want, got := range map[string]outcome.ReleaseVerdict{
-		"none": {}, "articles_missing": outcome.ArticlesMissing(answertest.Missing(t)), "provider_rejected": rejected,
+		"none":              {},
+		"articles_missing":  outcome.ArticlesMissing(answertest.Missing(t)),
+		"provider_rejected": rejected,
+		"content_rejected":  content,
 	} {
 		if got.String() != want {
 			t.Errorf("verdict = %q, want %q", got, want)
@@ -183,19 +188,40 @@ func TestOnlyAMissingAnswerCondemnsTheArticles(t *testing.T) {
 	}
 }
 
+func TestOnlyARejectedGateCondemnsTheContent(t *testing.T) {
+	t.Parallel()
+	for name, result := range map[string]gate.Result{
+		"invalid":          {},
+		"pass":             gate.Pass(),
+		"fault":            gate.Fault(why),
+		"incomplete":       gate.Incomplete(why),
+		"articles_missing": gate.ArticlesMissing(answertest.Missing(t), why),
+	} {
+		if got := outcome.ContentRejected(result); got != (outcome.ReleaseVerdict{}) {
+			t.Errorf("verdict on a %s gate = %v, want none", name, got)
+		}
+	}
+	if got := outcome.ContentRejected(gate.Rejected(why)); got.Kind() != outcome.VerdictContentRejected {
+		t.Errorf("verdict on a rejected gate = %v, want content_rejected", got)
+	}
+}
+
 func TestAReleaseVerdictIsWrittenButNeverDecoded(t *testing.T) {
 	t.Parallel()
 	for want, verdict := range map[string]outcome.ReleaseVerdict{
 		`""`:                  {},
 		`"articles_missing"`:  outcome.ArticlesMissing(answertest.Missing(t)),
 		`"provider_rejected"`: outcome.VerdictOnRelease(outcome.ProviderRejected(named(), why)),
+		`"content_rejected"`:  outcome.ContentRejected(gate.Rejected(why)),
 	} {
 		text, err := json.Marshal(verdict)
 		if err != nil || string(text) != want {
 			t.Errorf("Marshal(%v) = %s, %v; want %s", verdict, text, err, want)
 		}
 	}
-	for _, text := range []string{`"articles_missing"`, `"provider_rejected"`, `{"kind":1}`, `{"Kind":2}`, `1`} {
+	for _, text := range []string{
+		`"articles_missing"`, `"provider_rejected"`, `"content_rejected"`, `{"kind":1}`, `{"Kind":2}`, `1`,
+	} {
 		var got struct {
 			Verdict outcome.ReleaseVerdict `json:"verdict"`
 		}

@@ -8,6 +8,7 @@ const (
 	StatusInvalid Status = iota
 	StatusPass
 	StatusRejected
+	StatusFault
 	StatusArticlesMissing
 	StatusIncomplete
 )
@@ -20,6 +21,8 @@ func (s Status) String() string {
 		return "pass"
 	case StatusRejected:
 		return "rejected"
+	case StatusFault:
+		return "fault"
 	case StatusArticlesMissing:
 		return "articles_missing"
 	case StatusIncomplete:
@@ -37,6 +40,8 @@ type Result struct {
 func Pass() Result { return Result{status: StatusPass} }
 
 func Rejected(reason string) Result { return Result{status: StatusRejected, reason: reason} }
+
+func Fault(reason string) Result { return Result{status: StatusFault, reason: reason} }
 
 func Incomplete(reason string) Result { return Result{status: StatusIncomplete, reason: reason} }
 

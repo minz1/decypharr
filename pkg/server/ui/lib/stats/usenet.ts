@@ -18,6 +18,7 @@ interface Provider {
 
 interface UsenetStats {
   maxConnections: number;
+  open: number;
   active: number;
   idle: number;
   totalCreated: number;
@@ -61,10 +62,14 @@ const parseUsenet = (record?: Record<string, unknown>): UsenetStats | undefined 
   }
   const pool = recordOrEmpty(record, "pool");
   const buffers = recordOrEmpty(record, "buffers");
+  const active = numOrZero(pool, "active");
+  const idle = numOrZero(pool, "idle");
+  const open = "open" in pool ? numOrZero(pool, "open") : active + idle;
   return {
     maxConnections: numOrZero(pool, "max_connections"),
-    active: numOrZero(pool, "active"),
-    idle: numOrZero(pool, "idle"),
+    open,
+    active,
+    idle,
     totalCreated: numOrZero(pool, "total_created"),
     memoryAllocated: numOrZero(buffers, "memory_allocated"),
     memoryInUse: numOrZero(buffers, "memory_in_use"),
@@ -78,10 +83,10 @@ const share = (part: number, whole: number): number => (whole > 0 ? (part / whol
 const usenetView = (stats: UsenetStats): { texts: Record<string, string>; bars: Bars } => ({
   texts: {
     servers: `${stats.providers.length} server(s) configured`,
-    connections: `${formatNumber(stats.totalCreated)} / ${formatNumber(stats.maxConnections)} connections`,
+    connections: `${formatNumber(stats.open)} / ${formatNumber(stats.maxConnections)} connections`,
     buffers: `Stream buffer allocations: ${formatBytes(stats.memoryAllocated)} · In use: ${formatBytes(stats.memoryInUse)}`,
     "parser-cache": `Parser body cache: ${formatBytes(stats.cachedBodyBytes)}. This cache is separate from stream buffers.`,
-    utilization: `${share(stats.totalCreated, stats.maxConnections).toFixed(1)}%`,
+    utilization: `${Math.min(share(stats.open, stats.maxConnections), PERCENT).toFixed(1)}%`,
     active: `Active: ${stats.active}`,
     idle: `Idle: ${stats.idle}`,
   },

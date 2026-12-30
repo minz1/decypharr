@@ -36,6 +36,7 @@ func TestStatusesAreNamed(t *testing.T) {
 	for status, result := range map[Status]Result{
 		StatusPass:            Pass(),
 		StatusRejected:        Rejected("why"),
+		StatusFault:           Fault("why"),
 		StatusIncomplete:      Incomplete("why"),
 		StatusInvalid:         {},
 		StatusArticlesMissing: ArticlesMissing(answertest.Missing(t), "why"),

@@ -140,6 +140,7 @@ type Client struct {
 	// backup provider. Zero preserves completion-only backup semantics.
 	streamBackupWait       time.Duration
 	streamBackupSpillovers atomic.Uint64
+	totalCreated           atomic.Uint64
 
 	// g owns every goroutine and lease of this client: the reaper, the janitor,
 	// the conns-closer, dials and verify pings, and (as a child) the repair
@@ -824,43 +825,22 @@ func (c *Client) waitForConnection(
 
 	var lastErr error
 	for {
-		if c.stopped() {
-			c.finishWait(w, admissionFailed)
-			return nil, config.UsenetProvider{}, task.ErrStopped
+		if err := c.checkWaiterStop(ctx, w); err != nil {
+			return nil, config.UsenetProvider{}, err
 		}
 		c.register(w)
 
-		scan := c.scanEligible(ctx, workload, eligible, faults)
-		if scan.conn != nil {
-			c.deregister(w)
-			c.finishWait(w, admissionSucceeded)
-			return scan.conn, scan.pool.config, nil
-		}
-		if scan.err != nil {
-			lastErr = scan.err
-		}
-		// Every provider had a free slot and failed to produce a connection:
-		// surface the error instead of spinning on dial failures.
-		if scan.busy == 0 && scan.failed > 0 {
-			c.deregister(w)
-			c.finishWait(w, admissionFailed)
-			return nil, config.UsenetProvider{}, lastErr
+		conn, cfg, done, err := c.tryScanEligible(ctx, w, workload, eligible, faults, &lastErr)
+		if done {
+			return conn, cfg, err
 		}
 
 		timer.Reset(wakeFallback)
 		select {
 		case pp := <-w.handoff:
-			// The releaser already removed us from the queue; we own a held
-			// slot on pp now. Do not deregister here — the token is consumed.
-			conn, err := c.getOrCreateFromPool(ctx, pp, pp.config, false)
-			if err == nil {
-				c.finishWait(w, admissionSucceeded)
-				return conn, pp.config, nil
-			}
-			c.releaseSlot(pp)
-			faults.note(pp, err)
-			if !errors.Is(err, errDialCooldown) {
-				lastErr = err
+			conn, cfg, done, err = c.claimHandoff(ctx, w, pp, faults, &lastErr)
+			if done {
+				return conn, cfg, err
 			}
 		case <-timer.C:
 			c.deregister(w)
@@ -870,6 +850,81 @@ func (c *Client) waitForConnection(
 			return nil, config.UsenetProvider{}, ctx.Err()
 		}
 	}
+}
+
+func (c *Client) checkWaiterStop(ctx context.Context, w *slotWaiter) error {
+	if c.stopped() {
+		c.finishWait(w, admissionFailed)
+		return task.ErrStopped
+	}
+	if err := ctx.Err(); err != nil {
+		c.finishWait(w, admissionCanceled)
+		return err
+	}
+	return nil
+}
+
+func (c *Client) tryScanEligible(
+	ctx context.Context,
+	w *slotWaiter,
+	workload Workload,
+	eligible []*ProviderPool,
+	faults *acquireFaults,
+	lastErr *error,
+) (*Connection, config.UsenetProvider, bool, error) {
+	scan := c.scanEligible(ctx, workload, eligible, faults)
+	if scan.conn != nil {
+		c.deregister(w)
+		c.finishWait(w, admissionSucceeded)
+		return scan.conn, scan.pool.config, true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		c.deregister(w)
+		c.finishWait(w, admissionCanceled)
+		return nil, config.UsenetProvider{}, true, err
+	}
+	if scan.err != nil {
+		*lastErr = scan.err
+	}
+	// Every provider had a free slot and failed to produce a connection:
+	// surface the error instead of spinning on dial failures.
+	if scan.busy == 0 && scan.failed > 0 {
+		c.deregister(w)
+		c.finishWait(w, admissionFailed)
+		return nil, config.UsenetProvider{}, true, *lastErr
+	}
+	return nil, config.UsenetProvider{}, false, nil
+}
+
+// claimHandoff consumes a slot token handed off on pp. The releaser already
+// removed w from the queue, so claimHandoff must release pp on any failure.
+func (c *Client) claimHandoff(
+	ctx context.Context,
+	w *slotWaiter,
+	pp *ProviderPool,
+	faults *acquireFaults,
+	lastErr *error,
+) (*Connection, config.UsenetProvider, bool, error) {
+	if err := ctx.Err(); err != nil {
+		c.releaseSlot(pp)
+		c.finishWait(w, admissionCanceled)
+		return nil, config.UsenetProvider{}, true, err
+	}
+	conn, err := c.getOrCreateFromPool(ctx, pp, pp.config, false)
+	if err == nil {
+		c.finishWait(w, admissionSucceeded)
+		return conn, pp.config, true, nil
+	}
+	c.releaseSlot(pp)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		c.finishWait(w, admissionCanceled)
+		return nil, config.UsenetProvider{}, true, ctxErr
+	}
+	faults.note(pp, err)
+	if !errors.Is(err, errDialCooldown) {
+		*lastErr = err
+	}
+	return nil, config.UsenetProvider{}, false, nil
 }
 
 // eligibleScan is the result of one non-blocking pass over eligible pools.
@@ -892,6 +947,9 @@ func (c *Client) scanEligible(
 	var scan eligibleScan
 	ignoreCooldowns := !slices.ContainsFunc(eligible, (*ProviderPool).isWarm)
 	for _, pp := range eligible {
+		if ctx.Err() != nil {
+			return scan
+		}
 		if !ignoreCooldowns && !pp.isWarm() {
 			faults.noteCooling(pp)
 			continue
@@ -906,6 +964,9 @@ func (c *Client) scanEligible(
 			return scan
 		}
 		c.releaseSlot(pp)
+		if ctx.Err() != nil {
+			return scan
+		}
 		faults.note(pp, err)
 		if errors.Is(err, errDialCooldown) {
 			// Raced into a cooldown (pool drained after the isWarm check):
@@ -1083,6 +1144,7 @@ func (c *Client) dial(ctx context.Context, pp *ProviderPool, provider config.Use
 		hook()
 	}
 	pp.noteDialSuccess()
+	c.totalCreated.Add(1)
 	conn.pool = pp                         // identity for put/release routing
 	pp.activeConns.Store(conn, struct{}{}) // Register as active (checked-out)
 	// Store, then recheck (see the pooled path above).
@@ -1546,9 +1608,9 @@ func (c *Client) Stats() map[string]any {
 		totalMax += maxC
 
 		providerInfo := map[string]any{
-			"id":              p.ID(),
+			"id":              p.PublicID(),
 			"host":            p.Host,
-			"username":        p.Username,
+			"username":        utils.MaskIdentity(p.Username),
 			"port":            p.Port,
 			"max_connections": maxC,
 			"active":          active,
@@ -1558,13 +1620,15 @@ func (c *Client) Stats() map[string]any {
 		}
 
 		// Add speed test result if available
-		if result, found := c.speedTestResults.Load(p.ID()); found {
-			providerInfo["speed_test"] = map[string]any{
-				"latency_ms": result.LatencyMs,
-				"speed_mbps": result.SpeedMBps,
-				"bytes_read": result.BytesRead,
-				"tested_at":  result.TestedAt.Format("2006-01-02T15:04:05Z07:00"),
-				"error":      result.Error,
+		if c.speedTestResults != nil {
+			if result, found := c.speedTestResults.Load(p.ID()); found {
+				providerInfo["speed_test"] = map[string]any{
+					"latency_ms": result.LatencyMs,
+					"speed_mbps": result.SpeedMBps,
+					"bytes_read": result.BytesRead,
+					"tested_at":  result.TestedAt.Format("2006-01-02T15:04:05Z07:00"),
+					"error":      result.Error,
+				}
 			}
 		}
 
@@ -1579,7 +1643,8 @@ func (c *Client) Stats() map[string]any {
 	}
 	poolStats := map[string]any{
 		"max_connections": totalMax,
-		"total_created":   totalActive + totalIdle,
+		"open":            totalActive + totalIdle,
+		"total_created":   c.totalCreated.Load(),
 		"active":          totalActive,
 		"idle":            totalIdle,
 		statWaiting: map[string]int{
@@ -1979,14 +2044,14 @@ func blameCancel(ctx context.Context, window []StatResult, statErr error) error 
 	return ctx.Err()
 }
 
-// findProvider resolves a provider by its canonical ID. A bare host is
-// accepted as a fallback when exactly one provider uses that host; with
-// two accounts on the same host it returns nil rather than guessing.
+// findProvider resolves a provider by its canonical or public ID. A bare host
+// is accepted as a fallback when exactly one provider uses that host; with two
+// accounts on the same host it returns nil rather than guessing.
 func (c *Client) findProvider(key string) *config.UsenetProvider {
 	var hostMatch *config.UsenetProvider
 	hostMatches := 0
 	for i := range c.providers {
-		if c.providers[i].ID() == key {
+		if c.providers[i].ID() == key || c.providers[i].PublicID() == key {
 			return &c.providers[i]
 		}
 		if c.providers[i].Host == key {
@@ -2001,8 +2066,8 @@ func (c *Client) findProvider(key string) *config.UsenetProvider {
 }
 
 // SpeedTest runs a speed test for a specific provider, identified by
-// config.UsenetProvider.ID(). A bare host is accepted for compatibility
-// with older callers as long as only one provider uses that host.
+// config.UsenetProvider.PublicID() or ID(). A bare host is accepted for
+// compatibility with older callers as long as only one provider uses that host.
 func (c *Client) SpeedTest(ctx context.Context, providerID string, messageID string) SpeedTestResult {
 	result := SpeedTestResult{
 		Provider: providerID,
@@ -2016,9 +2081,10 @@ func (c *Client) SpeedTest(ctx context.Context, providerID string, messageID str
 		return result
 	}
 	// Store under the canonical ID so Stats() finds it regardless of how
-	// the caller named the provider.
+	// the caller named the provider, while keeping raw usernames out of the
+	// returned result payload.
 	providerID = targetProvider.ID()
-	result.Provider = providerID
+	result.Provider = targetProvider.PublicID()
 
 	// Acquire through the pool so the test counts against the provider's
 	// connection cap — a direct dial could exceed max_connections by one,

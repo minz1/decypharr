@@ -30,9 +30,13 @@ func (c *candidate) rejected(reason string) finding {
 	return finding{candidate: c.label(), gate: gate.Rejected(reason)}
 }
 
+func (c *candidate) faulted(reason string) finding {
+	return finding{candidate: c.label(), gate: gate.Fault(reason)}
+}
+
 func (c *candidate) blocked(result gate.Result, answer nntp.Answer) finding {
 	if result.Status() == gate.StatusArticlesMissing && c.doubt != "" {
-		return c.rejected("articles are missing but " + c.doubt)
+		return c.faulted("articles are missing but " + c.doubt)
 	}
 	return finding{candidate: c.label(), gate: result, answer: answer}
 }
@@ -58,7 +62,7 @@ func (r *run) probe(ctx context.Context, c *candidate) finding {
 		return c.unread()
 	case KindPAR2, KindNFO:
 	}
-	return c.rejected("a service file reached the content gates")
+	return c.faulted("a service file reached the content gates")
 }
 
 func (r *run) article(ctx context.Context, ev *evidence, messageID, label string) (Article, bool) {

@@ -27,7 +27,7 @@ func TestReduce(t *testing.T) {
 		verdict  outcome.VerdictKind
 		reason   string
 	}{
-		"nothing":            {nil, outcome.VerdictNone, ReasonNothingLeft},
+		"nothing":            {nil, outcome.VerdictContentRejected, ReasonNothingLeft},
 		"all pass":           {[]ProbeOutcome{passed}, outcome.VerdictNone, ""},
 		"dead survivor":      {[]ProbeOutcome{dead}, outcome.VerdictArticlesMissing, ReasonMissing},
 		"dead beside a pass": {[]ProbeOutcome{passed, dead}, outcome.VerdictArticlesMissing, ReasonMissing},
@@ -37,7 +37,7 @@ func TestReduce(t *testing.T) {
 		},
 		"only a filtered candidate": {
 			[]ProbeOutcome{with(dead, func(o *ProbeOutcome) { o.PostFilterSurvived = false })},
-			outcome.VerdictNone, ReasonNothingLeft,
+			outcome.VerdictContentRejected, ReasonNothingLeft,
 		},
 		"dead as the budget expired": {
 			[]ProbeOutcome{with(dead, func(o *ProbeOutcome) { o.BudgetExpired = true })},
@@ -63,6 +63,17 @@ func TestReduce(t *testing.T) {
 		},
 		"dead beside a rejected container": {
 			[]ProbeOutcome{dead, {Candidate: "locked", Gate: gate.Rejected("password"), PostFilterSurvived: true}},
+			outcome.VerdictContentRejected, ReasonRejected,
+		},
+		"dead beside an internal fault": {
+			[]ProbeOutcome{dead, {Candidate: "panic", Gate: gate.Fault("panic"), PostFilterSurvived: true}},
+			outcome.VerdictNone, ReasonRejected,
+		},
+		"rejected beside an internal fault": {
+			[]ProbeOutcome{
+				{Candidate: "locked", Gate: gate.Rejected("password"), PostFilterSurvived: true},
+				{Candidate: "panic", Gate: gate.Fault("panic"), PostFilterSurvived: true},
+			},
 			outcome.VerdictNone, ReasonRejected,
 		},
 		"dead in a malformed release": {
@@ -75,6 +86,10 @@ func TestReduce(t *testing.T) {
 		},
 		"rejected": {
 			[]ProbeOutcome{passed, {Candidate: "locked", Gate: gate.Rejected("password"), PostFilterSurvived: true}},
+			outcome.VerdictContentRejected, ReasonRejected,
+		},
+		"fault": {
+			[]ProbeOutcome{passed, {Candidate: "unscreened", Gate: gate.Fault("unscreened"), PostFilterSurvived: true}},
 			outcome.VerdictNone, ReasonRejected,
 		},
 		"a missing result without the wire answer": {

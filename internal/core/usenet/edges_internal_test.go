@@ -126,7 +126,7 @@ func TestSegmentsWithoutAnIDAreALayoutError(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("Movie.mkv", video(2*testPart)).ids[1] = ""
-	refused(t, s.run("Release.nzb"), "a segment has no message ID")
+	contentRejected(t, s.run("Release.nzb"), "a segment has no message ID")
 }
 
 func TestAPostWithoutPartSizeUsesItsRange(t *testing.T) {
@@ -373,7 +373,7 @@ func TestAPanickingBodyReadIsEvidence(t *testing.T) {
 		t.Fatal("a panicked read succeeded")
 	}
 	result, _, failed := found.failure()
-	if !failed || result != gate.Rejected("the parser panicked on a") {
+	if !failed || result != gate.Fault("the parser panicked on a") {
 		t.Fatalf("evidence = %v %q %v", result, result.Reason(), failed)
 	}
 }

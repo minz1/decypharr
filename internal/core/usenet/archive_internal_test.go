@@ -138,7 +138,7 @@ func TestPasswordSources(t *testing.T) {
 	}
 }
 
-func TestUnusableArchivesAreRejectedWithoutAVerdict(t *testing.T) {
+func TestUnusableArchivesAreContentRejected(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct{ dir, password, reason string }{
 		"rar data, no password":    {"rar5-aes", "", lockedRelease},
@@ -154,10 +154,7 @@ func TestUnusableArchivesAreRejectedWithoutAVerdict(t *testing.T) {
 			s := newSite(t)
 			s.postSet(load(t, row.dir))
 			got := s.run("Release.nzb", func(r *Request, _ *Config) { r.Password = row.password })
-			refused(t, got, row.reason)
-			if got.Retryable {
-				t.Fatal("a rejected release is not retryable")
-			}
+			contentRejected(t, got, row.reason)
 		})
 	}
 }
@@ -166,7 +163,7 @@ func TestACorruptContainerIsRejected(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("movie.rar", blob("Rar!\x1a\x07\x01\x00", 3*testPart))
-	refused(t, s.run("Release.nzb"), unreadableArchive)
+	contentRejected(t, s.run("Release.nzb"), unreadableArchive)
 }
 
 func TestArchiveEntriesAreFiltered(t *testing.T) {
@@ -189,7 +186,7 @@ func TestAnArchiveWithNothingWantedIsNoRelease(t *testing.T) {
 	s := newSite(t)
 	s.postSet(load(t, "rar5-files"))
 	got := s.run("Release.nzb", func(r *Request, _ *Config) { r.Rules.Allowed = []string{"epub"} })
-	refused(t, got, "no eligible release files")
+	contentRejected(t, got, "no eligible release files")
 }
 
 func TestObfuscatedRARVolumesJoin(t *testing.T) {
@@ -260,7 +257,7 @@ func TestSplitZIPNeedsBothEnds(t *testing.T) {
 			t.Parallel()
 			s := newSite(t)
 			s.postSet(row.change(load(t, "zip-split")))
-			refused(t, s.run("Release.nzb"), row.reason)
+			contentRejected(t, s.run("Release.nzb"), row.reason)
 		})
 	}
 }
@@ -274,7 +271,7 @@ func TestMissingArchiveArticlesAreReported(t *testing.T) {
 		"first volume": {"rar5-multi", "movie.part01.rar", articlesMissing},
 		"last volume":  {"rar5-multi", "movie.part17.rar", articlesMissing},
 		"a locked last volume": {"rar5-aes", "movie.part09.rar", func(tb testing.TB, got ran) {
-			refused(tb, got, lockedRelease)
+			contentRejected(tb, got, lockedRelease)
 		}},
 		"a 7z end header":     {"7z-multi", "movie.7z.009", unscreened},
 		"a ZIP last volume":   {"zip-split", "movie.zip", unscreened},
@@ -310,10 +307,7 @@ func TestAnUnpostedLastVolumeIsNotPublished(t *testing.T) {
 			files := load(t, dir)
 			s.postSet(files[:len(files)-1])
 			got := s.run("Release{{secret}}.nzb")
-			refused(t, got, reason)
-			if got.Retryable {
-				t.Fatal("a cut archive is not retryable")
-			}
+			contentRejected(t, got, reason)
 		})
 	}
 }
@@ -350,10 +344,7 @@ func TestASingleWrongPasswordPublishesNothing(t *testing.T) {
 			s := newSite(t)
 			s.postSet(load(t, dir))
 			got := s.run("Release.nzb", func(r *Request, _ *Config) { r.Password = "wrong" })
-			refused(t, got, lockedRelease)
-			if got.Retryable {
-				t.Fatal("a wrong password is not retryable")
-			}
+			contentRejected(t, got, lockedRelease)
 		})
 	}
 }
@@ -391,8 +382,5 @@ func TestAnUnprovenEncryptedRAR4EntryIsRejected(t *testing.T) {
 		r.Password = "wrong"
 		r.Rules.Allowed = []string{"mp3"}
 	})
-	refused(t, got, lockedRelease)
-	if got.Retryable {
-		t.Fatal("an unproven password is not retryable")
-	}
+	contentRejected(t, got, lockedRelease)
 }

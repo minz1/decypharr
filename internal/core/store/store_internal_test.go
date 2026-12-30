@@ -269,7 +269,7 @@ func TestOpenRefusesAnUnrelatedDatabaseUntouched(t *testing.T) {
 		"app id only":   {[]string{"PRAGMA application_id = 42"}, "application id 0x2a"},
 		"our version":   {[]string{"CREATE TABLE movies (id)", "PRAGMA user_version = 1"}, "application id 0x0"},
 		"old schema":    {[]string{Schema(), "PRAGMA user_version = 1"}, "application id 0x0"},
-		"later version": {[]string{"CREATE TABLE grabs (id)", "PRAGMA user_version = 3"}, "schema version 3 is not 2"},
+		"later version": {[]string{"CREATE TABLE grabs (id)", "PRAGMA user_version = 4"}, "schema version 4 is not 3"},
 		"one table missing": {
 			[]string{Schema(), "DROP TABLE prune_ledger", setAppID, "PRAGMA user_version = 1"},
 			`["prune_ledger"] are missing`,
@@ -300,12 +300,18 @@ func TestOpenRefusesAnUnrelatedDatabaseUntouched(t *testing.T) {
 	}
 }
 
-func TestOpenMigratesV1DatabaseToV2AndRecoversOutbox(t *testing.T) {
+func TestOpenMigratesV1DatabaseToCurrentAndRecoversOutbox(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "v1.db")
 	setAppID := fmt.Sprintf("PRAGMA application_id = %d", applicationID)
-	raw := rawFile(t, path,
+	v1Schema := strings.Replace(
 		Schema(),
+		"'articles_missing', 'provider_rejected', 'content_rejected'",
+		"'articles_missing', 'provider_rejected'",
+		1,
+	)
+	raw := rawFile(t, path,
+		v1Schema,
 		"ALTER TABLE outbox_intents DROP COLUMN checkpoint_json",
 		setAppID,
 		"PRAGMA user_version = 1",
@@ -319,8 +325,8 @@ func TestOpenMigratesV1DatabaseToV2AndRecoversOutbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := openFile(t, path)
-	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"2"}) {
-		t.Fatalf("user_version = %q, want [2]", got)
+	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"3"}) {
+		t.Fatalf("user_version = %q, want [3]", got)
 	}
 	recovered, err := s.RecoverRunningIntents(t.Context(), time.Now().UTC())
 	if err != nil {
@@ -328,6 +334,54 @@ func TestOpenMigratesV1DatabaseToV2AndRecoversOutbox(t *testing.T) {
 	}
 	if len(recovered) != 1 || recovered[0].State != IntentPending {
 		t.Errorf("recovered = %+v, want 1 pending intent", recovered)
+	}
+}
+
+func TestOpenMigratesV2DatabaseToV3AndAcceptsContentRejected(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "v2.db")
+	setAppID := fmt.Sprintf("PRAGMA application_id = %d", applicationID)
+	v2Schema := strings.Replace(
+		Schema(),
+		"'articles_missing', 'provider_rejected', 'content_rejected'",
+		"'articles_missing', 'provider_rejected'",
+		1,
+	)
+	raw := rawFile(t, path,
+		v2Schema,
+		setAppID,
+		"PRAGMA user_version = 2",
+	)
+	var seed []entry
+	for _, item := range validRows() {
+		if item.table == "grabs" || item.table == "placements" {
+			seed = append(seed, item)
+		}
+	}
+	if err := insert(t.Context(), raw.db, seed...); err != nil {
+		t.Fatalf("seed v2 grabs/placements: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s := openFile(t, path)
+	if got := column(t, s.db, "PRAGMA user_version"); !slices.Equal(got, []string{"3"}) {
+		t.Fatalf("user_version = %q, want [3]", got)
+	}
+	if got := column(t, s.db, "SELECT id FROM grabs"); !slices.Equal(got, []string{"g"}) {
+		t.Fatalf("grabs after v2->v3 migration = %q, want [g]", got)
+	}
+	if got := column(t, s.db, "SELECT provider_torrent_id FROM placements"); !slices.Equal(got, []string{"ABC"}) {
+		t.Fatalf("placements after v2->v3 migration = %q, want [ABC]", got)
+	}
+	if err := update(t, s, "grabs.failure_verdict", "content_rejected"); err != nil {
+		t.Fatalf("update grabs.failure_verdict = content_rejected after v2->v3 migration: %v", err)
+	}
+	// Verify foreign keys remain enforced after migration.
+	if _, err := s.db.ExecContext(t.Context(),
+		"UPDATE grabs SET active_attempt_id = 999 WHERE id = 'g'"); err == nil {
+		t.Error("foreign keys were not enforced after v2->v3 migration")
 	}
 }
 

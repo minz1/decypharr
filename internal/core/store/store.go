@@ -18,7 +18,10 @@ import (
 )
 
 const (
-	SchemaVersion  = 2
+	schemaV1       = 1
+	schemaV2       = 2
+	schemaV3       = 3
+	SchemaVersion  = schemaV3
 	ApplicationID  = 0x44435033 // "DCP3"
 	schemaVersion  = SchemaVersion
 	applicationID  = ApplicationID
@@ -194,7 +197,7 @@ func initialized(ctx context.Context, tx *sql.Tx) (int, error) {
 			return 0, fmt.Errorf("not a decypharr database: no schema version, but it holds %q", present)
 		}
 		return 0, nil
-	case 1, schemaVersion:
+	case schemaV1, schemaV2, schemaVersion:
 		if appID != applicationID {
 			return 0, fmt.Errorf("not a decypharr database: application id 0x%x is not 0x%x", appID, applicationID)
 		}
@@ -262,32 +265,93 @@ func scanNames(ctx context.Context, tx *sql.Tx, query string) ([]string, error) 
 }
 
 func (s *Store) initSchema(ctx context.Context) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire schema connection: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin the schema transaction: %w", err)
+	}
+	version, checkErr := initialized(ctx, tx)
+	if checkErr != nil || version == schemaVersion {
+		_ = tx.Rollback()
+		return checkErr
+	}
+	if version == 0 {
+		return createSchema(ctx, tx)
+	}
+	if err = tx.Rollback(); err != nil {
+		return fmt.Errorf("rollback pre-migration check: %w", err)
+	}
+	return migrateSchema(ctx, conn)
+}
+
+func createSchema(ctx context.Context, tx *sql.Tx) error {
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("create the schema: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", applicationID)); err != nil {
+		return fmt.Errorf("record the application id: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return fmt.Errorf("record the schema version: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit the schema: %w", err)
+	}
+	return nil
+}
+
+// migrateSchema upgrades an existing database to schemaVersion. Table-rebuild
+// migrations require PRAGMA foreign_keys = OFF outside any transaction.
+func migrateSchema(ctx context.Context, conn *sql.Conn) error {
+	if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF"); err != nil {
+		return fmt.Errorf("disable foreign keys for migration: %w", err)
+	}
+	defer func() {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "PRAGMA foreign_keys = ON")
+	}()
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin the migration transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	version, checkErr := initialized(ctx, tx)
 	if checkErr != nil || version == schemaVersion {
 		return checkErr
 	}
-	if version == 0 {
-		if _, err = tx.ExecContext(ctx, schema); err != nil {
-			return fmt.Errorf("create the schema: %w", err)
-		}
-		if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", applicationID)); err != nil {
-			return fmt.Errorf("record the application id: %w", err)
-		}
-	} else if err = migrateV1ToV2(ctx, tx); err != nil {
+	if err = runMigrations(ctx, tx, version); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("record the schema version: %w", err)
 	}
 	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("commit the schema: %w", err)
+		return fmt.Errorf("commit the migration: %w", err)
+	}
+	if _, err = conn.ExecContext(ctx, "PRAGMA foreign_keys = ON"); err != nil {
+		return fmt.Errorf("re-enable foreign keys after migration: %w", err)
 	}
 	return nil
+}
+
+func runMigrations(ctx context.Context, tx *sql.Tx, version int) error {
+	if version < schemaV2 {
+		if err := migrateV1ToV2(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if version < schemaV3 {
+		if err := migrateV2ToV3(ctx, tx); err != nil {
+			return err
+		}
+	}
+	return verifyForeignKeys(ctx, tx)
 }
 
 func migrateV1ToV2(ctx context.Context, tx *sql.Tx) error {
@@ -302,4 +366,86 @@ func migrateV1ToV2(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+func migrateV2ToV3(ctx context.Context, tx *sql.Tx) error {
+	var ddl string
+	if err := tx.QueryRowContext(ctx,
+		"SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'grabs'").Scan(&ddl); err != nil {
+		return fmt.Errorf("inspect grabs schema: %w", err)
+	}
+	if strings.Contains(ddl, "'content_rejected'") {
+		return nil
+	}
+	const rebuildGrabs = `
+CREATE TABLE grabs_v3 (
+    id                 TEXT NOT NULL PRIMARY KEY CHECK (id != ''),
+    lookup_key         TEXT NOT NULL CHECK (lookup_key != ''),
+    protocol           TEXT NOT NULL CHECK (protocol IN ('torrent', 'nzb')),
+    profile_name       TEXT NOT NULL CHECK (profile_name != ''),
+    category           TEXT NOT NULL CHECK (category != ''),
+    release_name       TEXT NOT NULL CHECK (release_name != ''),
+    download_action    TEXT NOT NULL CHECK (download_action IN ('symlink', 'download', 'strm', 'none')),
+    download_uncached  INTEGER NOT NULL CHECK (download_uncached IN (0, 1)),
+    owning_arr         TEXT NOT NULL DEFAULT '',
+    manual             INTEGER NOT NULL CHECK (manual IN (0, 1)),
+    download_dir       TEXT NOT NULL CHECK (download_dir != ''),
+    phase              TEXT NOT NULL CHECK (phase IN (
+        'queued', 'throttled', 'submitting', 'provider', 'awaiting_links', 'acting', 'complete', 'failed', 'deleting'
+    )),
+    phase_since_ns     INTEGER NOT NULL,
+    provider_phase     TEXT NOT NULL DEFAULT '',
+    stalled_since_ns   INTEGER NOT NULL DEFAULT 0,
+    throttle_count     INTEGER NOT NULL DEFAULT 0,
+    failure_seq        INTEGER NOT NULL DEFAULT 0,
+    failure_reason     TEXT NOT NULL DEFAULT '',
+    failure_verdict    TEXT NOT NULL DEFAULT '' CHECK (
+        failure_verdict IN ('', 'articles_missing', 'provider_rejected', 'content_rejected')
+    ),
+    failure_at_ns      INTEGER NOT NULL DEFAULT 0,
+    active_attempt_id  INTEGER DEFAULT NULL CHECK (active_attempt_id IS NULL OR active_attempt_id > 0),
+    nzb_meta_id        TEXT NOT NULL DEFAULT '',
+    payload_json       TEXT NOT NULL DEFAULT '{}',
+    created_at_ns      INTEGER NOT NULL,
+    updated_at_ns      INTEGER NOT NULL,
+    FOREIGN KEY (id, active_attempt_id) REFERENCES placements(grab_id, attempt_id) DEFERRABLE INITIALLY DEFERRED
+) STRICT;
+INSERT INTO grabs_v3 (
+    id, lookup_key, protocol, profile_name, category, release_name, download_action, download_uncached,
+    owning_arr, manual, download_dir, phase, phase_since_ns, provider_phase, stalled_since_ns,
+    throttle_count, failure_seq, failure_reason, failure_verdict, failure_at_ns, active_attempt_id,
+    nzb_meta_id, payload_json, created_at_ns, updated_at_ns
+)
+SELECT
+    id, lookup_key, protocol, profile_name, category, release_name, download_action, download_uncached,
+    owning_arr, manual, download_dir, phase, phase_since_ns, provider_phase, stalled_since_ns,
+    throttle_count, failure_seq, failure_reason, failure_verdict, failure_at_ns, active_attempt_id,
+    nzb_meta_id, payload_json, created_at_ns, updated_at_ns
+FROM grabs;
+DROP TABLE grabs;
+ALTER TABLE grabs_v3 RENAME TO grabs;
+CREATE INDEX idx_grabs_lookup_key ON grabs(lookup_key);
+CREATE INDEX idx_grabs_phase ON grabs(phase);`
+	if _, err := tx.ExecContext(ctx, rebuildGrabs); err != nil {
+		return fmt.Errorf("migrate grabs to v3: %w", err)
+	}
+	return nil
+}
+
+func verifyForeignKeys(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, "PRAGMA foreign_key_check")
+	if err != nil {
+		return fmt.Errorf("verify foreign keys: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if rows.Next() {
+		var table, parent string
+		var rowid, fkid sql.NullInt64
+		if scanErr := rows.Scan(&table, &rowid, &parent, &fkid); scanErr != nil {
+			return fmt.Errorf("foreign key violation after migration: %w", scanErr)
+		}
+		return fmt.Errorf("foreign key violation after migration: table=%s rowid=%v parent=%s fkid=%v",
+			table, rowid.Int64, parent, fkid.Int64)
+	}
+	return rows.Err()
 }

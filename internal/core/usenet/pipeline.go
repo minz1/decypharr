@@ -133,7 +133,7 @@ func (p *Pipeline) parse(ctx context.Context, request Request, document *manifes
 	out.malformed = slices.ContainsFunc(posted, func(f *postedFile) bool { return f.fault != "" })
 	candidates := screen(group(posted), request.Rules, out.name)
 	out.findings = make([]finding, len(candidates))
-	panicked := func(i int) { out.findings[i] = candidates[i].rejected(reasonPanic) }
+	panicked := func(i int) { out.findings[i] = candidates[i].faulted(reasonPanic) }
 	each(len(candidates), panicked, func(i int) {
 		out.findings[i] = stage.probe(ctx, candidates[i])
 	})

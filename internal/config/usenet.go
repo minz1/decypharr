@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strconv"
@@ -55,6 +56,17 @@ type UsenetProvider struct {
 // results, API lookups) must use this, never Host.
 func (u UsenetProvider) ID() string {
 	return fmt.Sprintf("%s:%d/%s", u.Host, u.Port, u.Username)
+}
+
+// PublicID returns a stable provider identifier suitable for API/UI responses
+// that disambiguates multiple accounts on the same host without exposing the
+// raw NNTP username.
+func (u UsenetProvider) PublicID() string {
+	if u.Username == "" {
+		return fmt.Sprintf("%s:%d", u.Host, u.Port)
+	}
+	sum := sha256.Sum256([]byte(u.Username))
+	return fmt.Sprintf("%s:%d#%x", u.Host, u.Port, sum[:4])
 }
 
 // Usenet configuration for usenet streaming and downloading.

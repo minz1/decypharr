@@ -38,7 +38,7 @@ func Reduce(outcomes []ProbeOutcome) (outcome.ReleaseVerdict, string) {
 	}
 	survivors := slices.DeleteFunc(ordered, func(o ProbeOutcome) bool { return !o.PostFilterSurvived })
 	if len(survivors) == 0 {
-		return outcome.ReleaseVerdict{}, ReasonNothingLeft
+		return outcome.ContentRejected(gate.Rejected(ReasonNothingLeft)), ReasonNothingLeft
 	}
 	if o, found := first(survivors, gate.StatusInvalid); found {
 		return outcome.ReleaseVerdict{}, describe(ReasonNoAnswer, o)
@@ -46,8 +46,11 @@ func Reduce(outcomes []ProbeOutcome) (outcome.ReleaseVerdict, string) {
 	if o, found := first(survivors, gate.StatusIncomplete); found {
 		return outcome.ReleaseVerdict{}, describe(ReasonIncomplete, o)
 	}
-	if o, found := first(survivors, gate.StatusRejected); found {
+	if o, found := first(survivors, gate.StatusFault); found {
 		return outcome.ReleaseVerdict{}, describe(ReasonRejected, o)
+	}
+	if o, found := first(survivors, gate.StatusRejected); found {
+		return outcome.ContentRejected(o.Gate), describe(ReasonRejected, o)
 	}
 	if at := slices.IndexFunc(survivors, proven); at >= 0 {
 		o := survivors[at]

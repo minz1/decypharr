@@ -159,6 +159,15 @@ func TestReacquireDeletesOnlyTheFileItCanName(t *testing.T) {
 		"root file ignores nested historical import": {"01.flac", []arr.ImportedFile{
 			imported(1, 31, 1, "/dl/"+itemID+"/Disc1/01.flac"),
 		}, 0},
+		"id and item name nested single file": {"Show.S01E01.mkv", []arr.ImportedFile{
+			imported(1, 41, 1, "/data/downloads/sonarr/"+itemID+"/Show/Show.S01E01.mkv"),
+		}, 41},
+		"id and item name nested subfolder": {"Disc1/01.flac", []arr.ImportedFile{
+			imported(1, 42, 1, "/data/downloads/lidarr/"+itemID+"/Show/Disc1/01.flac"),
+		}, 42},
+		"id and item name still rejects nested historical import for root file": {"01.flac", []arr.ImportedFile{
+			imported(1, 43, 1, "/data/downloads/lidarr/"+itemID+"/Show/Disc1/01.flac"),
+		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

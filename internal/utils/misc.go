@@ -1,6 +1,9 @@
 package utils
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // RemoveItem returns a copy of s without any of values.
 func RemoveItem[S ~[]E, E comparable](s S, values ...E) S {
@@ -27,5 +30,34 @@ func Mask(text string) string {
 		return text[:4] + "****" + text[len(text)-2:]
 	default:
 		return "****"
+	}
+}
+
+// MaskIdentity redacts usernames and email addresses for stats/debug output
+// without leaking raw account identifiers.
+func MaskIdentity(text string) string {
+	const (
+		shortLocalLen     = 2
+		mediumIdentityLen = 4
+		longIdentityLen   = 8
+	)
+	if text == "" {
+		return ""
+	}
+	if local, domain, ok := strings.Cut(text, "@"); ok && domain != "" {
+		runes := []rune(local)
+		if len(runes) <= shortLocalLen {
+			return "***@" + domain
+		}
+		return string(runes[:1]) + "***" + string(runes[len(runes)-1:]) + "@" + domain
+	}
+	runes := []rune(text)
+	switch {
+	case len(runes) > longIdentityLen:
+		return string(runes[:2]) + "***" + string(runes[len(runes)-2:])
+	case len(runes) > mediumIdentityLen:
+		return string(runes[:1]) + "***" + string(runes[len(runes)-1:])
+	default:
+		return "***"
 	}
 }

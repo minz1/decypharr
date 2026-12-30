@@ -268,6 +268,10 @@ func (c *Collector) collectDebrids(ctx context.Context, cfg *config.Config) []de
 			profile = *cached
 		}
 		profile.Name = held.Name
+		profile.Email = utils.MaskIdentity(profile.Email)
+		if strings.Contains(profile.Username, "@") {
+			profile.Username = utils.MaskIdentity(profile.Username)
+		}
 		stats := debridTypes.Stats{
 			Profile:  &profile,
 			Accounts: client.AccountStats(c.service.Library.AccountStates(held.Name)...),

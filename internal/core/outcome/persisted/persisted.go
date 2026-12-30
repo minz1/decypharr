@@ -10,6 +10,7 @@ import (
 func DecodeVerdict(text string) (outcome.ReleaseVerdict, error) {
 	for _, kind := range []outcome.VerdictKind{
 		outcome.VerdictNone, outcome.VerdictArticlesMissing, outcome.VerdictProviderRejected,
+		outcome.VerdictContentRejected,
 	} {
 		known := sealed.NewVerdict(kind)
 		if name, err := known.MarshalText(); err == nil && string(name) == text {

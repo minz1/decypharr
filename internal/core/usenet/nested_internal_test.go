@@ -61,14 +61,14 @@ func TestNestingIsBounded(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("Movie.zip", wrapped(t, maxArchiveDepth+1, video(testPart)))
-	refused(t, s.run("Release.nzb"), "nested too deeply")
+	contentRejected(t, s.run("Release.nzb"), "nested too deeply")
 }
 
 func TestABrokenInnerArchiveIsRejected(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("Movie.zip", zipOf(t, zipped{name: "inner.zip", data: blob("PK\x03\x04", testPart)}))
-	refused(t, s.run("Release.nzb"), unreadableArchive)
+	contentRejected(t, s.run("Release.nzb"), unreadableArchive)
 }
 
 func TestInnerVolumesAreOrdered(t *testing.T) {
@@ -103,7 +103,7 @@ func TestACompressedInnerVolumeIsACompressedRelease(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("Movie.zip", zipOf(t, zipped{name: "inner.rar", data: video(testPart), method: zip.Deflate}))
-	refused(t, s.run("Release.nzb"), compressedRelease)
+	contentRejected(t, s.run("Release.nzb"), compressedRelease)
 }
 
 func TestEntryPaths(t *testing.T) {
@@ -123,5 +123,5 @@ func TestAShortUnwantedEntryIsSkipped(t *testing.T) {
 	files := load(t, "rar5-multi")
 	s.postSet(files[:len(files)-1])
 	got := s.run("Release.nzb", func(r *Request, _ *Config) { r.Rules.Allowed = []string{"nfo"} })
-	refused(t, got, "no eligible release files")
+	contentRejected(t, got, "no eligible release files")
 }

@@ -54,7 +54,7 @@ func (e *evidence) failure() (gate.Result, nntp.Answer, bool) {
 	defer e.mu.Unlock()
 	switch {
 	case e.panickedIn != "":
-		return gate.Rejected("the parser panicked on " + e.panickedIn), nntp.Answer{}, true
+		return gate.Fault("the parser panicked on " + e.panickedIn), nntp.Answer{}, true
 	case e.unchecked != "":
 		return gate.Incomplete("no definite answer for " + e.unchecked), nntp.Failed(), true
 	case e.corrupt != "":

@@ -58,6 +58,15 @@ describe("the usenet summary", () => {
     });
   });
 
+  it("uses open connections instead of cumulative total_created for utilization", () => {
+    const view = usenetView(
+      parsed({ pool: { max_connections: 40, open: 10, total_created: 250, active: 6, idle: 4 } }),
+    );
+
+    expect(view.texts["connections"]).toBe("10 / 40 connections");
+    expect(view.texts["utilization"]).toBe("25.0%");
+  });
+
   it("shows empty bars without a connection limit", () => {
     expect(usenetView(parsed({ pool: {} })).bars).toStrictEqual({ active: 0, idle: 0 });
     expect(usenetView(parsed({ pool: {} })).texts["utilization"]).toBe("0.0%");

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/outcome/persisted"
 	"github.com/sirrobot01/decypharr/internal/core/profile"
 	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 )
@@ -238,14 +239,14 @@ func TestSchemaRefusesTheWrongStorageClass(t *testing.T) {
 
 func TestSchemaAcceptsEveryAllowedValue(t *testing.T) {
 	t.Parallel()
-	missing, rejected := verdictTexts(t)
+	missing, rejected, contentRejected := verdictTexts(t)
 	for name, values := range map[string][]any{
 		"grabs.protocol":           {"torrent", "nzb"},
 		"grabs.download_action":    profileActions(),
 		"grabs.download_uncached":  {0, 1},
 		"grabs.manual":             {0, 1},
 		"grabs.phase":              reducerPhases(),
-		"grabs.failure_verdict":    {"", missing, rejected},
+		"grabs.failure_verdict":    {"", missing, rejected, contentRejected},
 		"placements.status":        {"queued", "downloading", "downloaded", "failed", "dropped"},
 		"placements.progress":      {0, 0.5, 1},
 		"outbox_intents.kind":      reducerIntents(),
@@ -264,7 +265,7 @@ func TestSchemaAcceptsEveryAllowedValue(t *testing.T) {
 	}
 }
 
-func verdictTexts(tb testing.TB) (string, string) {
+func verdictTexts(tb testing.TB) (string, string, string) {
 	tb.Helper()
 	missing, err := outcome.ArticlesMissing(answertest.Missing(tb)).MarshalText()
 	if err != nil {
@@ -275,7 +276,15 @@ func verdictTexts(tb testing.TB) (string, string) {
 	if err != nil {
 		tb.Fatal(err)
 	}
-	return string(missing), string(rejected)
+	contentVerdict, err := persisted.DecodeVerdict("content_rejected")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	contentRejected, err := contentVerdict.MarshalText()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return string(missing), string(rejected), string(contentRejected)
 }
 
 func profileActions() []any {

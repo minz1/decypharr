@@ -41,7 +41,7 @@ func (s *Service) newRuntime() (*runtime.Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.references = newReferences(cfg.Prune.Roots, root)
+	s.references = newReferences(cfg.Prune.Roots, root, s.logs.New("prune"))
 	built := runtime.Config{
 		Store: s.Store, Profiles: s.Profiles, DownloadRoot: downloads,
 		MountRoot: filepath.Join(root, library.EntryAllFolder),

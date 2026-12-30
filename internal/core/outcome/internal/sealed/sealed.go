@@ -104,6 +104,7 @@ const (
 	VerdictNone VerdictKind = iota
 	VerdictArticlesMissing
 	VerdictProviderRejected
+	VerdictContentRejected
 )
 
 func (k VerdictKind) String() string {
@@ -114,6 +115,8 @@ func (k VerdictKind) String() string {
 		return "articles_missing"
 	case VerdictProviderRejected:
 		return "provider_rejected"
+	case VerdictContentRejected:
+		return "content_rejected"
 	}
 	return "unknown"
 }
@@ -132,7 +135,7 @@ func (v ReleaseVerdict) MarshalText() ([]byte, error) {
 	switch v.kind {
 	case VerdictNone:
 		return []byte{}, nil
-	case VerdictArticlesMissing, VerdictProviderRejected:
+	case VerdictArticlesMissing, VerdictProviderRejected, VerdictContentRejected:
 		return []byte(v.kind.String()), nil
 	}
 	return nil, fmt.Errorf("unknown release verdict %d", v.kind)

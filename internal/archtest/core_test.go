@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sirrobot01/decypharr/internal/core/outcome"
+	"github.com/sirrobot01/decypharr/internal/core/usenet/gate"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 )
 
@@ -284,8 +285,14 @@ func TestSealedOutcomeZeroValuesFailClosed(t *testing.T) {
 	if answer.Kind() != nntp.AnswerNone {
 		t.Errorf("the zero NNTP answer is %v, want none", answer)
 	}
+	var result gate.Result
 	if got := outcome.VerdictOnRelease(observation); got != verdict {
 		t.Errorf("the zero observation condemns the release: %v", got)
+	}
+	for _, nonRejected := range []gate.Result{result, gate.Fault("panic"), gate.Incomplete("busy")} {
+		if got := outcome.ContentRejected(nonRejected); got != verdict {
+			t.Errorf("the %v gate condemns the release: %v", nonRejected, got)
+		}
 	}
 	acts := []outcome.ObservationKind{
 		outcome.ObsReady, outcome.ObsConfirmedAbsent, outcome.ObsProviderRejected,
@@ -293,7 +300,9 @@ func TestSealedOutcomeZeroValuesFailClosed(t *testing.T) {
 	if slices.Contains(acts, observation.Kind()) {
 		t.Errorf("the zero observation reads as %v", observation)
 	}
-	blocklists := []outcome.VerdictKind{outcome.VerdictArticlesMissing, outcome.VerdictProviderRejected}
+	blocklists := []outcome.VerdictKind{
+		outcome.VerdictArticlesMissing, outcome.VerdictProviderRejected, outcome.VerdictContentRejected,
+	}
 	if slices.Contains(blocklists, verdict.Kind()) {
 		t.Errorf("the zero verdict reads as %v", verdict)
 	}

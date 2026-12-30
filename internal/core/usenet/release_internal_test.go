@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sirrobot01/decypharr/internal/core/outcome"
 	"github.com/sirrobot01/decypharr/internal/nntp"
 	"github.com/sirrobot01/decypharr/internal/nntp/answertest"
 )
@@ -29,10 +30,7 @@ func TestBrokenNumberingIsNeverMissing(t *testing.T) {
 					s.source.drop(file.ids...)
 				}
 				got := s.run("Release.nzb")
-				refused(t, got, row.reason)
-				if got.Retryable {
-					t.Fatal("a layout error is not retryable")
-				}
+				contentRejected(t, got, row.reason)
 			})
 		}
 	}
@@ -42,7 +40,7 @@ func TestNumberingFromZeroIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("Movie.mkv", video(3*testPart)).numbers = []int{0, 1, 2}
-	refused(t, s.run("Release.nzb"), "do not start at the beginning")
+	contentRejected(t, s.run("Release.nzb"), "do not start at the beginning")
 }
 
 func TestFilteredFilesAreNeverProbed(t *testing.T) {
@@ -69,7 +67,7 @@ func TestFilteredFilesAreNeverProbed(t *testing.T) {
 	}
 }
 
-func TestAFilteredMissingFileGivesNoVerdict(t *testing.T) {
+func TestAFilteredMissingFileIsContentRejected(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
 		file  string
@@ -87,7 +85,7 @@ func TestAFilteredMissingFileGivesNoVerdict(t *testing.T) {
 			s := newSite(t)
 			s.source.drop(s.post(row.file, video(2*testPart)).ids...)
 			got := s.run("Release.nzb", func(r *Request, _ *Config) { row.rules(&r.Rules) })
-			refused(t, got, "no eligible release files")
+			contentRejected(t, got, "no eligible release files")
 		})
 	}
 }
@@ -105,7 +103,7 @@ func TestASoleNameThatIsRefusedPublishesNothing(t *testing.T) {
 	t.Parallel()
 	s := newSite(t)
 	s.post("Movie.mkv", video(testPart))
-	refused(t, s.run("Free Sample.nzb"), "no eligible release files")
+	contentRejected(t, s.run("Free Sample.nzb"), "no eligible release files")
 }
 
 func TestASurvivingFileWithNoArticlesIsMissing(t *testing.T) {
@@ -129,7 +127,7 @@ func TestADeadFileBesideFilteredContentIsNotTheContent(t *testing.T) {
 	s := newSite(t)
 	s.post("setup.exe", blob("MZ", testPart))
 	s.source.drop(s.post("Zk3j9QmP2xLa7", video(testPart)).ids...)
-	refused(t, s.run("Release.nzb"), "no eligible release files")
+	contentRejected(t, s.run("Release.nzb"), "no eligible release files")
 }
 
 func TestOneMissingFileCondemnsThePack(t *testing.T) {
@@ -155,14 +153,15 @@ func TestUncertainAnswersGiveNoVerdict(t *testing.T) {
 		err       error
 		reason    string
 		retryable bool
+		check     func(tb testing.TB, got ran, reason string)
 	}{
-		"transient": {func(testing.TB) nntp.Answer { return nntp.Failed() }, errArticle, "could not be checked", true},
-		"not found": {answertest.NotFound, errArticle, "could not be checked", true},
-		"no answer": {func(testing.TB) nntp.Answer { return nntp.Answer{} }, nil, "could not be checked", true},
+		"transient": {func(testing.TB) nntp.Answer { return nntp.Failed() }, errArticle, "could not be checked", true, refused},
+		"not found": {answertest.NotFound, errArticle, "could not be checked", true, refused},
+		"no answer": {func(testing.TB) nntp.Answer { return nntp.Answer{} }, nil, "could not be checked", true, refused},
 		"found, errored": {
-			func(testing.TB) nntp.Answer { return nntp.Found() }, errors.New("decode"), "could not be checked", true,
+			func(testing.TB) nntp.Answer { return nntp.Found() }, errors.New("decode"), "could not be checked", true, refused,
 		},
-		"corrupt": {answertest.Corrupt, errArticle, "content was rejected", false},
+		"corrupt": {answertest.Corrupt, errArticle, "content was rejected", false, contentRejected},
 	} {
 		for _, part := range []int{0, 1, 3} {
 			t.Run(name, func(t *testing.T) {
@@ -174,7 +173,7 @@ func TestUncertainAnswersGiveNoVerdict(t *testing.T) {
 					s.source.change([]string{file.ids[3]}, func(e *served) { e.answer, e.err = row.answer(t), row.err })
 				}
 				got := s.run("Release.nzb")
-				refused(t, got, row.reason)
+				row.check(t, got, row.reason)
 				if got.Retryable != row.retryable {
 					t.Fatalf("retryable = %v", got.Retryable)
 				}
@@ -213,7 +212,7 @@ func TestMisplacedArticlesAreALayoutError(t *testing.T) {
 			file := s.post("Movie.mkv", video(3*testPart))
 			s.source.change(file.ids[:1], edit)
 			got := s.run("Release.nzb")
-			refused(t, got, "do not fit the NZB layout")
+			contentRejected(t, got, "do not fit the NZB layout")
 		})
 	}
 }
@@ -225,6 +224,9 @@ func TestAPanickingSourceRejects(t *testing.T) {
 	file := s.post("Movie.mkv", data)
 	s.source.change(file.ids[:1], func(e *served) { e.panics = true })
 	got := s.run("Release.nzb")
+	if got.ReleaseVerdict != (outcome.ReleaseVerdict{}) {
+		t.Fatalf("panic produced verdict %v, want none", got.ReleaseVerdict)
+	}
 	if got.FailureReason == "" || got.NZBMetaID != "" || slices.ContainsFunc(got.writer.written, nil) {
 		t.Fatalf("result = %+v", got.PipelineResult)
 	}

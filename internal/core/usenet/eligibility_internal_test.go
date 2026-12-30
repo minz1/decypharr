@@ -51,14 +51,14 @@ func TestATailMissCountsOnlyAfterTheContentsAreScreened(t *testing.T) {
 			func(s *site, file *upload) {
 				s.source.change(file.ids[len(file.ids)-1:], func(e *served) { e.statGone = true })
 			},
-			func(tb testing.TB, got ran) { refused(tb, got, verdict.ReasonNothingLeft) },
+			func(tb testing.TB, got ran) { contentRejected(tb, got, verdict.ReasonNothingLeft) },
 		},
 		"a sample entry, tail gone on STAT": {
 			"movie-sample.mkv", false,
 			func(s *site, file *upload) {
 				s.source.change(file.ids[len(file.ids)-1:], func(e *served) { e.statGone = true })
 			},
-			func(tb testing.TB, got ran) { refused(tb, got, verdict.ReasonNothingLeft) },
+			func(tb testing.TB, got ran) { contentRejected(tb, got, verdict.ReasonNothingLeft) },
 		},
 		"an unwanted entry, tail needed by the listing": {"setup.exe", true, loseLastArticle, unscreened},
 		"a wanted entry, tail needed by the listing":    {"movie.mkv", true, loseLastArticle, articlesMissing},
@@ -88,7 +88,7 @@ func TestATailMissBesideALockedOrSplitArchive(t *testing.T) {
 	}{
 		"a locked RAR": {
 			"rar5-aes", "movie.part09.rar",
-			func(tb testing.TB, got ran) { refused(tb, got, lockedRelease) },
+			func(tb testing.TB, got ran) { contentRejected(tb, got, lockedRelease) },
 		},
 		"a split ZIP": {"zip-split", "movie.zip", unscreened},
 		"a ZIP":       {"zip-stored", "movie.zip", unscreened},
@@ -113,7 +113,7 @@ func TestASampleArchiveIsNeverReinstated(t *testing.T) {
 			if lost {
 				s.source.drop(file.ids...)
 			}
-			refused(t, s.run("Release.nzb"), verdict.ReasonNothingLeft)
+			contentRejected(t, s.run("Release.nzb"), verdict.ReasonNothingLeft)
 		})
 	}
 }
@@ -129,10 +129,7 @@ func TestAnUnidentifiedDeadPostNeverCondemnsARelease(t *testing.T) {
 			s := newSite(t)
 			s.source.drop(s.post("Zk3j9QmP2xLa7", data).ids...)
 			got := s.run("Release.nzb")
-			refused(t, got, verdict.ReasonNothingLeft)
-			if got.Retryable {
-				t.Fatal("nothing to retry")
-			}
+			contentRejected(t, got, verdict.ReasonNothingLeft)
 		})
 	}
 }
@@ -143,11 +140,12 @@ func TestMalformedNumberingAnywhereBlocksAMissingVerdict(t *testing.T) {
 		broken  string
 		numbers []int
 		reason  string
+		check   func(tb testing.TB, got ran, reason string)
 	}{
-		"an omitted first number":  {"", []int{0, 1}, "do not start at the beginning"},
-		"a broken sibling":         {"Show.E01.mkv", []int{1, 1, 3}, "numbers its segments ambiguously"},
-		"a broken filtered sample": {"Show.sample.mkv", []int{1, 1, 3}, verdict.ReasonMalformed},
-		"a broken filtered par2":   {"Show.par2", []int{2, 3, 4}, verdict.ReasonMalformed},
+		"an omitted first number":  {"", []int{0, 1}, "do not start at the beginning", contentRejected},
+		"a broken sibling":         {"Show.E01.mkv", []int{1, 1, 3}, "numbers its segments ambiguously", contentRejected},
+		"a broken filtered sample": {"Show.sample.mkv", []int{1, 1, 3}, verdict.ReasonMalformed, refused},
+		"a broken filtered par2":   {"Show.par2", []int{2, 3, 4}, verdict.ReasonMalformed, refused},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -160,7 +158,7 @@ func TestMalformedNumberingAnywhereBlocksAMissingVerdict(t *testing.T) {
 				s.post(row.broken, video(3*testPart)).numbers = row.numbers
 			}
 			got := s.run("Show.nzb")
-			refused(t, got, row.reason)
+			row.check(t, got, row.reason)
 			if got.Retryable {
 				t.Fatal("a malformed NZB is not retryable")
 			}
@@ -178,7 +176,7 @@ func TestAnArchiveMissingItsLastVolumeIsScreenedFromTheRest(t *testing.T) {
 		"with the password": {"rar5-hp", "movie.part09.rar", "secret", nil, articlesMissing},
 		"without the password": {
 			"rar5-hp", "movie.part09.rar", "", nil,
-			func(tb testing.TB, got ran) { refused(tb, got, lockedRelease) },
+			func(tb testing.TB, got ran) { contentRejected(tb, got, lockedRelease) },
 		},
 		"an article with no answer": {
 			"rar5-multi", "movie.part17.rar", "",
@@ -213,7 +211,7 @@ func TestACorruptUnidentifiedPostRejectsTheRelease(t *testing.T) {
 	s := newSite(t)
 	file := s.post("Zk3j9QmP2xLa7", video(testPart))
 	s.source.change(file.ids, func(e *served) { e.answer, e.err = answertest.Corrupt(t), errArticle })
-	refused(t, s.run("Release.nzb"), "corrupt article")
+	contentRejected(t, s.run("Release.nzb"), "corrupt article")
 }
 
 func TestAnInnerZIPIsNotTakenForATruncatedOuterOne(t *testing.T) {
@@ -257,7 +255,7 @@ func TestADamagedFileIsRejectedDespiteAMissingSibling(t *testing.T) {
 			first := s.post("movie.mkv.001", video(testPart))
 			s.source.change(first.ids, row.damage)
 			s.source.drop(s.post("movie.mkv.002", video(testPart)).ids...)
-			refused(t, s.run("Release.nzb"), row.reason)
+			contentRejected(t, s.run("Release.nzb"), row.reason)
 		})
 	}
 }
