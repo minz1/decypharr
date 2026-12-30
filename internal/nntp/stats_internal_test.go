@@ -34,8 +34,11 @@ func TestStatsRedactsIdentityAndTracksCumulativeDials(t *testing.T) {
 	if !ok {
 		t.Fatalf("pool stats missing: %#v", c.Stats())
 	}
-	if got := pool["open"]; got != 1 {
-		t.Errorf("pool.open = %#v, want 1", got)
+	if got := pool["active"]; got != 1 {
+		t.Errorf("pool.active = %#v, want the reserved slot", got)
+	}
+	if got := pool["open"]; got != 0 {
+		t.Errorf("pool.open = %#v, want 0: a reservation is not an open connection", got)
 	}
 	if got := pool["total_created"]; got != uint64(17) {
 		t.Errorf("pool.total_created = %#v, want 17", got)

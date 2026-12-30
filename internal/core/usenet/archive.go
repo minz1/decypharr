@@ -116,7 +116,7 @@ func (r *run) screenPrefix(c *candidate, set volumeSet, base *articleReader, err
 		if err == nil {
 			switch found := r.outputs(c, list.contents); {
 			case found.gate.Status() == gate.StatusRejected:
-				return found
+				return c.faulted(found.gate.Reason())
 			case !found.excluded:
 				return c.blocked(result, answer)
 			}

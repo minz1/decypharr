@@ -271,7 +271,7 @@ func TestMissingArchiveArticlesAreReported(t *testing.T) {
 		"first volume": {"rar5-multi", "movie.part01.rar", articlesMissing},
 		"last volume":  {"rar5-multi", "movie.part17.rar", articlesMissing},
 		"a locked last volume": {"rar5-aes", "movie.part09.rar", func(tb testing.TB, got ran) {
-			contentRejected(tb, got, lockedRelease)
+			refused(tb, got, lockedRelease)
 		}},
 		"a 7z end header":     {"7z-multi", "movie.7z.009", unscreened},
 		"a ZIP last volume":   {"zip-split", "movie.zip", unscreened},

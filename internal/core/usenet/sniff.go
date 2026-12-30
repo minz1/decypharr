@@ -127,8 +127,25 @@ func (r *run) sniff(ctx context.Context, files []manifest.File) []*postedFile {
 	wg.Wait()
 	for _, file := range posted {
 		file.kind = classify(file)
+		if unresolvedPlain(file, r.rules) {
+			file.kind = KindUnknown
+		}
 	}
 	return posted
+}
+
+// unresolvedPlain reports whether a file's header probe failed transiently and
+// its subject-derived name alone would be refused by the extension filter. The
+// subject may be an obfuscated fallback, so the refusal is not evidence: the
+// file stays unknown and the release is retried instead of being rejected.
+func unresolvedPlain(file *postedFile, rules Rules) bool {
+	if file.kind != KindPlain || file.head != nil || file.answer.Kind() != nntp.AnswerFailed {
+		return false
+	}
+	if _, volumed := parseVolume(file.name); volumed {
+		return false
+	}
+	return rules.refusal(file.name, 0) == refusedExtension
 }
 
 func (r *run) readHead(ctx context.Context, file *postedFile) {

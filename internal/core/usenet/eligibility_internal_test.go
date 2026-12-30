@@ -88,7 +88,7 @@ func TestATailMissBesideALockedOrSplitArchive(t *testing.T) {
 	}{
 		"a locked RAR": {
 			"rar5-aes", "movie.part09.rar",
-			func(tb testing.TB, got ran) { contentRejected(tb, got, lockedRelease) },
+			func(tb testing.TB, got ran) { refused(tb, got, lockedRelease) },
 		},
 		"a split ZIP": {"zip-split", "movie.zip", unscreened},
 		"a ZIP":       {"zip-stored", "movie.zip", unscreened},

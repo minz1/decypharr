@@ -44,6 +44,9 @@ type references struct {
 	library  *library.Library
 	baseline int
 	last     PruneStatus
+	// scanned reports whether the pass in flight has completed a scan; last.Links,
+	// Referenced and Dangling are only that pass's when it has.
+	scanned bool
 }
 
 type PruneStatus struct {
@@ -84,6 +87,9 @@ func (r *references) follow(held *library.Library) {
 func (r *references) References(
 	ctx context.Context, items []store.LibraryItemSnapshot,
 ) (map[string]runtime.Reference, error) {
+	r.mu.Lock()
+	r.scanned = false
+	r.mu.Unlock()
 	scan, err := r.scan(ctx, r.finder(items))
 	if err != nil {
 		return nil, err
@@ -133,6 +139,7 @@ func (r *references) accept(scan referenceScan) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.last.Links, r.last.Referenced, r.last.Dangling = scan.links, len(scan.referenced), scan.dangling
+	r.scanned = true
 	if len(scan.referenced)*percent < r.baseline*keptPercent {
 		return fmt.Errorf("the links lead to %d library items, down from %d in the last run: "+
 			"accept the new count if that is right", len(scan.referenced), r.baseline)
@@ -155,15 +162,18 @@ func (r *references) pruned(report runtime.PruneReport, err error) {
 	}
 	r.last.Marked, r.last.Cleared = len(report.Marked), len(report.Cleared)
 	r.last.Deleted, r.last.Unknown = len(report.Retired), len(report.Unknown)
-	status := r.last
+	status, scanned := r.last, r.scanned
+	r.scanned = false
 	r.mu.Unlock()
 
 	if err != nil {
-		r.log.Warn().Err(err).
-			Int("links", status.Links).
-			Int("referenced", status.Referenced).
-			Int("dangling", status.Dangling).
-			Int("marked", status.Marked).
+		event := r.log.Warn().Err(err)
+		if scanned {
+			event = event.Int("links", status.Links).
+				Int("referenced", status.Referenced).
+				Int("dangling", status.Dangling)
+		}
+		event.Int("marked", status.Marked).
 			Int("cleared", status.Cleared).
 			Int("retired", status.Deleted).
 			Int("unknown", status.Unknown).

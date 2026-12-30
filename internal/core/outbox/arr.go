@@ -195,14 +195,38 @@ func foldedPath(name string) string {
 	return strings.ToLower(strings.ReplaceAll(name, `\`, "/"))
 }
 
-func matchAnchored(dropped, rel string, anchors []string) (bool, bool) {
-	anchored := false
-	for _, anchor := range anchors {
-		if anchor == "" {
-			continue
+// anchorSet locates the item inside a historical import path. The item ID is
+// the authoritative boundary; wrappers are the legacy directory names that may
+// sit directly beneath it (or stand in for it when the ID is absent).
+type anchorSet struct {
+	id       string
+	wrappers []string
+}
+
+func newAnchorSet(item store.LibraryItemSnapshot) anchorSet {
+	set := anchorSet{id: foldedPath(item.ID)}
+	add := func(wrapper string) {
+		usable := wrapper != "" && wrapper != "." && wrapper != "/" && wrapper != set.id
+		if usable && !slices.Contains(set.wrappers, wrapper) {
+			set.wrappers = append(set.wrappers, wrapper)
 		}
-		marker := "/" + anchor + "/"
-		if _, after, ok := strings.CutLast(dropped, marker); ok {
+	}
+	add(foldedPath(item.Name))
+	add(path.Base(foldedPath(item.MountPath)))
+	return set
+}
+
+func matchAnchored(dropped, rel string, anchors anchorSet) (bool, bool) {
+	if anchors.id != "" {
+		if _, after, ok := strings.CutLast(dropped, "/"+anchors.id+"/"); ok {
+			return after == rel || slices.ContainsFunc(anchors.wrappers, func(wrapper string) bool {
+				return after == wrapper+"/"+rel
+			}), true
+		}
+	}
+	anchored := false
+	for _, wrapper := range anchors.wrappers {
+		if _, after, ok := strings.CutLast(dropped, "/"+wrapper+"/"); ok {
 			anchored = true
 			if after == rel {
 				return true, true
@@ -238,7 +262,7 @@ func commonImportDir(imports []arr.ImportedFile) string {
 	return strings.TrimSuffix(joined, "/") + "/"
 }
 
-func names(dropped, rel, commonDir string, anchors []string) bool {
+func names(dropped, rel, commonDir string, anchors anchorSet) bool {
 	if matched, anchored := matchAnchored(dropped, rel, anchors); anchored {
 		return matched
 	}
@@ -287,7 +311,7 @@ func claimedByOther(
 }
 
 func matchesAnyCandidate(
-	item store.LibraryItemSnapshot, fileID string, wanted []string, dropped, commonDir string, anchors []string,
+	item store.LibraryItemSnapshot, fileID string, wanted []string, dropped, commonDir string, anchors anchorSet,
 ) bool {
 	return slices.ContainsFunc(wanted, func(candidate string) bool {
 		return names(dropped, candidate, commonDir, anchors) && !claimedByOther(item.Files, fileID, dropped, candidate)
@@ -298,10 +322,7 @@ func bind(
 	item store.LibraryItemSnapshot, file store.LibraryFileSnapshot, imports []arr.ImportedFile,
 ) (arr.ReacquireProgress, string) {
 	wanted := candidates(file.RelPath)
-	anchors := []string{foldedPath(item.ID), foldedPath(item.Name)}
-	if mountBase := path.Base(foldedPath(item.MountPath)); mountBase != "" && mountBase != "." && mountBase != "/" {
-		anchors = append(anchors, mountBase)
-	}
+	anchors := newAnchorSet(item)
 	commonDir := commonImportDir(imports)
 	named := slices.DeleteFunc(slices.Clone(imports), func(i arr.ImportedFile) bool {
 		return !matchesAnyCandidate(item, file.ID, wanted, foldedPath(i.DroppedPath), commonDir, anchors)

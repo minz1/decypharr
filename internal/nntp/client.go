@@ -141,6 +141,11 @@ type Client struct {
 	streamBackupWait       time.Duration
 	streamBackupSpillovers atomic.Uint64
 	totalCreated           atomic.Uint64
+	// live holds every connection this client established (*Connection →
+	// struct{}) until it is seen closed. Unlike a pool slot, which a dial or
+	// handshake still in progress also holds, a member exists, so the open
+	// gauge derived from it never exceeds totalCreated.
+	live sync.Map
 
 	// g owns every goroutine and lease of this client: the reaper, the janitor,
 	// the conns-closer, dials and verify pings, and (as a child) the repair
@@ -743,7 +748,10 @@ func (c *Client) getAnyAvailableConnectionInTier(
 		c.hasEligibleProviderInTier(exclusions, true) {
 		waitCtx, cancel := context.WithTimeoutCause(ctx, c.streamBackupWait, errStreamBackupWaitElapsed)
 		waited, waitedProvider, err := c.waitForConnection(waitCtx, workload, eligible, faults)
-		spillToBackup := errors.Is(context.Cause(waitCtx), errStreamBackupWaitElapsed) && ctx.Err() == nil
+		// A connection that arrived as the wait expired is the primary tier's
+		// answer: spilling over would orphan it and its slot.
+		spillToBackup := waited == nil &&
+			errors.Is(context.Cause(waitCtx), errStreamBackupWaitElapsed) && ctx.Err() == nil
 		cancel()
 		if spillToBackup {
 			c.streamBackupSpillovers.Add(1)
@@ -1145,6 +1153,8 @@ func (c *Client) dial(ctx context.Context, pp *ProviderPool, provider config.Use
 	}
 	pp.noteDialSuccess()
 	c.totalCreated.Add(1)
+	c.openConnections() // forget the closed ones so the set stays bounded
+	c.live.Store(conn, struct{}{})
 	conn.pool = pp                         // identity for put/release routing
 	pp.activeConns.Store(conn, struct{}{}) // Register as active (checked-out)
 	// Store, then recheck (see the pooled path above).
@@ -1641,10 +1651,14 @@ func (c *Client) Stats() map[string]any {
 		admissionStats[workload.String()] = c.admission[workload].snapshot().
 			stats(waiting[workload], oldestWaitNS[workload])
 	}
+	// open is loaded before total_created: both only grow together at dial,
+	// so this order keeps open <= total_created under a concurrent dial.
+	open := c.openConnections()
+	created := c.totalCreated.Load()
 	poolStats := map[string]any{
 		"max_connections": totalMax,
-		"open":            totalActive + totalIdle,
-		"total_created":   c.totalCreated.Load(),
+		"open":            open,
+		"total_created":   created,
 		"active":          totalActive,
 		"idle":            totalIdle,
 		statWaiting: map[string]int{
@@ -2092,7 +2106,7 @@ func (c *Client) SpeedTest(ctx context.Context, providerID string, messageID str
 	// healthy connection goes back to the pool warm when the test is done.
 	conn, providerCfg, err := c.getConnectionFromProvider(ctx, WorkloadBackground, *targetProvider)
 	if err != nil {
-		result.Error = fmt.Sprintf("connection failed: %v", err)
+		result.Error = speedTestFailure("connection failed", err, *targetProvider)
 		c.speedTestResults.Store(providerID, result)
 		return result
 	}
@@ -2101,7 +2115,7 @@ func (c *Client) SpeedTest(ctx context.Context, providerID string, messageID str
 	pingStart := time.Now()
 	if pingErr := conn.ping(c.pingTimeout); pingErr != nil {
 		c.release(conn)
-		result.Error = fmt.Sprintf("ping failed: %v", pingErr)
+		result.Error = speedTestFailure("ping failed", pingErr, *targetProvider)
 		c.speedTestResults.Store(providerID, result)
 		return result
 	}
@@ -2121,7 +2135,7 @@ func (c *Client) SpeedTest(ctx context.Context, providerID string, messageID str
 
 	if err != nil {
 		c.release(conn)
-		result.Error = fmt.Sprintf("download failed: %v", err)
+		result.Error = speedTestFailure("download failed", err, *targetProvider)
 		c.speedTestResults.Store(providerID, result)
 		return result
 	}
@@ -2153,4 +2167,47 @@ func (c *Client) GetSpeedTestResults() map[string]SpeedTestResult {
 // keyed by config.UsenetProvider.ID().
 func (c *Client) GetSpeedTestResult(providerID string) (SpeedTestResult, bool) {
 	return c.speedTestResults.Load(providerID)
+}
+
+// speedTestFailure renders a failed speed-test step for the result and for
+// /api/stats. Authentication and permission refusals collapse to a fixed
+// message: the server's text routinely echoes the account name back (481/502).
+// Any other message has the provider's credentials masked before it is kept.
+func speedTestFailure(step string, err error, provider config.UsenetProvider) string {
+	if nntpErr, ok := errors.AsType[*Error](err); ok {
+		switch nntpErr.Type {
+		case ErrorTypeAuthentication:
+			return step + ": authentication failed"
+		case ErrorTypePermissionDenied:
+			return step + ": permission denied"
+		case ErrorTypeUnknown, ErrorTypeConnection, ErrorTypeTimeout, ErrorTypeArticleNotFound,
+			ErrorTypeGroupNotFound, ErrorTypeServerBusy, ErrorTypeInvalidCommand, ErrorTypeProtocol,
+			ErrorTypeYencDecode:
+		}
+	}
+	message := err.Error()
+	if provider.Username != "" {
+		message = strings.ReplaceAll(message, provider.Username, utils.MaskIdentity(provider.Username))
+	}
+	if provider.Password != "" {
+		message = strings.ReplaceAll(message, provider.Password, "***")
+	}
+	return step + ": " + message
+}
+
+// openConnections counts the established connections that are not closed,
+// dropping closed ones from the live set as it sees them. Close is idempotent
+// and every discard path ends in it, so each connection leaves the count
+// exactly once, whichever path closed it.
+func (c *Client) openConnections() int {
+	open := 0
+	c.live.Range(func(key, _ any) bool {
+		if conn, ok := key.(*Connection); ok && !conn.IsClosed() {
+			open++
+		} else {
+			c.live.Delete(key)
+		}
+		return true
+	})
+	return open
 }

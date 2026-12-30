@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -220,4 +221,68 @@ func TestBodyJanitorClosesStalledConn(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 		// still open and blocked — correct; Cleanup closes it.
 	}
+}
+
+// TestStreamDemandKeepsAPrimaryConnectionThatArrivesAfterTheWait: the primary
+// dial completes after streamBackupWait has already elapsed. The connection was
+// acquired, so it is returned; spilling over to the backup would orphan it and
+// its pool slot.
+func TestStreamDemandKeepsAPrimaryConnectionThatArrivesAfterTheWait(t *testing.T) {
+	t.Parallel()
+	srv := startGreetingServer(t, "200 ready\r\n")
+	synctest.Test(t, func(t *testing.T) {
+		const spillover = 20 * time.Millisecond
+		primary := newTestPool(1)
+		primary.config.Host, primary.config.Port = "127.0.0.1", srv.port
+		primary.slots <- struct{}{}
+		backup := newTestPool(1)
+		backup.config.Host = "backup"
+		backup.config.Backup = true
+		poolEntry(backup, newPipeConnection(t, true), 0)
+		c := newTieredAcquireTestClient(t, primary, backup, spillover)
+
+		dialed, proceed := make(chan struct{}), make(chan struct{})
+		c.afterDialStoreHook = func() {
+			close(dialed)
+			<-proceed
+		}
+
+		type acquired struct {
+			conn     *Connection
+			provider config.UsenetProvider
+			err      error
+		}
+		result := make(chan acquired, 1)
+		go func() {
+			conn, provider, err := c.getAnyAvailableConnection(t.Context(), WorkloadStreamDemand)
+			result <- acquired{conn, provider, err}
+		}()
+		synctest.Wait() // the acquirer is parked on the saturated primary tier
+		c.releaseSlot(primary)
+		<-dialed // the primary dial has a connection but has not returned it
+		<-time.After(2 * spillover)
+		synctest.Wait() // the wait budget has expired
+		close(proceed)
+
+		got := <-result
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.provider != primary.config {
+			t.Fatalf("got provider %q, want the primary that acquired it", got.provider.Host)
+		}
+		if spills := c.streamBackupSpillovers.Load(); spills != 0 {
+			t.Fatalf("spillovers = %d, want 0", spills)
+		}
+		if !backup.hasIdle() {
+			t.Fatal("the backup connection was consumed")
+		}
+		if n := activeCount(primary); n != 1 {
+			t.Fatalf("%d primary connections checked out, want the one returned", n)
+		}
+		c.put(got.conn, got.provider)
+		if n := len(primary.slots); n != 0 {
+			t.Fatalf("%d primary slots still held after the release", n)
+		}
+	})
 }

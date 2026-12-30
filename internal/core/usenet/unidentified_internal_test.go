@@ -38,3 +38,22 @@ func TestAnUnidentifiedFileThatDidNotAnswerIsRetryable(t *testing.T) {
 		t.Fatal("want a retry")
 	}
 }
+
+func TestAnUnresolvedHeaderIsNotJudgedByItsSubjectExtension(t *testing.T) {
+	t.Parallel()
+	s := newSite(t)
+	s.postAs("payload.bin", "Movie.mkv", video(testPart))
+	writer := &memoryWriter{}
+	pipeline, err := NewPipeline(&flaky{fakeSource: s.source}, writer, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := Request{
+		ID: "x", Filename: "r.nzb", Content: s.document(), Rules: Rules{Allowed: []string{"mkv"}},
+	}
+	got := ran{PipelineResult: pipeline.Run(t.Context(), request), writer: writer}
+	refused(t, got, verdict.ReasonIncomplete)
+	if !got.Retryable {
+		t.Fatal("a transient header failure must be retryable, not a content rejection")
+	}
+}

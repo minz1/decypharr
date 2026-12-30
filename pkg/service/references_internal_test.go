@@ -108,3 +108,47 @@ func TestABrokenStreamIsInspectedOnceInAWhile(t *testing.T) {
 		t.Fatal("another item, or the same one after the rest, was not due")
 	}
 }
+
+func TestAFailedScanLogsNoCountsFromTheLastPass(t *testing.T) {
+	t.Parallel()
+	const mount = "/mnt/decypharr"
+	item := librarytest.Item("item", "Movie", librarytest.File("movie.mkv", 5))
+	root, downloads := t.TempDir(), t.TempDir()
+	symlink(t, mount+"/__all__/Movie/movie.mkv", filepath.Join(downloads, "movie.mkv"))
+	symlink(t, filepath.Join(downloads, "movie.mkv"), filepath.Join(root, "Movie.mkv"))
+	var buf bytes.Buffer
+	held := newReferences([]string{root}, mount, zerolog.New(&buf))
+
+	if _, err := held.References(t.Context(), []store.LibraryItemSnapshot{item}); err != nil {
+		t.Fatal(err)
+	}
+	held.pruned(runtime.PruneReport{}, nil)
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	_, err := held.References(t.Context(), []store.LibraryItemSnapshot{item})
+	if err == nil {
+		t.Fatal("a scan of a root that is gone succeeded")
+	}
+	held.pruned(runtime.PruneReport{}, err)
+
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want two log lines, got %d:\n%s", len(lines), buf.String())
+	}
+	if !strings.Contains(lines[0], `"links":1`) || !strings.Contains(lines[0], `"referenced":1`) {
+		t.Fatalf("the completed pass did not log its counts: %s", lines[0])
+	}
+	warn := lines[1]
+	if !strings.Contains(warn, `"message":"Prune pass finished with errors"`) {
+		t.Fatalf("second line is not the failure: %s", warn)
+	}
+	for _, stale := range []string{`"links"`, `"referenced"`, `"dangling"`} {
+		if strings.Contains(warn, stale) {
+			t.Errorf("the failed pass logged %s from the previous pass: %s", stale, warn)
+		}
+	}
+	if status := held.status(); status.Links != 1 || status.Referenced != 1 {
+		t.Errorf("PruneStatus lost the last completed scan: %+v", status)
+	}
+}

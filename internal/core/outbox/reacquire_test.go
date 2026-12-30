@@ -168,6 +168,18 @@ func TestReacquireDeletesOnlyTheFileItCanName(t *testing.T) {
 		"id and item name still rejects nested historical import for root file": {"01.flac", []arr.ImportedFile{
 			imported(1, 43, 1, "/data/downloads/lidarr/"+itemID+"/Show/Disc1/01.flac"),
 		}, 0},
+		"inner directory named like the item does not replace the id boundary": {"01.flac", []arr.ImportedFile{
+			imported(1, 44, 1, "/dl/"+itemID+"/Disc2/Show/01.flac"),
+		}, 0},
+		"legacy wrapper above a same-named subfolder": {"Show/01.flac", []arr.ImportedFile{
+			imported(1, 45, 1, "/dl/"+itemID+"/Show/Show/01.flac"),
+		}, 45},
+		"v3 layout under the id boundary": {"Show/01.flac", []arr.ImportedFile{
+			imported(1, 46, 1, "/dl/"+itemID+"/Show/01.flac"),
+		}, 46},
+		"two legacy wrappers are not one wrapper": {"01.flac", []arr.ImportedFile{
+			imported(1, 47, 1, "/dl/"+itemID+"/Show/Show/01.flac"),
+		}, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
