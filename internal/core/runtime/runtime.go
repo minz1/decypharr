@@ -53,6 +53,7 @@ type Runtime struct {
 	stage     *state.Atomic[stage]
 	timetable timetable
 	accounts  accounts
+	refusals  refusals
 	items     itemLocks
 	mounts    mounts
 	parsing   chan struct{}
@@ -80,6 +81,7 @@ func New(config Config) (*Runtime, error) {
 		clients: config.Providers, stage: state.NewAtomic(stageNew, stageSuccessors),
 		timetable: timetable{entries: map[string]appointment{}},
 		accounts:  accounts{until: map[string]time.Time{}},
+		refusals:  refusals{buckets: map[string]map[string]bool{}},
 		items:     itemLocks{held: map[string]*itemLock{}},
 		mounts:    mounts{held: map[string]mountHold{}},
 		parsing:   make(chan struct{}, config.Limits.UsenetRuns),

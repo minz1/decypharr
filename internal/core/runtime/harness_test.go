@@ -104,6 +104,8 @@ type fakeProvider struct {
 	onPoll    func(placement outcome.PlacementContext) provider.PollResult
 	onDelete  func(placement outcome.PlacementContext) outcome.Observation
 	onList    func() provider.ListResult
+	resolved  []string
+	onResolve func(placement outcome.PlacementContext) outcome.Observation
 }
 
 func (f *fakeProvider) Provider() string { return f.name }
@@ -153,7 +155,22 @@ func (f *fakeProvider) List(context.Context) provider.ListResult {
 func (f *fakeProvider) ResolveLink(
 	_ context.Context, placement outcome.PlacementContext, link string,
 ) (string, outcome.Observation) {
+	f.mu.Lock()
+	f.resolved = append(f.resolved, link)
+	answer := f.onResolve
+	f.mu.Unlock()
+	if answer != nil {
+		if seen := answer(placement); seen.Kind() != outcome.ObsReady {
+			return "", seen
+		}
+	}
 	return "https://cdn.example/" + link, outcome.Ready(placement)
+}
+
+func (f *fakeProvider) resolvedLinks() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.resolved)
 }
 
 func (f *fakeProvider) DeleteTorrent(_ context.Context, placement outcome.PlacementContext) outcome.Observation {

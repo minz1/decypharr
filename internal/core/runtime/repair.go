@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sirrobot01/decypharr/internal/core/grab"
 	"github.com/sirrobot01/decypharr/internal/core/store"
@@ -69,22 +70,16 @@ func (r *Runtime) repair(
 	ctx context.Context, runID string, source store.SightingSource, itemIDs []string,
 ) (RepairReport, error) {
 	report := RepairReport{RunID: runID}
-	items, err := r.store.ListLibraryItems(ctx)
+	found, err := r.survey(ctx, source, itemIDs)
+	if err != nil {
+		return report, err
+	}
+	report.Checked = len(found)
+	pruned, err := r.unswept(ctx, itemIDs)
 	if err != nil {
 		return report, fmt.Errorf("repair: %w", err)
 	}
-	var found []finding
-	for _, item := range items {
-		if len(itemIDs) > 0 && !slices.Contains(itemIDs, item.ID) {
-			continue
-		}
-		seen := r.probe(ctx, item)
-		if ctx.Err() != nil {
-			return report, ctx.Err()
-		}
-		found = append(found, seen)
-	}
-	report.Checked = len(found)
+	found = slices.DeleteFunc(found, func(seen finding) bool { return pruned[seen.item.ID] })
 	var problems []error
 	unseen := map[string]bool{}
 	for i := range found {
@@ -107,11 +102,59 @@ func (r *Runtime) repair(
 	return report, errors.Join(problems...)
 }
 
-func (r *Runtime) probe(ctx context.Context, item store.LibraryItemSnapshot) finding {
+func (r *Runtime) survey(
+	ctx context.Context, source store.SightingSource, itemIDs []string,
+) ([]finding, error) {
+	items, err := r.store.ListLibraryItems(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("repair: %w", err)
+	}
+	skipped, err := r.unswept(ctx, itemIDs)
+	if err != nil {
+		return nil, fmt.Errorf("repair: %w", err)
+	}
+	deep := source == store.SightingStream || len(itemIDs) > 0
+	var found []finding
+	for _, item := range items {
+		if len(itemIDs) > 0 && !slices.Contains(itemIDs, item.ID) || skipped[item.ID] {
+			continue
+		}
+		seen := r.probe(ctx, item, deep)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		found = append(found, seen)
+	}
+	return found, nil
+}
+
+func (r *Runtime) unswept(ctx context.Context, itemIDs []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(itemIDs) > 0 {
+		return out, nil
+	}
+	ledger, err := r.store.ListPruneLedger(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range ledger {
+		out[entry.ItemID] = true
+	}
+	return out, nil
+}
+
+func (r *Runtime) examine(ctx context.Context, item store.LibraryItemSnapshot, deep bool) []FileHealth {
 	bounded, cancel := context.WithTimeout(ctx, r.timing.ProbeTimeout)
 	defer cancel()
+	if prober, able := r.config.Prober.(DeepProber); deep && able {
+		return prober.ProbeDeep(bounded, item)
+	}
+	return r.config.Prober.Probe(bounded, item)
+}
+
+func (r *Runtime) probe(ctx context.Context, item store.LibraryItemSnapshot, deep bool) finding {
 	health := map[string]FileHealth{}
-	for _, file := range r.config.Prober.Probe(bounded, item) {
+	for _, file := range r.examine(ctx, item, deep) {
 		health[file.FileID()] = file
 	}
 	out := finding{item: item}
@@ -123,7 +166,9 @@ func (r *Runtime) probe(ctx context.Context, item store.LibraryItemSnapshot) fin
 		wanted++
 		switch health[file.ID].Health() {
 		case HealthGood:
-			out.good = append(out.good, file.ID)
+			if deep || !linkIsRefused(file) {
+				out.good = append(out.good, file.ID)
+			}
 		case HealthBroken:
 			out.broken = append(out.broken, health[file.ID])
 		case HealthMissing:
@@ -133,12 +178,14 @@ func (r *Runtime) probe(ctx context.Context, item store.LibraryItemSnapshot) fin
 	}
 	out.healthy = wanted > 0 && len(out.good) == wanted
 	if len(out.broken)+len(out.missing) > 0 {
-		out.backup = r.backup(ctx, item)
+		out.backup = r.backup(ctx, item, deep)
 	}
 	return out
 }
 
-func (r *Runtime) backup(ctx context.Context, item store.LibraryItemSnapshot) store.LibraryPlacement {
+func (r *Runtime) backup(
+	ctx context.Context, item store.LibraryItemSnapshot, deep bool,
+) store.LibraryPlacement {
 	for _, held := range item.Placements {
 		client, known := r.client(held.Key.Bucket())
 		if held.Key == item.Active || !known {
@@ -147,11 +194,24 @@ func (r *Runtime) backup(ctx context.Context, item store.LibraryItemSnapshot) st
 		if _, paused := r.accounts.pausedUntil(held.Key.Bucket(), r.now()); paused {
 			continue
 		}
-		if placement, complete := r.verified(ctx, item, held.LibraryPlacement, client); complete {
+		placement, complete := r.verified(ctx, item, held.LibraryPlacement, client)
+		if complete && (!deep || r.servesLinks(ctx, item, placement.Key)) {
 			return placement
 		}
 	}
 	return store.LibraryPlacement{}
+}
+
+func (r *Runtime) servesLinks(ctx context.Context, item store.LibraryItemSnapshot, key grab.PlacementKey) bool {
+	item.Active = key
+	checked := r.examine(ctx, item, true)
+	return len(checked) > 0 && !slices.ContainsFunc(checked, func(file FileHealth) bool {
+		return file.Health() != HealthGood
+	})
+}
+
+func linkIsRefused(file store.LibraryFileSnapshot) bool {
+	return file.Broken && strings.HasPrefix(file.BrokenReason, linkRefused)
 }
 
 func (r *Runtime) sight(
@@ -165,7 +225,11 @@ func (r *Runtime) sight(
 		}
 	}
 	for _, file := range seen.missing {
-		if (brokenFiles[file.FileID()] || requested[file.FileID()]) && !slices.Contains(seen.recovered, file.FileID()) {
+		refused := slices.ContainsFunc(item.Files, func(held store.LibraryFileSnapshot) bool {
+			return held.ID == file.FileID() && linkIsRefused(held)
+		})
+		asked := brokenFiles[file.FileID()] || requested[file.FileID()]
+		if asked && !refused && !slices.Contains(seen.recovered, file.FileID()) {
 			seen.recovered = append(seen.recovered, file.FileID())
 		}
 	}
@@ -182,6 +246,9 @@ func (r *Runtime) sight(
 		if !requested[file.FileID()] && !seen.backup.Key.Named() {
 			seen.owed = append(seen.owed, store.OutboxIntent{Intent: intent, CreatedAt: r.now()})
 		}
+	}
+	if len(seen.owed) == 0 {
+		return nil
 	}
 	state, err := r.Breaker().Record(ctx, store.BreakerSighting{
 		Bucket: seen.bucket, Source: source, RunID: report.RunID, ItemID: item.ID, Provider: servedBy,

@@ -73,6 +73,9 @@ func (r *Runtime) moved(ctx context.Context, from, to grab.State) {
 	if from.Phase == to.Phase {
 		return
 	}
+	if to.Phase == grab.PhaseComplete || to.Phase == grab.PhaseFailed || to.Phase == grab.PhaseDeleting {
+		r.refusals.forget(to.ID)
+	}
 	r.log.Info().Str("grab_id", to.ID).Str("release", to.ReleaseName).Stringer("from", from.Phase).
 		Stringer("to", to.Phase).Str("reason", to.FailureReason).Stringer("verdict", to.FailureVerdict).
 		Msg("A grab moved")

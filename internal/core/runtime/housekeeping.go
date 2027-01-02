@@ -24,6 +24,7 @@ func (r *Runtime) reap(ctx context.Context, snapshot store.GrabSnapshot, tries i
 	if err == nil && len(owed) == 0 {
 		_, err = r.store.DeleteGrab(ctx, st.ID)
 		if err == nil {
+			r.refusals.forget(st.ID)
 			r.log.Info().Str("grab_id", st.ID).Str("release", st.ReleaseName).Msg("A deleted grab was reaped")
 			for _, placement := range snapshot.Placements {
 				r.slotFreed(ctx, placement.Ref.Provider())

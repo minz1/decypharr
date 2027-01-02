@@ -80,8 +80,12 @@ func MatchFiles(filesJSON string, held []store.LibraryFileSnapshot) (map[string]
 	return out, nil
 }
 
+func liveFiles(files []store.LibraryFileSnapshot) []store.LibraryFileSnapshot {
+	return slices.DeleteFunc(slices.Clone(files), func(file store.LibraryFileSnapshot) bool { return file.Deleted })
+}
+
 func lacking(filesJSON string, wanted []store.LibraryFileSnapshot) (map[string]bool, error) {
-	live := slices.DeleteFunc(slices.Clone(wanted), func(file store.LibraryFileSnapshot) bool { return file.Deleted })
+	live := liveFiles(wanted)
 	matched, err := MatchFiles(filesJSON, live)
 	if err != nil {
 		return nil, err

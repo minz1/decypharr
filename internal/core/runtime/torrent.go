@@ -128,7 +128,7 @@ func (r *Runtime) submit(ctx context.Context, snapshot store.GrabSnapshot, tries
 		return r.follow(started)
 	}
 	result, begun := r.submitAcross(
-		ctx, grab.AddOwner{GrabID: st.ID}, request, r.candidates(payload.Provider), payload.Provider)
+		ctx, grab.AddOwner{GrabID: st.ID}, request, r.askable(snapshot, payload.Provider), payload.Provider)
 	untracked := r.release(ctx, st.ID, result.Leftovers, "the provider kept a torrent it did not accept")
 	if !result.Accepted() {
 		r.endAdds(ctx, begun, untracked)
@@ -292,7 +292,14 @@ func (r *Runtime) poll(ctx context.Context, snapshot store.GrabSnapshot, tries i
 	if ctx.Err() != nil {
 		return r.at(st.Phase, r.timing.Poll)
 	}
-	seen := polled.Observation
+	seen, dropped := polled.Observation, false
+	if seen.Kind() == outcome.ObsReady {
+		files := cmp.Or(polled.FilesJSON, placement.FilesJSON)
+		seen, dropped = r.checkLink(bounded, client, snapshot, placement.Context(), files, seen)
+		if ctx.Err() != nil {
+			return r.at(st.Phase, r.timing.Poll)
+		}
+	}
 	if seen.Kind() == outcome.ObsAccountError {
 		r.pauseAccount(bucketOf(client), seen)
 	}
@@ -311,6 +318,10 @@ func (r *Runtime) poll(ctx context.Context, snapshot store.GrabSnapshot, tries i
 	if err != nil {
 		r.log.Error().Err(err).Str("grab_id", st.ID).Msg("Could not store what the provider reported")
 		return r.again(st.Phase, tries+1)
+	}
+	if dropped && (after.Phase == grab.PhaseQueued || after.Phase == grab.PhaseFailed) {
+		unwanted := []outcome.PlacementContext{placement.Context()}
+		_ = r.release(ctx, st.ID, unwanted, "the provider would not serve the file link")
 	}
 	return r.keepPolling(ctx, after, seen, tries)
 }

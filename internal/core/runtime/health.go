@@ -63,6 +63,10 @@ type Prober interface {
 	Probe(ctx context.Context, item store.LibraryItemSnapshot) []FileHealth
 }
 
+type DeepProber interface {
+	ProbeDeep(ctx context.Context, item store.LibraryItemSnapshot) []FileHealth
+}
+
 const defaultSegmentSamples = 5
 
 type ProberConfig struct {
@@ -93,7 +97,48 @@ func (p *StandardProber) Probe(ctx context.Context, item store.LibraryItemSnapsh
 	if item.Protocol == grab.ProtocolNZB {
 		return p.probeArticles(ctx, item)
 	}
-	return p.probePlacement(ctx, item)
+	return p.probePlacement(ctx, item, listedFile)
+}
+
+func (p *StandardProber) ProbeDeep(ctx context.Context, item store.LibraryItemSnapshot) []FileHealth {
+	if item.Protocol == grab.ProtocolNZB {
+		return p.probeArticles(ctx, item)
+	}
+	return p.probePlacement(ctx, item, resolvedFile)
+}
+
+type fileJudge func(
+	ctx context.Context, client provider.Client, placement outcome.PlacementContext, fileID string, given provider.File,
+) FileHealth
+
+func listedFile(
+	_ context.Context, _ provider.Client, _ outcome.PlacementContext, fileID string, _ provider.File,
+) FileHealth {
+	return Healthy(fileID)
+}
+
+func resolvedFile(
+	ctx context.Context, client provider.Client, placement outcome.PlacementContext, fileID string, given provider.File,
+) FileHealth {
+	const cancelled = "the link check was cancelled"
+	switch {
+	case given.Link == "":
+		return Healthy(fileID)
+	case ctx.Err() != nil:
+		return Unsure(fileID, cancelled)
+	}
+	_, seen := client.ResolveLink(ctx, placement, given.Link)
+	switch {
+	case seen.Kind() == outcome.ObsReady:
+		return Healthy(fileID)
+	case ctx.Err() != nil:
+		return Unsure(fileID, cancelled)
+	}
+	out := Lost(fileID, seen)
+	if out.health == HealthBroken {
+		out.reason = linkRefused + out.reason
+	}
+	return out
 }
 
 func every(item store.LibraryItemSnapshot, judge func(fileID string) FileHealth) []FileHealth {
@@ -106,24 +151,28 @@ func every(item store.LibraryItemSnapshot, judge func(fileID string) FileHealth)
 	return out
 }
 
-func (p *StandardProber) probePlacement(ctx context.Context, item store.LibraryItemSnapshot) []FileHealth {
+func (p *StandardProber) probePlacement(
+	ctx context.Context, item store.LibraryItemSnapshot, judge fileJudge,
+) []FileHealth {
 	for _, client := range p.config.Providers {
 		if bucketOf(client) != item.Active.Bucket() {
 			continue
 		}
-		polled := client.Poll(ctx, activeContext(item))
+		placement := activeContext(item)
+		polled := client.Poll(ctx, placement)
 		if seen := polled.Observation; seen.Kind() != outcome.ObsReady {
 			return every(item, func(fileID string) FileHealth { return Lost(fileID, seen) })
 		}
-		absent, err := lacking(polled.FilesJSON, item.Files)
+		matched, err := MatchFiles(polled.FilesJSON, liveFiles(item.Files))
 		return every(item, func(fileID string) FileHealth {
+			given, listed := matched[fileID]
 			switch {
 			case err != nil:
 				return Unsure(fileID, "the provider listed no readable files")
-			case absent[fileID]:
+			case !listed:
 				return Missing(fileID, "the provider has the torrent, but not this file")
 			}
-			return Healthy(fileID)
+			return judge(ctx, client, placement, fileID, given)
 		})
 	}
 	return every(item, func(fileID string) FileHealth { return Unsure(fileID, "no client for its provider") })

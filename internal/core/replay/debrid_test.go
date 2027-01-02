@@ -47,9 +47,10 @@ const (
 // release scripts how the fake Real-Debrid treats one infohash.
 type release struct {
 	files    []releaseFile
-	uncached int           // info reads spent downloading after the files are chosen; 0 means cached
-	dead     bool          // the torrent dies once its files are chosen
-	reject   bool          // the add is refused as an infringing file
+	uncached int  // info reads spent downloading after the files are chosen; 0 means cached
+	dead     bool // the torrent dies once its files are chosen
+	reject   bool // the add is refused as an infringing file
+	blocked  bool
 	hidden   time.Duration // the torrent answers 404 and is left out of listings this long after its add
 }
 
@@ -161,6 +162,16 @@ func (d *debrid) kill(hash string) {
 	for _, held := range d.torrents {
 		if strings.EqualFold(held.hash, hash) {
 			held.release.dead = true
+		}
+	}
+}
+
+func (d *debrid) block(hash string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, held := range d.torrents {
+		if strings.EqualFold(held.hash, hash) {
+			held.release.blocked = true
 		}
 	}
 }
@@ -502,6 +513,11 @@ func (d *debrid) unrestrict(w http.ResponseWriter, link string) {
 	rest, found := strings.CutPrefix(link, linkPrefix)
 	if !found {
 		reply(w, http.StatusNotFound, unknownResource)
+		return
+	}
+	id, _ := path.Split(rest)
+	if held := d.find(strings.TrimSuffix(id, "/")); held != nil && held.release.blocked {
+		reply(w, http.StatusUnavailableForLegalReasons, infringingFile)
 		return
 	}
 	replyJSON(w, map[string]string{"download": "http://" + cdnName + "/" + rest})

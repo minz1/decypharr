@@ -3,6 +3,7 @@ package replay_test
 import (
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,13 +18,20 @@ const (
 	historyRoute = "/api/v3/history"
 	failedRoute  = "/api/v3/history/failed/"
 	firstEpisode = 101
+
+	eventImported    = "downloadFolderImported"
+	episodeRoute     = "/api/v3/episode"
+	monitorRoute     = "/api/v3/episode/monitor"
+	episodeFileRoute = "/api/v3/episodefile/"
+	commandRoute     = "/api/v3/command"
 )
 
 type arrRecord struct {
-	ID         int    `json:"id"`
-	DownloadID string `json:"downloadId"`
-	EventType  string `json:"eventType"`
-	EpisodeID  int    `json:"episodeId"`
+	ID         int               `json:"id"`
+	DownloadID string            `json:"downloadId"`
+	EventType  string            `json:"eventType"`
+	EpisodeID  int               `json:"episodeId"`
+	Data       map[string]string `json:"data,omitempty"`
 }
 
 type arrPage struct {
@@ -41,6 +49,8 @@ type sonarr struct {
 	route    string
 	held     chan struct{}
 	waiting  chan struct{}
+	removed  []string
+	searches int
 }
 
 func newSonarr() *sonarr { return &sonarr{failures: map[string]int{}} }
@@ -53,6 +63,45 @@ func (s *sonarr) grabbed(downloadID string) {
 		ID: len(s.records) + 1, DownloadID: strings.ToUpper(downloadID), EventType: eventGrabbed,
 		EpisodeID: firstEpisode + len(s.records),
 	})
+}
+
+func (s *sonarr) imported(downloadID string, fileID int, droppedPath string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.records = append(s.records, arrRecord{
+		ID: len(s.records) + 1, DownloadID: strings.ToUpper(downloadID), EventType: eventImported,
+		EpisodeID: firstEpisode, Data: map[string]string{"fileId": strconv.Itoa(fileID), "droppedPath": droppedPath},
+	})
+}
+
+func (s *sonarr) reacquired() ([]string, int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.removed), s.searches
+}
+
+func (s *sonarr) repair(w http.ResponseWriter, r *http.Request) bool {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == episodeRoute:
+		replyJSON(w, []map[string]any{{"id": firstEpisode, "monitored": true}})
+	case r.Method == http.MethodPut && r.URL.Path == monitorRoute:
+		w.WriteHeader(http.StatusAccepted)
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, episodeFileRoute):
+		s.mu.Lock()
+		s.removed = append(s.removed, path.Base(r.URL.Path))
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	case r.Method == http.MethodGet && r.URL.Path == commandRoute:
+		replyJSON(w, []any{})
+	case r.Method == http.MethodPost && r.URL.Path == commandRoute:
+		s.mu.Lock()
+		s.searches++
+		s.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	default:
+		return false
+	}
+	return true
 }
 
 // answer makes Sonarr reply with these statuses to its next requests.
@@ -141,7 +190,9 @@ func (s *sonarr) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(status)
 		}
 	default:
-		w.WriteHeader(http.StatusNotFound)
+		if !s.repair(w, r) {
+			w.WriteHeader(http.StatusNotFound)
+		}
 	}
 }
 
